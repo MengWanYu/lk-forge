@@ -1056,7 +1056,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_bv.add_argument("--fw", help="Firmware version slug (e.g. os5-v24)")
     p_bv.add_argument("--stock", help="Path to stock LK image (also enables SHA-256 auto-match)")
     p_bv.add_argument("--claims", help="Optional per-firmware claims.json (auto-discovers sibling <fw>.claims.json)")
-    p_bv.add_argument("--overlay", help="Optional local private overlay TOML")
+    p_bv.add_argument("--overlay", help="Optional local TOML override")
     p_bv.add_argument("--no-write-guard", action="store_true", help="Disable fastboot write guard feature")
     p_bv.add_argument("--out-dir", help="Override output directory (default: out/<vendor>/<device>/<fw>/)")
     p_bv.add_argument("--allow-skip", action="append", choices=("G0", "G2", "G5"), help="Explicitly waive UNKNOWN gate")

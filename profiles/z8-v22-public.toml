@@ -1,14 +1,13 @@
-# z8-v22-public —— iQOO Z8 (MT6896 / OS5) 公开基础补丁集（无私有写门/守卫）
+# z8-v22-public —— iQOO Z8 (MT6896 / OS5) 公开基础补丁集
 #
-# 本文件只包含公开平台能力：
+# 本文件包含公开平台能力：
 #   1) 符号表与空间声明（[[sym]] / [cave] / [arena] / [fastboot]）
 #   2) 快 fetch 注册（B1..B5）
 #   3) FIXA 看门狗兜底双蹦床 + stg1 还狗（T1+T2）
 #   4) fetch 失败命名出口 stub（fetch:badargs）
 #
-# 如需叠加本机私有补丁，使用：
-#   python build/orchestrate.py --profile profiles/z8-v21-public.toml \
-#       --overlay "${LK_PRIVATE_DIR}/profiles/z8-v21-overlay.toml" ...
+# 构建示例：
+#   python build/orchestrate.py --profile profiles/z8-v22-public.toml --base <stock.img> --out out/lk-forged.img
 
 schema_version = 2
 

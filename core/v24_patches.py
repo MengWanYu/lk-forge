@@ -55,10 +55,10 @@ BIN_CRC32_FN = 0x009BC          # Shared IEEE CRC32 inside smart_fbgate (verifie
 BIN_CAVE = 0x00C90
 CAVE_MAX = 880                  # 0x00C90..0x01000
 BIN_DPUTC_CAVE = 0x86EFC
-DPUTC_CAVE_MAX = 156            # 0x86EFC..0x86F98 (keeps 0x86F98..0x86FC8 clear for overlays)
+DPUTC_CAVE_MAX = 156            # 0x86EFC..0x86F98 (0x86F98..0x86FC8 reserved alignment padding)
 BIN_RBTICKET_CAVE = 0x86FC8
 RBTICKET_CAVE_MAX = 56          # 0x86FC8..0x87000 (.text tail zero cave)
-BIN_FBBOOT_DISP_CAVE = 0x01FB0  # 84 B (0x01FB0..0x02004; 0x02004..0x02084 reserved for overlays)
+BIN_FBBOOT_DISP_CAVE = 0x01FB0  # 84 B (0x01FB0..0x02004; 0x02004..0x02084 reserved cave padding)
 BIN_FBBOOT_REG_CAVE = 0x023BC   # 68 B (0x023BC..0x02400)
 BIN_FBBOOT_REG_HOOK = 0x05AD8   # bl 0x00680 (command registration tail)
 
@@ -920,7 +920,7 @@ def build_fastboot_boot_dispatch(
     Forwards `fastboot boot` (dl_base=x1, dl_size=x2) to resident slot module via
     EVT_FASTBOOT_BOOT (x3=5). Boot args stay on the caller stack and x4 points at
     that pair. UI_STATE+0x20/+0x28/+0x30 supply slot_base, slot_entry, and slot_len.
-    UI_STATE+0x38 (dputc_cb) is left untouched. Leaves reserved overlay caves untouched.
+    UI_STATE+0x38 (dputc_cb) is left untouched. Leaves reserved cave padding untouched.
     """
     s_boot_off = reg_bin + 40
     s_bad_off = s_boot_off + 5

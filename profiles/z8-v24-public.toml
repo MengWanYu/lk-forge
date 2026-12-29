@@ -6,9 +6,8 @@
 #   3) FIXA 看门狗兜底双蹦床 + stg1 还狗（T1+T2）
 #   4) fetch 失败命名出口 stub（fetch:badargs）
 #
-# 如需叠加本机私有补丁，使用：
-#   python build/orchestrate.py --profile profiles/z8-v24-public.toml \
-#       --overlay "${LK_PRIVATE_DIR}/profiles/z8-v21-overlay.toml" ...
+# 构建示例：
+#   python build/orchestrate.py --profile profiles/z8-v24-public.toml --base <stock.img> --out out/lk-forged.img
 
 schema_version = 2
 

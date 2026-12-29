@@ -112,7 +112,7 @@ def load_toml(p: Path) -> dict:
 
 
 def merge_profile(base: dict, overlay: dict) -> dict:
-    """合并公开 profile 与本地私有 overlay（overlay 优先；[[patch]]/[[sym]] 等按 name 覆盖或追加）。"""
+    """合并公开 profile 与自定义 overlay（overlay 优先；[[patch]]/[[sym]] 等按 name 覆盖或追加）。"""
     out = dict(base)
     for k, v in overlay.items():
         if k not in out:
@@ -1138,7 +1138,7 @@ def main(argv=None) -> int:
     ap.add_argument("--fw", default=None,
                     help="固件版本名（如 os5-v24），与 --device 配合使用")
     ap.add_argument("--overlay", action="append", default=[], metavar="TOML",
-                    help="可选本地私有叠加层（可重复；支持相对路径、绝对路径或 ${LK_PRIVATE_DIR}/...）")
+                    help="可选本地自定义叠加层（可重复；支持相对路径、绝对路径或 ${LK_PRIVATE_DIR}/...）")
     ap.add_argument("--modules", nargs="?", const="", default="")
     wg_grp = ap.add_mutually_exclusive_group()
     wg_grp.add_argument("--write-guard", dest="write_guard", action="store_true", default=None,

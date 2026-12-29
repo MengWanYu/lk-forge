@@ -12,7 +12,7 @@
   ${WORK_ROOT}       工作区父目录（或本地资产根目录）
   ${LK_FORGE_ROOT}   lk-forge 仓库根
   ${LK_SIGNER_DIR}   mtksign 工具目录
-  ${LK_PRIVATE_DIR}  本地自定义 overlay 目录（gitignored，不提交）
+  ${LK_PRIVATE_DIR}  本地自定义目录（gitignored，不提交）
   ${LK_ASSETS_DIR}   本地镜像资产目录（默认等于 WORK_ROOT）
 """
 from __future__ import annotations
