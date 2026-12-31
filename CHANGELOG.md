@@ -5,9 +5,13 @@ For release announcements and maintainer notifications, click **Watch → Custom
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+For illustrated, in-depth release notes (screenshots, animations, real-hardware captures), see the [`changelog/`](./changelog/README.md) folder.
+
 ## [Unreleased]
 
 ## [2.5.0] - 2026-12-31
+
+Illustrated notes: [EN](./changelog/v2.5.0.md) / [中文](./changelog/v2.5.0_zh-CN.md) · GitHub Release: [v2.5.0](https://github.com/MengWanYu/lk-forge/releases/tag/v2.5.0)
 
 ### Added
 - **Capability Matrix & Modular Porting Index**: added bilingual [`docs/CAPABILITIES.md`](./docs/CAPABILITIES.md) and [`docs/CAPABILITIES_zh-CN.md`](./docs/CAPABILITIES_zh-CN.md) breaking LK-Forge into cherry-pickable L0–L3 layers with a cross-vendor MTK LK quirk checklist (vivo/iQOO, OPPO/realme/OnePlus, Xiaomi/Redmi, generic LK1/LK2).
@@ -24,3 +28,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - **Repository architecture & bilingual documentation**: modularized `core/fbui_pro` with fail-closed symbol resolution, streamlined English / Simplified Chinese documentation, and added `.github/release.yml` for categorized GitHub Release notes.
+
+## [2.4.0] - 2026-12-29
+
+Illustrated notes: [EN](./changelog/v2.4.0.md) / [中文](./changelog/v2.4.0_zh-CN.md)
+
+### Added
+- **Initial public release of LK-Forge (v2.4 two-zone platform)**: mirror loader self-verifies `POLICY`/`SLTX` after `drv_video_init()`, carves a 2 MiB `RO+X` arena + 64 KiB scratch RAM, and dispatches events to a hot-swappable slot — no PC-side staging.
+- **ABL-style RAM `fastboot boot`**: in-memory block-device redirection with automatic AVB0/AVBf footer synthesis for bare boot images, verified on real hardware.
+- **Fastboot extensions & forensics**: `fetch` partition readback, `expdb` log dump, diagnostics, and `EFI1` mailbox handoff for launching `.efi` payloads via resident UEFI.
+- **Dual-theme bootloader UI** (Classic ABL + Deep Space Aurora) with native bitmap font rendering on the real framebuffer.
+- **Cross-architecture freestanding C slot SDK** (`slot_c/`): one C11 source → ARM64 & ARMv7 `SLTX` payloads, frozen 26-entry `L1ApiTable` ABI.
+- **Host tooling & verification**: bilingual `scripts/forge_remote.py` USB remote console (CLI + web UI), Unicorn emulation gates, and `verify/run_all.py`.
+- **Bilingual documentation suite**: HOW-IT-WORKS, PORTING, COMPATIBILITY, SLOT-C-GUIDE, FASTBOOT-BOOT, JOURNEY — with Mermaid diagrams and real-hardware captures.

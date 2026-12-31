@@ -1,0 +1,4 @@
+Release-note-only assets live here, named vX.Y.Z-<topic>.<ext>.
+Images shared with docs belong in docs/assets/ instead.
+Videos/large media: upload via the GitHub Release editor and hotlink the
+permanent user-attachments URL — do not commit them.
