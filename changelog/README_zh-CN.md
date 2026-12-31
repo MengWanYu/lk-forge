@@ -45,5 +45,5 @@ LK-Forge 遵循[语义化版本](https://semver.org/lang/zh-CN/) `MAJOR.MINOR.PA
 1. **创建 `vX.Y.Z.md` + `vX.Y.Z_zh-CN.md`**（两种语言，内容保持同步）。结构：简介 → 亮点（配图）→ 移植与 ABI 影响 → 相关链接。
 2. **素材**：仅更新日志使用的图片放在 `changelog/assets/`，命名 `vX.Y.Z-<主题>.<扩展名>`（如 `v2.6.0-aurora-menu.png`）；与文档共用的图片放在 [`docs/assets/`](../docs/assets/)，用相对路径（`../docs/assets/...`）引用。
 3. **视频 / 大体积媒体**：**不要**提交进仓库。通过 GitHub Release 编辑器拖拽上传（会生成永久的 `github.com/user-attachments/...` 链接），在详记里直接热链该 URL。
-4. **GitHub Release 正文**：把 `vX.Y.Z.md` 的内容贴进去。注意 Release 正文里要把相对路径图片改成绝对 URL（`https://github.com/MengWanYu/lk-forge/raw/main/changelog/assets/...`），相对路径在那里不保证渲染；`user-attachments` 链接可原样使用。
+4. **GitHub Release 正文**：贴入**双语**正文——首行 `**English** · [**简体中文**](#简体中文)` 作为跳转锚点，然后英文区、`---` 分隔线、中文区（GitHub Release 没有原生语言切换，一个 tag 只有一个正文）。注意 Release 正文里要把相对路径图片改成绝对 URL（`https://github.com/MengWanYu/lk-forge/raw/main/changelog/assets/...`），相对路径在那里不保证渲染；`user-attachments` 链接可原样使用。
 5. **更新本索引**，并在 [`CHANGELOG.md`](../CHANGELOG.md) 里加一条精简条目（Keep-a-Changelog 风格）链接到详记。
