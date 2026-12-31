@@ -58,6 +58,8 @@
 
 版本与更新：精简版 [CHANGELOG](./CHANGELOG.md) · 图文版更新日志 [`changelog/`](./changelog/README_zh-CN.md) · [GitHub Releases](https://github.com/MengWanYu/lk-forge/releases)
 
+社区知识（FAQ、设备点亮日志、技巧）在 [**社区 Wiki**](https://github.com/MengWanYu/lk-forge/wiki)——人人可编辑。
+
 想先在电脑上快速试试离线环境？装好 `requirements.txt` 后跑一行体检和离线测试即可（不会触碰任何设备）：
 
 ```bash

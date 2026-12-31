@@ -58,6 +58,8 @@ Setup commands, architecture internals, and modular porting references live in s
 
 Release history: condensed [CHANGELOG](./CHANGELOG.md) · illustrated per-release notes in [`changelog/`](./changelog/README.md) · [GitHub Releases](https://github.com/MengWanYu/lk-forge/releases)
 
+Community knowledge (FAQ, device bring-up logs, tips) lives in the [**Community Wiki**](https://github.com/MengWanYu/lk-forge/wiki) — anyone can edit.
+
 Want to try the offline toolchain on your machine first? Install `requirements.txt` and run a quick local self-check (never touches any device):
 
 ```bash
