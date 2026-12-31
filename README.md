@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="./README_zh-CN.md">简体中文</a> · <strong>English</strong>
+  <a href="./README_zh-CN.md">简体中文</a> · <strong>English</strong> · <a href="./docs/CAPABILITIES.md">Capabilities</a> · <a href="./CHANGELOG.md">Changelog</a> · <a href="https://github.com/MengWanYu/lk-forge/releases">Releases</a>
 </p>
 
 **LK-Forge** is a two-zone modular bootloader platform for MediaTek Little Kernel (LK). It splits customization into two layers: patch your stock `lk` image once with a minimal mirror shell, and keep boot menus, crash forensics, `fastboot boot`, and custom modules in a separate hot-swappable slot. When you iterate on the UI or add features later, you only update the slot without rebuilding or re-flashing the whole LK image.
@@ -46,14 +46,15 @@ Three quick checks before you start:
 
 ## Documentation & Guides
 
-Setup commands, architecture internals, and troubleshooting live in six focused guides:
+Setup commands, architecture internals, and modular porting references live in seven focused guides:
 
 1. [**Can I Use LK-Forge on My Device?**](./docs/COMPATIBILITY.md) — Architecture support, Preloader signature verification, dual-slot safety, and prerequisites.
-2. [**How It Works**](./docs/HOW-IT-WORKS.md) — MediaTek boot chain, why zero-cave patching hits a wall, and how the two-zone design solves it.
-3. [**Getting Started & Device Porting**](./docs/PORTING.md) — Environment setup, safety rules, 4-step device bring-up, cold-boot verification, and troubleshooting.
-4. [**RAM `fastboot boot` & UEFI Handoff**](./docs/FASTBOOT-BOOT.md) — Booting kernels from RAM and chainloading `.efi` payloads without flashing `boot`.
-5. [**Cross-Arch C Slot SDK**](./docs/SLOT-C-GUIDE.md) — Frozen 26-entry ABI, 8-event dispatch model, and writing freestanding C11 modules for ARM64 & ARMv7.
-6. [**Project Journey**](./docs/JOURNEY.md) — How LK-Forge grew from a few small LK patches into a modular platform, inspired in part by [Kaeru](https://github.com/R0rt1z2/kaeru).
+2. [**Capability Matrix & Modular Porting Index**](./docs/CAPABILITIES.md) — À la carte L0–L3 feature catalog, stock LK prerequisites, cross-vendor quirk checklist (OPPO / realme / OnePlus / Xiaomi / vivo), and ABI upgrade notes.
+3. [**How It Works**](./docs/HOW-IT-WORKS.md) — MediaTek boot chain, why zero-cave patching hits a wall, and how the two-zone design solves it.
+4. [**Getting Started & Device Porting**](./docs/PORTING.md) — Environment setup, safety rules, 4-step device bring-up, cold-boot verification, and troubleshooting.
+5. [**RAM `fastboot boot` & UEFI Handoff**](./docs/FASTBOOT-BOOT.md) — Booting kernels from RAM and chainloading `.efi` payloads without flashing `boot`.
+6. [**Cross-Arch C Slot SDK**](./docs/SLOT-C-GUIDE.md) — Frozen 26-entry ABI, 8-event dispatch model, and writing freestanding C11 modules for ARM64 & ARMv7.
+7. [**Project Journey**](./docs/JOURNEY.md) — How LK-Forge grew from a few small LK patches into a modular platform, inspired in part by [Kaeru](https://github.com/R0rt1z2/kaeru).
 
 Want to try the offline toolchain on your machine first? Install `requirements.txt` and run a quick local self-check (never touches any device):
 

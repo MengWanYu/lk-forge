@@ -41,17 +41,57 @@
 #define EVT_FASTBOOT_BOOT   5u
 #define EVT_ISSUE_TICKET    6u
 #define EVT_REMOTE_CMD      7u  /* Host USB remote control command */
+#define EVT_USB_STATUS      8u  /* Live USB download / flash / erase / write-guard telemetry */
+
+/* USB / flash bottom status bar telemetry ABI (EVT_USB_STATUS = 8; 48 B, identical on A32 & A64) */
+#define USB_STATUS_MAGIC        0x53425355u /* "USBS" */
+
+#define USB_OP_NONE             0u
+#define USB_OP_DOWNLOADING      1u
+#define USB_OP_DOWNLOAD_OK      2u
+#define USB_OP_FLASHING         3u
+#define USB_OP_ERASING          4u
+#define USB_OP_FLASH_OK         5u
+#define USB_OP_DENIED           6u
+#define USB_OP_ERROR            7u
+
+#define USB_REASON_NONE         0u
+#define USB_REASON_FALLBACK_RO  1u
+#define USB_REASON_PRELOADER_RO 2u
+#define USB_REASON_POLICY_FAIL  3u
+#define USB_REASON_IO_ERROR     4u
+
+typedef struct {
+    uint32_t magic;         /* +0x00: USB_STATUS_MAGIC ("USBS") */
+    uint32_t op;            /* +0x04: USB_OP_* */
+    uint32_t done_bytes;    /* +0x08: bytes transferred / written so far */
+    uint32_t total_bytes;   /* +0x0C: total expected bytes (0 if unknown / erase) */
+    uint32_t elapsed_ms;    /* +0x10: elapsed milliseconds since operation start */
+    uint32_t reason;        /* +0x14: USB_REASON_* (for DENIED / ERROR) */
+    char     part_name[24]; /* +0x18: NUL-terminated partition name (empty for download) */
+} UsbStatusArgs;
 
 /* Standard EVT_REMOTE_CMD sub-commands */
 #define REMOTE_CMD_PING            1u
 #define REMOTE_CMD_RESET_AB_RETRY  2u
 #define REMOTE_CMD_STATUS          3u
+#define REMOTE_CMD_UI_STATE        4u
 #define REMOTE_CMD_EXPDB_BASE      0x100u
 
-/* POLICY switch page constants (must match core/policy.py) */
+/* POLICY switch page constants (must match core/policy.py; overridable via -D) */
 #define POLICY_MAGIC_LE            0x59434C50u /* "PLCY" */
 #define POLICY_VERSION_V1          1u
+#ifndef POLICY_DEFAULT_OFF
 #define POLICY_DEFAULT_OFF         0x7F0000u
+#endif
+#define LK_STR_IMPL(x)             #x
+#define LK_STR(x)                  LK_STR_IMPL(x)
+#ifndef SLOT_DEFAULT_WORK_PART_IDENT
+#define SLOT_DEFAULT_WORK_PART_IDENT lk_a
+#endif
+#ifndef SLOT_DEFAULT_WORK_PART
+#define SLOT_DEFAULT_WORK_PART     LK_STR(SLOT_DEFAULT_WORK_PART_IDENT)
+#endif
 #define POLICY_MAX_TICKET          16u
 
 #define POLICY_FLAG_SLOT_EXEC      (1u << 0)
@@ -65,9 +105,12 @@
 #define POLICY_FLAG_FALLBACK_RO    (1u << 8)
 #define POLICY_FLAG_PRELOADER_RO   (1u << 9)
 #define POLICY_FLAG_UI_CLASSIC     (1u << 10)
+#define POLICY_FLAG_AOD_DISABLE    (1u << 11)
 
-/* expdb 2 MiB tail ring constants (must match scripts/diag_expdb.py) */
+/* expdb 2 MiB tail ring constants (must match scripts/diag_expdb.py; overridable via -D) */
+#ifndef SLOT_EXPDB_RING_OFF
 #define SLOT_EXPDB_RING_OFF        0x7E00000u
+#endif
 #define SLOT_EXPDB_RING_SIZE       0x200000u
 #define SLOT_EXPDB_PAGE_SIZE       64u
 #define SLOT_EXPDB_MAX_PAGES       (SLOT_EXPDB_RING_SIZE / SLOT_EXPDB_PAGE_SIZE)
@@ -156,6 +199,7 @@ typedef struct {
  * must verify `ext_magic == LK_L1_API_EXT_MAGIC && size >= sizeof(L1ApiExtV2)`.
  */
 #define LK_L1_API_EXT_MAGIC        0x3258454Cu /* "LEX2" */
+#define LK_SLOT_EXT_UI_MAGIC       0x3345584Cu /* "LXE3" */
 
 typedef struct {
     uint32_t  ext_magic;
@@ -164,6 +208,22 @@ typedef struct {
     uintptr_t vmm_alloc_physical;
     uintptr_t avb_ops;
 } L1ApiExtV2;
+
+/* Optional UI/asset extension passed via event arg for EVT_FASTBOOT_LOGO / EVT_FASTBOOT_TICK */
+typedef struct {
+    uint32_t    ext_magic;       /* LK_SLOT_EXT_UI_MAGIC ("LXE3") */
+    uint32_t    size;            /* sizeof(SlotUiExt) */
+    const char *asset_part;      /* partition holding AMBA v2 pack (e.g. "lk2") */
+    uint32_t    asset_off;       /* byte offset of AMBA v2 pack (e.g. 0) */
+    void       *asset_cache;     /* memalign'd AMBA v2 payload cache (slot-owned) */
+    uint32_t    asset_cache_len; /* cached payload length in bytes */
+    uint32_t    asset_state;     /* 0=unloaded, 1=loaded, 2=failed */
+    const char *device_model;    /* display model string (e.g. "vivo Y7s") */
+    const char *device_soc;      /* display SoC string (e.g. "MT6768") */
+    uint32_t    ui_screen;       /* 0=main, 1=tools, 2=config, 3=crash, 4=modal */
+    uint32_t    ui_sub_sel;      /* sub-screen selection index */
+    uint32_t    ui_flags;        /* runtime view bits (bit0=debug console overlay) */
+} SlotUiExt;
 
 static inline uint32_t lk_api_cap_flags(const L1ApiTable *api) {
     if (!api) {
@@ -180,6 +240,7 @@ static inline uint32_t lk_api_cap_flags(const L1ApiTable *api) {
 _Static_assert(sizeof(UiState) == 64, "UiState ABI must be exactly 64 bytes");
 _Static_assert(sizeof(PolicyPage) == 32, "PolicyPage ABI must be exactly 32 bytes");
 _Static_assert(sizeof(L1ApiTable) == 26u * sizeof(uintptr_t), "L1ApiTable must have 26 pointer entries");
+_Static_assert(sizeof(UsbStatusArgs) == 48, "UsbStatusArgs ABI must be exactly 48 bytes");
 #endif
 
 /* Platform-independent slot entry ABI (must be placed at offset 0 via .text.entry) */

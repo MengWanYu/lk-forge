@@ -47,35 +47,35 @@ from core.v24_patches import assert_profile_patch_parity, verify_profile_patch_p
 
 PROFILE_V24 = ROOT / "profiles" / "z8-v24-public.toml"
 
-# Pinned deterministic fbui_pro hashes (updated for runtime CAP_WRITE_GUARD Boot Config filtering).
+# Pinned deterministic fbui_pro hashes (updated for EVT_USB_STATUS bottom USB/flash status bar + AOD wake/freeze).
 PINNED_VARIANTS = {
     "default": (
         {},
-        35784,
-        "1562785efd8d74e3748dfb4df3483f529c396cf4e2de9bb887e6f3dbb18720da",
-        35816,
-        "9bc7632470e25e8adaadaac38e76181aa4040b1bb3bce9ef5231043abde21064",
+        41260,
+        "30d75c74fa3d321eb1c9961866a54a431a10fe3ea1262f389d8b04bb940bee8f",
+        41292,
+        "f9e3da48e981e6c72bfedaf6acf93f33406492ec2cc8d9bd15a800e53f2c2f2e",
     ),
     "interactive_0": (
         {"interactive_ms": 0},
-        35784,
-        "6ba544fcd7ab07a7445915c555d9165ea26663f7a40981e1608387ef7ca60918",
-        35816,
-        "71bf6e6cd06016adef5b7da17a0b9ff7b9fde4af3a4e5c25b170626d61f82bc4",
+        41260,
+        "3d5e8c5866a081bccaaf2c5b9546c41d129351febd65aadf94ab771af6907077",
+        41292,
+        "5d59496c038a6d7d5771cc98c936a647326bf88aa656052ffffbd1f2a7246b93",
     ),
     "lkb_default": (
         {"work_slot": "lk_b"},
-        35784,
-        "5f087a6f6939125cf0de9ec5218fc2e9ba833a33e9eabf800e50cbb32c27bfdc",
-        35816,
-        "860b75e5c70cdf9c505cd88a128ffc5c1db401bc7d41e756150c097b2375053b",
+        41260,
+        "1a14f2d6cf08c24c5e29d530fbbb1d9a28b9499178c41cf757a91afad0e29a87",
+        41292,
+        "7455834afacf9d7e9a715312ed043316b76a552a2084a707cd025cbbcf095c17",
     ),
     "demo_dialog": (
         {"interactive_ms": 0, "force_demo_dialog": True},
-        35808,
-        "e62d35ca151c61ce881ef898764fa40725cb621dc6b77fba7d962fabf1758caf",
-        35840,
-        "e18606f37ba7a8487463eaecbc9ab8450e42058687acca76de08ea59f09712d6",
+        41284,
+        "4d5db86d4439685ecae6d4ea78053cccef00e5ad999dfa5fdd7ea0fefa901f63",
+        41316,
+        "104a0314916ece3de1bb26bc0f0da64b5b3d0ca5e6faf403bdf62387e90dc011",
     ),
 }
 

@@ -16,6 +16,7 @@ Layout (little-endian, stored at the declared work slot, e.g. lk_a@0x7F0000):
                           bit8:  FLAG_FALLBACK_RO (fallback slot read-only write guard; default 1)
                           bit9:  FLAG_PRELOADER_RO (preloader write guard; default 1)
                           bit10: FLAG_UI_CLASSIC (0=Ambient deep-space aurora UI, 1=Classic ABL UI)
+                          bit11: FLAG_AOD_DISABLE (0=burn-in saver ON after 60s idle, 1=OFF / always-on)
                           Legacy: if bit3 is set and bits 4..7 are all 0, lock/brand/mode stay on.
                           Footer stays on whenever bits 4..7 are all 0.
   +0x0C  4B  active_slot  slot index (0 -> default slot offset 0x700000)
@@ -23,7 +24,7 @@ Layout (little-endian, stored at the declared work slot, e.g. lk_a@0x7F0000):
   +0x14  8B  reserved     zero
   +0x1C  4B  crc32        IEEE 802.3 CRC32 over bytes[0x00:0x1C]
 
-Fail-closed rule:
+Rule (CONSTITUTION S5.1):
   Any mismatch in magic, version, or crc32 => fail-closed (all switches & tickets treated as 0).
 """
 from __future__ import annotations
@@ -36,6 +37,27 @@ POLICY_VERSION = 1
 POLICY_SIZE = 32
 POLICY_DEFAULT_OFF = 0x7F0000
 
+
+def resolve_policy_off(prof: dict | None = None) -> int:
+    """Resolve POLICY page byte offset from a profile's [layout].policy_off (default 0x7F0000)."""
+    if not prof or not isinstance(prof, dict):
+        return POLICY_DEFAULT_OFF
+    layout = prof.get("layout")
+    if layout is None:
+        return POLICY_DEFAULT_OFF
+    if not isinstance(layout, dict):
+        raise ValueError("[layout] must be a table")
+    val = layout.get("policy_off", POLICY_DEFAULT_OFF)
+    if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+        raise ValueError(f"[layout].policy_off must be a non-negative integer, got {val!r}")
+    part_size = layout.get("partition_size")
+    if part_size is not None:
+        if isinstance(part_size, bool) or not isinstance(part_size, int) or val + POLICY_SIZE > part_size:
+            raise ValueError(
+                f"[layout].policy_off (0x{val:x}) + {POLICY_SIZE} exceeds partition_size ({part_size!r})"
+            )
+    return val
+
 FLAG_SLOT_EXEC = 1 << 0
 FLAG_AUTO_BOOT = 1 << 1
 FLAG_DEBUG_LOG = 1 << 2
@@ -47,6 +69,7 @@ FLAG_FBUI_FOOTER = 1 << 7
 FLAG_FALLBACK_RO = 1 << 8
 FLAG_PRELOADER_RO = 1 << 9
 FLAG_UI_CLASSIC = 1 << 10
+FLAG_AOD_DISABLE = 1 << 11
 
 # Runtime mirror capability bits advertised in L1ApiTable[0] bits[63:48] ([api + 0x06]).
 CAP_WRITE_GUARD = 1 << 0
@@ -113,8 +136,16 @@ def ui_theme_name(flags: int) -> str:
     return "classic" if ui_classic_enabled(flags) else "ambient"
 
 
+def aod_disabled(flags: int) -> bool:
+    return bool(flags & FLAG_AOD_DISABLE)
+
+
+def aod_enabled(flags: int) -> bool:
+    return not aod_disabled(flags)
+
+
 def decode_policy_flags(flags: int) -> dict[str, bool | str]:
-    """Return a normalized view of all POLICY flags (bits 0..10)."""
+    """Return a normalized view of all POLICY flags (bits 0..11)."""
     flags &= 0xFFFFFFFF
     return {
         "slot_exec": bool(flags & FLAG_SLOT_EXEC),
@@ -129,6 +160,8 @@ def decode_policy_flags(flags: int) -> dict[str, bool | str]:
         "preloader_ro": preloader_ro_enabled(flags),
         "ui_classic": ui_classic_enabled(flags),
         "ui_theme": ui_theme_name(flags),
+        "aod_disable": aod_disabled(flags),
+        "aod_enabled": aod_enabled(flags),
     }
 
 
@@ -240,12 +273,23 @@ def selftest() -> None:
     classic_flags = (DEFAULT_POLICY_FLAGS & ~FLAG_PROTECT_ALL) | FLAG_UI_CLASSIC
     assert not any_write_protect_enabled(classic_flags)
     assert ui_classic_enabled(classic_flags) and ui_theme_name(classic_flags) == "classic"
-    # Legacy expansion and banner sync must preserve bit8..10.
-    legacy_with_ext = FLAG_SLOT_EXEC | FLAG_BOOT_BANNER | FLAG_FALLBACK_RO | FLAG_UI_CLASSIC
-    assert (expand_legacy_overlay(legacy_with_ext) & (FLAG_FALLBACK_RO | FLAG_UI_CLASSIC)) == (
-        FLAG_FALLBACK_RO | FLAG_UI_CLASSIC
+    # bit11: FLAG_AOD_DISABLE (0=burn-in saver ON by default, 1=OFF / always-on)
+    assert (DEFAULT_POLICY_FLAGS & FLAG_AOD_DISABLE) == 0
+    assert aod_enabled(DEFAULT_POLICY_FLAGS) and not aod_disabled(DEFAULT_POLICY_FLAGS)
+    assert view["aod_enabled"] and not view["aod_disable"]
+    aod_off_flags = DEFAULT_POLICY_FLAGS | FLAG_AOD_DISABLE
+    assert aod_disabled(aod_off_flags) and not aod_enabled(aod_off_flags)
+    view_aod_off = decode_policy_flags(aod_off_flags)
+    assert view_aod_off["aod_disable"] and not view_aod_off["aod_enabled"]
+
+    # Legacy expansion and banner sync must preserve bit8..11.
+    legacy_with_ext = FLAG_SLOT_EXEC | FLAG_BOOT_BANNER | FLAG_FALLBACK_RO | FLAG_UI_CLASSIC | FLAG_AOD_DISABLE
+    assert (expand_legacy_overlay(legacy_with_ext) & (FLAG_FALLBACK_RO | FLAG_UI_CLASSIC | FLAG_AOD_DISABLE)) == (
+        FLAG_FALLBACK_RO | FLAG_UI_CLASSIC | FLAG_AOD_DISABLE
     )
-    assert (sync_legacy_banner_bit(classic_flags) & FLAG_UI_CLASSIC) == FLAG_UI_CLASSIC
+    assert (sync_legacy_banner_bit(classic_flags | FLAG_AOD_DISABLE) & (FLAG_UI_CLASSIC | FLAG_AOD_DISABLE)) == (
+        FLAG_UI_CLASSIC | FLAG_AOD_DISABLE
+    )
 
 
 if __name__ == "__main__":

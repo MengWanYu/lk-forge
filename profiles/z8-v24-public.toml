@@ -1,6 +1,6 @@
 # z8-v24-public —— iQOO Z8 (MT6896 / OS5) 公开自洽补丁集（基于纯原厂 lk-os5.img）
 #
-# 本文件只包含公开平台能力：
+# 本文件包含公开平台能力：
 #   1) 符号表与空间声明（[[sym]] / [cave] / [arena] / [fastboot]）
 #   2) 快 fetch 注册（B1..B5）
 #   3) FIXA 看门狗兜底双蹦床 + stg1 还狗（T1+T2）

@@ -93,6 +93,20 @@ python slot_c/build_slot_c.py --no-emu --out-dir out/slot_c
 
 而老一代 **MTK v5（ARMv7）** 设备的 `lk` 分区往往只有 1–4 MiB，尾部放不下独立槽区。为此，加载器在设备 profile 中通过 `(slot_part, slot_off)` 把槽区存储位置与 `lk` 分区彻底解耦——ARMv7 机型可以把 `SLTX` 指向任意空闲分区偏移（例如 `expdb`、`para` 或 `misc` 的未使用区间），而上层 C 模块代码与主机遥控协议保持完全一致。
 
+### 主机 USB 控制（`oem stg1`）
+
+带有升级版 ARMv7 `oem stg1` 处理器的镜区，可以免重刷整个 `lk` 分区，直接通过 USB 热更新槽区模块、改写 `POLICY` 页面并派发遥控命令：
+
+```bash
+python scripts/lk32_ctl.py --serial <SN> slot path/to/module.sltx     # 暂存 + `oem stg1 slot`
+python scripts/lk32_ctl.py --serial <SN> policy --enable --dbglog on  # 暂存 + `oem stg1 policy`
+python scripts/lk32_ctl.py --serial <SN> remote ping                  # `oem stg1 remote 0x1`
+python scripts/lk32_ctl.py --serial <SN> expdb --page 0 --count 16    # expdb 环形区 64 B 分页
+python scripts/lk32_ctl.py --self-test                                # 仅离线校验
+```
+
+设备端会先核验魔数、版本、包头 CRC、正文 CRC 与边界，再写入 profile 声明的工作槽并立即重载；任何畸形包都会 fail-closed 返回 `LKF: bad package`。`lk32_ctl.py` 在拉起 `fastboot` 之前会本地复验 SLTX 包、`POLICY` 的 CRC32、`expdb` 页号边界以及 `[slot_policy]` 红线。
+
 ---
 
 ## 6. 自定义模块开发建议

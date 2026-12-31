@@ -5,7 +5,7 @@
 本手册面向两类读者：想在电脑上快速体验离线构建与仿真的开发者，以及准备把 LK-Forge 移植到新一台 MediaTek 设备或新固件版本的移植者。
 
 > [!IMPORTANT]
-> 开始之前，请先阅读 [**设备兼容性判断指南**](./COMPATIBILITY_zh-CN.md)，确认你的设备满足 Preloader 镜像引导策略与双槽兜底前提。
+> 开始之前，请先阅读 [**设备兼容性判断指南**](./COMPATIBILITY_zh-CN.md)，确认你的设备满足 Preloader 镜像引导策略与双槽兜底前提；如果想按需“点菜”只移植部分模块（例如只上 L0 写守卫或 L2 RAM `fastboot boot`），或查阅 OPPO / 真我 / 一加 / 小米等厂商 LK 差异，请先看 [**能力清单与模块化移植索引**](./CAPABILITIES_zh-CN.md)。
 >
 > **分清原厂 LK 与 LK-Forge 扩展能力**：`oem stg1` 读写槽区、bootloader 下拉取 `expdb`、`fetch:` 分区回读与 RAM `fastboot boot` 均是刷入并冷启动 LK-Forge 镜区之后才具备的能力，**不是**原厂 LK 自带功能。
 >
@@ -45,7 +45,7 @@ LK_FORGE_FASTBOOT=/path/to/platform-tools/fastboot
 python verify/run_all.py
 ```
 
-该套件会执行 12 项强制离线检查（骨架、配置校验、差异闸门与 Unicorn ARM64 仿真）；若 `.env.local` 中配置了参考机原厂镜像，还会额外跑完第 13 项端到端生命周期仿真。
+该套件会执行 13 项强制离线检查（骨架、配置校验、差异闸门与 Unicorn ARM64 仿真）；若 `.env.local` 中配置了参考机原厂镜像，还会额外跑完第 14 项端到端生命周期仿真。
 
 ---
 

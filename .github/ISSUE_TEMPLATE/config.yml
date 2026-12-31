@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Capability Matrix & Modular Porting Index (能力清单)
+    url: https://github.com/MengWanYu/lk-forge/blob/main/docs/CAPABILITIES_zh-CN.md
+    about: Browse L0-L3 modules, stock LK prerequisites, and OEM quirk notes before opening an issue.
+  - name: Discussions (Porting Q&A & Vendor LK Experience)
+    url: https://github.com/MengWanYu/lk-forge/discussions
+    about: Ask bring-up questions, share OPPO/realme/OnePlus/Xiaomi/vivo LK findings, or propose ABI extensions.
+  - name: Releases & Changelogs (更新日志)
+    url: https://github.com/MengWanYu/lk-forge/releases
+    about: Check the latest releases and Porting / ABI Impact notes.

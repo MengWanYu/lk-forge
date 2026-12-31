@@ -104,6 +104,8 @@ def emit_ambient_event_loop(
     b.eq evt_early_init
     cmp w3, #4                         // EVT_BOOT_BANNER
     b.eq evt_boot_banner
+    cmp w3, #8                         // EVT_USB_STATUS
+    b.eq evt_usb_status
 
     // Initialize stack state
     mov w8, #{init_sel}
@@ -163,6 +165,8 @@ amb_res_nopwr:
     stp xzr, xzr, [x9, #0x160]
     stp xzr, xzr, [x9, #0x170]
     stp xzr, xzr, [x9, #0x180]
+    stp xzr, xzr, [x9, #0x190]         // zero idle_ticks, aod_state, predim_sec, drift_idx
+    str wzr, [x9, #0x1A0]              // zero usb_state (0=none, 1=active, 2=terminal hold)
 amb_res_meta:
     bl load_flash_meta
     bl cache_save_meta
@@ -207,6 +211,8 @@ amb_res_dual:
     cbnz w10, amb_res_save_ret
     mov w10, #1
     str w10, [sp, #0x2B4]
+    bl amb_res_aod_wake_check
+    cbnz w0, amb_res_save_ret
     bl amb_handle_dual_key
     mov w26, w0
     cbz w26, amb_res_save_ret
@@ -224,6 +230,8 @@ amb_res_single:
     // Vol-Up rising edge?
     cbz w26, amb_res_chk_vdn
     cbnz w8, amb_res_chk_vdn
+    bl amb_res_aod_wake_check
+    cbnz w0, amb_res_save_ret
     bl amb_capture_old_focus
     bl amb_inc_vup
     bl amb_handle_vup
@@ -237,6 +245,8 @@ amb_res_single:
 amb_res_chk_vdn:
     cbz w27, amb_res_pwr
     cbnz w9, amb_res_pwr
+    bl amb_res_aod_wake_check
+    cbnz w0, amb_res_save_ret
     bl amb_capture_old_focus
     bl amb_inc_vdn
     bl amb_handle_vdn
@@ -249,13 +259,15 @@ amb_res_chk_vdn:
 
 amb_res_pwr:
     ldr x8, [x19, #{API_PWR_SEQ_PTR}]
-    cbz x8, amb_res_save_ret
+    cbz x8, amb_res_idle_tick
     ldr w9, [x8]
     ldr w10, [sp, #0x1EC]
     cmp w9, w10
-    b.eq amb_res_save_ret
+    b.eq amb_res_idle_tick
     str w9, [sp, #0x1EC]
     str w9, [x25, #0x10]
+    bl amb_res_aod_wake_check
+    cbnz w0, amb_res_save_ret
     bl amb_inc_pwr
     bl amb_handle_power
     mov w26, w0                        // preserve redraw code (0=none, 1=full, 2=dirty row, 3=already partial)
@@ -275,6 +287,132 @@ amb_res_pwr_dirty:
     bl amb_redraw_dirty
     bl flush_screen
     b finish_clean
+
+amb_res_idle_tick:
+    ldr x8, [sp, #0x280]
+    cbz x8, amb_res_save_ret
+    // Respect POLICY bit11 (FLAG_AOD_DISABLE): 1 = stay always-on
+    ldr w9, [sp, #0x200]
+    cbz w9, arit_enabled
+    ldr w9, [sp, #0x88]
+    tbz w9, #11, arit_enabled
+    ldr w10, [x8, #0x194]
+    stp xzr, xzr, [x8, #0x190]
+    cbz w10, amb_res_save_ret
+    bl amb_draw_active_ui
+    bl flush_screen
+    b amb_res_save_ret
+
+arit_enabled:
+    // USB status bar AOD freeze & ~4s auto-clear
+    ldr w12, [x8, #0x1A0]              // usb_state: 0=none, 1=active, 2=terminal hold
+    cmp w12, #1
+    b.ne arit_usb_not_act
+    str wzr, [x8, #0x190]              // keep idle_ticks=0 during active download/flash
+    b amb_res_save_ret
+arit_usb_not_act:
+    ldr w9, [x8, #0x190]               // idle_ticks
+    add w9, w9, #1
+    str w9, [x8, #0x190]
+    cmp w12, #2
+    b.ne arit_usb_done
+    cmp w9, #133                       // ~4.0 s @ 30 ms/tick
+    b.lo arit_usb_done
+    str wzr, [x8, #0x1A0]
+    ldr w11, [sp, #0x28C]
+    cbnz w11, arit_usb_cl_clr
+    bl amb_clear_usb_status_card
+    b arit_usb_reld
+arit_usb_cl_clr:
+    bl classic_clear_usb_status_bar
+arit_usb_reld:
+    ldr x8, [sp, #0x280]
+    ldr w9, [x8, #0x190]
+arit_usb_done:
+    ldr w10, [x8, #0x194]              // aod_state
+    cmp w10, #2
+    b.eq arit_in_aod
+
+    // 60s AOD threshold (2000 ticks)
+    mov w11, #2000
+    cmp w9, w11
+    b.lo arit_chk_warn
+    str wzr, [x8, #0x190]
+    mov w11, #2
+    str w11, [x8, #0x194]
+    str wzr, [x8, #0x198]
+    str wzr, [x8, #0x19C]
+    mov w0, #0
+    bl amb_draw_aod_active
+    bl flush_screen
+    b amb_res_save_ret
+
+arit_in_aod:
+    mov w11, #333
+    cmp w9, w11
+    b.lo amb_res_save_ret
+    str wzr, [x8, #0x190]
+    ldr w0, [x8, #0x19C]
+    add w0, w0, #1
+    and w0, w0, #3
+    str w0, [x8, #0x19C]
+    bl amb_draw_aod_active
+    bl flush_screen
+    b amb_res_save_ret
+
+arit_chk_warn:
+    mov w11, #1667
+    cmp w9, w11
+    b.lo amb_res_save_ret
+    // sec = ((2000 - idle) * 10 + 332) / 333, clamped to 1..10
+    mov w11, #2000
+    sub w11, w11, w9
+    mov w12, #10
+    mul w11, w11, w12
+    add w11, w11, #332
+    mov w12, #333
+    udiv w26, w11, w12
+    cmp w26, #1
+    mov w12, #1
+    csel w26, w12, w26, lo
+    cmp w26, #10
+    mov w12, #10
+    csel w26, w12, w26, hi
+
+    cbnz w10, arit_warn_upd
+    // First entry into pre-dim: dim framebuffer ONCE + draw un-dimmed amber toast
+    mov w11, #1
+    str w11, [x8, #0x194]
+    str w26, [x8, #0x198]
+    ldr w12, [sp, #0x28C]              // active_theme
+    cbnz w12, arit_dim_cl
+    mov w0, #97
+    bl amb_dim_screen
+    mov w0, w26
+    bl amb_draw_predim_toast
+    b arit_warn_flush
+arit_dim_cl:
+    bl classic_dim_fb_once
+    mov w0, w26
+    bl classic_draw_predim_toast
+arit_warn_flush:
+    bl flush_screen
+    b amb_res_save_ret
+
+arit_warn_upd:
+    ldr w11, [x8, #0x198]
+    cmp w26, w11
+    b.eq amb_res_save_ret
+    str w26, [x8, #0x198]
+    ldr w12, [sp, #0x28C]
+    cbnz w12, arit_upd_cl
+    mov w0, w26
+    bl amb_draw_predim_toast
+    b arit_warn_flush
+arit_upd_cl:
+    mov w0, w26
+    bl classic_draw_predim_toast
+    b arit_warn_flush
 
 amb_res_save_ret:
     bl amb_save_ui_state
@@ -769,6 +907,167 @@ adau_ret:
     ldp x29, x30, [sp], #0x10
     ret
 
+// amb_draw_aod_active(w0=drift_idx)
+amb_draw_aod_active:
+    ldr w8, [x29, #0x28C]
+    cbnz w8, classic_draw_aod_screen
+    b amb_draw_aod_screen
+
+// amb_res_aod_wake_check() -> w0 = 1 if woke from pre-dim/AOD (key consumed & redrawn)
+amb_res_aod_wake_check:
+    stp x29, x30, [sp, #-0x10]!
+    ldr x8, [x29, #0x280]
+    cbz x8, arawc_awake
+    ldr w9, [x8, #0x194]
+    stp xzr, xzr, [x8, #0x190]
+    cbz w9, arawc_awake
+    bl amb_draw_active_ui
+    bl flush_screen
+    mov w0, #1
+    ldp x29, x30, [sp], #0x10
+    ret
+arawc_awake:
+    // If terminal USB status bar is held (usb_state==2), any key auto-clears it immediately
+    ldr x8, [x29, #0x280]
+    cbz x8, arawc_ret0
+    ldr w9, [x8, #0x1A0]
+    cmp w9, #2
+    b.ne arawc_ret0
+    str wzr, [x8, #0x1A0]
+    ldr w10, [x29, #0x28C]             // active_theme (0=Ambient, 1=Classic)
+    cbnz w10, arawc_cl_clr
+    bl amb_clear_usb_status_card
+    b arawc_ret0
+arawc_cl_clr:
+    bl classic_clear_usb_status_bar
+arawc_ret0:
+    mov w0, #0
+    ldp x29, x30, [sp], #0x10
+    ret
+
+// ============================================================================
+// EVT_USB_STATUS (w3=8, x28=UsbStatusArgs*): Aurora + Classic bottom status bar
+// ============================================================================
+evt_usb_status:
+    cbz x28, aeus_ret0
+    ldr w8, [x28, #0x00]               // magic
+    movz w9, #0x5355
+    movk w9, #0x5342, lsl #16          // 0x53425355 ("USBS")
+    cmp w8, w9
+    b.ne aeus_ret0
+
+    // Initialize minimal stack slots so helpers work cleanly
+    str wzr, [sp, #0x1E0]
+    str wzr, [sp, #0x1E4]
+    str wzr, [sp, #0x1E8]
+    str wzr, [sp, #0x200]
+    str wzr, [sp, #0x204]
+    str xzr, [sp, #0x280]
+    str wzr, [sp, #0x288]
+    str wzr, [sp, #0x28C]
+    str wzr, [sp, #0x2B0]
+    str xzr, [sp, #0x2B8]
+    str wzr, [sp, #0x2F0]
+
+    ldr x25, [x19, #{API_UI_STATE}]
+    cbz x25, aeus_draw_cl
+    ldr x8, [x25, #0x20]
+    cbz x8, aeus_draw_cl
+    movz x9, #0x20, lsl #16
+    add x8, x8, x9                     // rw_arena = slot_base + 0x200000
+    str x8, [sp, #0x280]
+    bl amb_load_ui_state
+
+    // AOD wake + idle reset (never dim/sleep during USB/flash)
+    ldr x8, [sp, #0x280]
+    ldr w10, [x8, #0x194]              // prev aod_state
+    stp xzr, xzr, [x8, #0x190]         // zero idle_ticks, aod_state, predim_sec, drift_idx
+    cbz w10, aeus_set_st
+    bl load_flash_meta
+    bl amb_draw_active_ui
+    bl flush_screen
+    ldr x8, [sp, #0x280]
+aeus_set_st:
+    ldr w10, [x28, #0x04]              // op
+    mov w11, #1                        // active
+    cmp w10, #2
+    b.eq aeus_is_term
+    cmp w10, #5
+    b.eq aeus_is_term
+    cmp w10, #6
+    b.eq aeus_is_term
+    cmp w10, #7
+    b.ne aeus_st_wr
+aeus_is_term:
+    mov w11, #2                        // terminal hold
+aeus_st_wr:
+    str w11, [x8, #0x1A0]
+
+    // Dispatch Aurora card if active_theme==0 && amba_ok!=0 && amba_ptr!=0
+    ldr w9, [sp, #0x28C]
+    cbnz w9, aeus_draw_cl
+    ldr w9, [sp, #0x2B0]
+    cbz w9, aeus_draw_cl
+    ldr x9, [sp, #0x2B8]
+    cbz x9, aeus_draw_cl
+    mov x0, x28
+    bl amb_draw_usb_status_card
+    mov w0, #1
+    b epilogue
+aeus_draw_cl:
+    mov x0, x28
+    bl classic_draw_usb_status_bar
+    mov w0, #1
+    b epilogue
+aeus_ret0:
+    mov w0, #0
+    b epilogue
+
+// Unified handoff dispatcher called by fb_boot_draw_handoff & amb_exec_action
+// draw_handoff_active(w0=kind, x1=dl_size, w2=stage, w3=was_dark)
+draw_handoff_active:
+    stp x29, x30, [sp, #-0x30]!
+    str w0, [sp, #0x10]
+    str x1, [sp, #0x18]
+    str w2, [sp, #0x20]
+    str w3, [sp, #0x24]
+    // Check if Aurora theme & AMBA v2 payload are active in rw_arena or frame
+    ldr x8, [x29, #0x280]
+    cbz x8, dha_chk_frame
+    ldr w9, [x8, #0x164]               // active_theme (0=Aurora, 1=Classic)
+    cbnz w9, dha_classic
+    ldr w9, [x8, #0x160]               // amba_ok
+    cbz w9, dha_classic
+    ldr x10, [x8, #0x170]              // amba_ptr
+    cbz x10, dha_classic
+    str x10, [x29, #0x2B8]
+    str wzr, [x29, #0x2F0]
+    bl cache_restore_meta
+    b dha_aurora
+dha_chk_frame:
+    ldr w9, [x29, #0x28C]
+    cbnz w9, dha_classic
+    ldr w9, [x29, #0x2B0]
+    cbz w9, dha_classic
+    ldr x10, [x29, #0x2B8]
+    cbz x10, dha_classic
+    str wzr, [x29, #0x2F0]
+dha_aurora:
+    ldr w0, [sp, #0x10]
+    ldr x1, [sp, #0x18]
+    ldr w2, [sp, #0x20]
+    ldr w3, [sp, #0x24]
+    bl amb_draw_handoff_screen
+    b dha_ret
+dha_classic:
+    ldr w0, [sp, #0x10]
+    ldr x1, [sp, #0x18]
+    ldr w2, [sp, #0x20]
+    bl classic_draw_handoff_screen
+dha_ret:
+    ldp x29, x30, [sp], #0x30
+    ret
+
 // ============================================================================
 // Persistent UI state save/load across resident ticks (UI_STATE + RW arena)
 // ============================================================================
@@ -888,7 +1187,7 @@ apc_1:
 apc_2:
     cmp w0, #2
     b.ne apc_def
-    mov w0, #8
+    mov w0, #9
     ret
 apc_def:
     mov w0, #1
@@ -1257,7 +1556,7 @@ ahp_exec_boot_act:
     str wzr, [x25, #0x288]
     mov w0, w8
     bl amb_exec_action
-    b ahp_redraw
+    b ahp_ret
 
     // ---- Classic ABL Power handler ----
 ahp_classic:
@@ -1285,10 +1584,10 @@ ahp_c_enter_cfg:
     b ahp_partial
 
 ahp_c_cfg:
-    ldr w26, [x25, #0x1E8]             // cfg_sel (0..8)
-    cmp w26, #8
+    ldr w26, [x25, #0x1E8]             // cfg_sel (0..9)
+    cmp w26, #9
     b.eq ahp_c_cfg_back
-    cmp w26, #7
+    cmp w26, #8
     b.eq ahp_c_cfg_modern
     ldrh w11, [x19, #6]
     tbnz w11, #0, ahp_c_cfg_go
@@ -1345,10 +1644,10 @@ ahp_c_cfg_modern:
     b ahp_redraw
 
 ahp_c_cfg_mod_fail:
-    // Fail-closed: AMBA missing/corrupt or small screen -> stay in Classic Boot Config row 7
+    // Fail-closed: AMBA missing/corrupt or small screen -> stay in Classic Boot Config row 8
     mov w8, #2
     str w8, [x25, #0x1E4]
-    mov w8, #7
+    mov w8, #8
     str w8, [x25, #0x1E8]
     adr x0, s_cfg_no_mod
     bl draw_boot_config_notice
@@ -1386,6 +1685,7 @@ ahp_c_uefi:
     mov w0, #1
 ahp_c_go:
     bl amb_exec_action
+    b ahp_ret
 
 ahp_redraw:
     mov w0, #1
@@ -1418,7 +1718,13 @@ amb_exec_action:
     cmp w0, #5
     b.eq aea_fbd
 
-    // 0: Boot Android
+    // 0: Boot Android -> restore clean main screen, then dim + overlay CONTINUE handoff card
+    bl amb_draw_active_ui
+    mov w0, #2
+    mov x1, #0
+    mov w2, #2
+    mov w3, #0
+    bl draw_handoff_active
     adr x0, s_cfm_start
     ldr x9, [x19, #{API_INFO}]
     cbz x9, aea_s1
@@ -1469,10 +1775,12 @@ aea_reboot:
     blr x9
 aea_halt:
     ldr x9, [x19, #{API_MTK_HALT}]
-    cbz x9, aea_ret
+    cbz x9, aea_ret0
     mov w0, #1
     mov w1, #7
     blr x9
+aea_ret0:
+    mov w0, #0
     b aea_ret
 
 aea_uefi:
@@ -1481,7 +1789,14 @@ aea_uefi:
     cbz x9, aea_u1
     blr x9
 aea_u1:
+    bl amb_draw_active_ui
+    mov w0, #1
+    mov x1, #0
+    mov w2, #1
+    mov w3, #0
+    bl draw_handoff_active
     bl uefi_launch
+    mov w0, #1
 
 aea_ret:
     ldr x25, [sp, #0x10]

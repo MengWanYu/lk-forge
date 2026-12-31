@@ -646,7 +646,7 @@ classic_cfg_step:
     cbnz w1, ccs_down
     // Vol+ (up)
     cbnz w0, ccs_u_dec
-    mov w0, #9
+    mov w0, #10
 ccs_u_dec:
     sub w0, w0, #1
     cbnz w9, ccs_ret
@@ -659,7 +659,7 @@ ccs_u_skip:
     ret
 ccs_down:
     add w0, w0, #1
-    cmp w0, #9
+    cmp w0, #10
     csel w0, wzr, w0, hs
     cbnz w9, ccs_ret
     cmp w0, #2
@@ -673,7 +673,8 @@ ccs_ret:
 
 // ============================================================================
 // draw_boot_config_row(w0=row_idx): pure-ASCII single-row redraw (zero flicker!)
-// Rows 0..6: POLICY switches; Row 7: Switch to Modern UI; Row 8: < Back
+// Rows 0..7: POLICY switches (row 7 = BURN_IN_SAVER inverted bit11);
+// Row 8: Switch to Modern UI; Row 9: < Back.
 // When CAP_WRITE_GUARD == 0, rows 2 (FALLBACK_RO) & 3 (PRELOADER_RO) are hidden.
 // ============================================================================
 draw_boot_config_row:
@@ -683,9 +684,9 @@ draw_boot_config_row:
     str x20, [sp, #0x30]
     mov x25, x29
 
-    cmp w0, #9
+    cmp w0, #10
     b.hs dbcr_ret
-    mov w26, w0                        // w26 = logical row_idx (0..8)
+    mov w26, w0                        // w26 = logical row_idx (0..9)
     mov w8, w26                        // w8  = visual slot
     ldrh w9, [x19, #6]
     tbnz w9, #0, dbcr_vis_ok
@@ -697,18 +698,19 @@ draw_boot_config_row:
     b.lo dbcr_vis_ok
     sub w8, w26, #2
 dbcr_vis_ok:
-    lsl w8, w8, #6
-    add w27, w8, #548                  // w27 = row_y = 548 + vis_slot * 64
+    mov w9, #56
+    mul w8, w8, w9
+    add w27, w8, #540                  // w27 = row_y = 540 + vis_slot * 56
 
-    ldr w8, [x25, #0x1E8]              // cfg_sel (0..8)
+    ldr w8, [x25, #0x1E8]              // cfg_sel (0..9)
     cmp w26, w8
     cset w28, eq                       // w28 = focused (1 or 0)
 
-    // Clear ONLY this row strip: x=16, y=row_y-6, w=W-32, h=58
+    // Clear ONLY this row strip: x=16, y=row_y-2, w=W-32, h=52
     mov w0, #16
-    sub w1, w27, #6
+    sub w1, w27, #2
     sub w2, w22, #32
-    mov w3, #58
+    mov w3, #52
     movz w9, #0x0000
     movk w9, #0xFF00, lsl #16          // #000000 unfocused
     movz w10, #0x1E29
@@ -734,8 +736,9 @@ dbcr_badge:
     ldrb w9, [x20, #1]                 // kind (0=toggle, 1=modern_ui, 2=back)
     cbnz w9, dbcr_badge_act
 
-    // kind == 0: evaluate effective POLICY flag state
-    mov w10, #0
+    // kind == 0: evaluate effective POLICY flag state (bit11 is inverted: 0=ON, 1=OFF)
+    cmp w8, #11
+    cset w10, eq                       // default ON (1) for bit11 when policy_valid==0
     ldr w11, [x25, #0x200]
     cbz w11, dbcr_have_bit
     ldr w12, [x25, #0x88]
@@ -750,6 +753,9 @@ dbcr_badge:
 dbcr_direct_bit:
     lsr w10, w12, w8
     and w10, w10, #1
+    cmp w8, #11
+    b.ne dbcr_have_bit
+    eor w10, w10, #1                   // FLAG_AOD_DISABLE: 0 -> [ON ], 1 -> [OFF]
 dbcr_have_bit:
     cbz w10, dbcr_badge_off
     movz w3, #0xDE80
@@ -860,7 +866,7 @@ dbcp_lp:
     mov w0, w26
     bl draw_boot_config_row
     add w26, w26, #1
-    cmp w26, #9
+    cmp w26, #10
     b.lo dbcp_lp
 
     mov w8, #236
@@ -1482,6 +1488,496 @@ hs_no:
     ret
 
 // ============================================================================
+// classic_dim_fb_once: dims full framebuffer ONCE by RGB * 97 >> 8 (~38%)
+// ============================================================================
+classic_dim_fb_once:
+    mov w1, #97
+    mov w2, #0
+cdfo_y:
+    cmp w2, w23
+    b.ge cdfo_ret
+    umull x8, w2, w24
+    add x8, x21, x8
+    mov w3, w22
+cdfo_x:
+    cbz w3, cdfo_ny
+    ldr w4, [x8]
+    and w5, w4, #0xFF
+    mul w5, w5, w1
+    lsr w6, w5, #8
+    ubfx w5, w4, #8, #8
+    mul w5, w5, w1
+    lsr w5, w5, #8
+    orr w6, w6, w5, lsl #8
+    ubfx w5, w4, #16, #8
+    mul w5, w5, w1
+    lsr w5, w5, #8
+    orr w6, w6, w5, lsl #16
+    orr w6, w6, #0xFF000000
+    str w6, [x8], #4
+    sub w3, w3, #1
+    b cdfo_x
+cdfo_ny:
+    add w2, w2, #1
+    b cdfo_y
+cdfo_ret:
+    ret
+
+// ============================================================================
+// classic_fmt_size_mib(x0=dst, x1=bytes) -> x0 = new dst at NUL ("XX.X MiB" or "N KiB")
+// ============================================================================
+classic_fmt_size_mib:
+    stp x29, x30, [sp, #-0x20]!
+    str x19, [sp, #0x10]
+    mov x19, x1
+    movz x8, #0x10, lsl #16            // 1 MiB = 0x100000
+    cmp x19, x8
+    b.lo cfsm_kib
+    lsr x9, x19, #20                   // whole MiB
+    and x10, x19, #0xFFFFF
+    mov w11, #10
+    mul x10, x10, x11
+    add x10, x10, #0x80000
+    lsr x10, x10, #20                  // tenths (0..10)
+    cmp w10, #10
+    b.lo cfsm_mib_ok
+    mov w10, #0
+    add w9, w9, #1
+cfsm_mib_ok:
+    str w10, [sp, #0x18]
+    bl fmt_u32_dec
+    mov w8, #0x2E                      // '.'
+    strb w8, [x0], #1
+    ldr w10, [sp, #0x18]
+    add w10, w10, #0x30
+    strb w10, [x0], #1
+    adr x1, s_unit_mib
+    bl buf_copy
+    b cfsm_ret
+cfsm_kib:
+    add x9, x19, #512
+    lsr x9, x9, #10
+    cbnz w9, cfsm_kib_nz
+    mov w9, #1
+cfsm_kib_nz:
+    bl fmt_u32_dec
+    adr x1, s_unit_kib
+    bl buf_copy
+cfsm_ret:
+    ldr x19, [sp, #0x10]
+    ldp x29, x30, [sp], #0x20
+    ret
+
+// ============================================================================
+// classic_draw_predim_toast(w0=sec_1_10): un-dimmed warm-amber bottom bar
+// ============================================================================
+classic_draw_predim_toast:
+    stp x29, x30, [sp, #-0x80]!
+    stp x25, x26, [sp, #0x10]
+    stp x27, x28, [sp, #0x20]
+    cmp w22, #320
+    b.lo cdpt_ret
+    cmp w23, #320
+    b.lo cdpt_ret
+
+    // Clamp sec to 1..10
+    cmp w0, #1
+    mov w8, #1
+    csel w25, w8, w0, lo
+    cmp w25, #10
+    mov w8, #10
+    csel w25, w8, w25, hi              // w25 = sec
+
+    mov w26, #24                       // tx = 24
+    sub w27, w22, #48                  // tw = W - 48
+    sub w28, w23, #196                 // ty = H - 148 - 48
+
+    // 3 px crisp amber border + opaque dark amber interior
+    mov w0, w26
+    mov w1, w28
+    mov w2, w27
+    mov w3, #148
+    movz w4, #0xCC15
+    movk w4, #0xFFFA, lsl #16          // #FACC15 amber
+    bl fill_rect
+
+    add w0, w26, #3
+    add w1, w28, #3
+    sub w2, w27, #6
+    mov w3, #142
+    movz w4, #0x1408
+    movk w4, #0xFF1A, lsl #16          // #1A1408 dark amber interior
+    bl fill_rect
+
+    // Left inverted [!] badge
+    add w0, w26, #22
+    add w1, w28, #22
+    mov w2, #64
+    mov w3, #44
+    movz w4, #0xCC15
+    movk w4, #0xFFFA, lsl #16
+    bl fill_rect
+    add w0, w26, #30
+    add w1, w28, #28
+    mov w2, #2
+    movz w3, #0x0000
+    movk w3, #0xFF00, lsl #16
+    adr x4, s_pd_bang
+    bl draw_ascii
+
+    // Line 1: "Idle: burn-in saver in Xs" in [sp, #0x30..#0x6F]
+    add x0, sp, #0x30
+    adr x1, s_pd_pre
+    bl buf_copy
+    mov w9, w25
+    bl fmt_u32_dec
+    mov w8, #0x73                      // 's'
+    strb w8, [x0], #1
+    strb wzr, [x0]
+    add w0, w26, #104
+    add w1, w28, #28
+    mov w2, #2
+    movz w3, #0xE047
+    movk w3, #0xFFFD, lsl #16          // #FDE047 bright warm yellow
+    add x4, sp, #0x30
+    bl draw_ascii
+
+    // Right countdown pill "[Xs]" or "[ Xs]" at scale=3
+    add x0, sp, #0x70
+    mov w8, #0x5B                      // '['
+    strb w8, [x0], #1
+    cmp w25, #10
+    b.hs cdpt_no_sp
+    mov w8, #0x20
+    strb w8, [x0], #1
+cdpt_no_sp:
+    mov w9, w25
+    bl fmt_u32_dec
+    mov w8, #0x73                      // 's'
+    strb w8, [x0], #1
+    mov w8, #0x5D                      // ']'
+    strb w8, [x0], #1
+    strb wzr, [x0]
+    add w0, w26, w27
+    sub w0, w0, #156
+    add w1, w28, #22
+    mov w2, #3
+    movz w3, #0xCC15
+    movk w3, #0xFFFA, lsl #16
+    add x4, sp, #0x70
+    bl draw_ascii
+
+    // Line 2: wake hint
+    add w0, w26, #104
+    add w1, w28, #74
+    mov w2, #2
+    movz w3, #0xD29A
+    movk w3, #0xFFE5, lsl #16          // #E5D29A warm cream
+    adr x4, s_pd_hint
+    bl draw_ascii
+
+    // Bottom amber progress track (sec / 10)
+    add w0, w26, #22
+    add w1, w28, #122
+    sub w2, w27, #44
+    mov w3, #10
+    movz w4, #0x260C
+    movk w4, #0xFF33, lsl #16
+    bl fill_rect
+
+    sub w8, w27, #44
+    mul w8, w8, w25
+    mov w9, #10
+    udiv w2, w8, w9
+    cbz w2, cdpt_ret
+    add w0, w26, #22
+    add w1, w28, #122
+    mov w3, #10
+    movz w4, #0xCC15
+    movk w4, #0xFFFA, lsl #16
+    bl fill_rect
+
+cdpt_ret:
+    ldp x27, x28, [sp, #0x20]
+    ldp x25, x26, [sp, #0x10]
+    ldp x29, x30, [sp], #0x80
+    ret
+
+// ============================================================================
+// classic_draw_aod_screen(w0=drift_idx_0_3): pure black OLED + drifting dim badge
+// ============================================================================
+classic_draw_aod_screen:
+    stp x29, x30, [sp, #-0x30]!
+    stp x25, x26, [sp, #0x10]
+    and w25, w0, #3
+    mov w0, #0
+    mov w1, #0
+    mov w2, w22
+    mov w3, w23
+    movz w4, #0x0000
+    movk w4, #0xFF00, lsl #16
+    bl fill_rect
+
+    // Compute drifted (ax, ay) across 4 quadrants (zero pixel burn-in)
+    lsr w8, w22, #2                    // W/4
+    lsr w9, w23, #2                    // H/4
+    tst w25, #1
+    b.eq cdas_x0
+    add w26, w8, w8                    // W/2 - 140
+    sub w26, w26, #140
+    b cdas_y
+cdas_x0:
+    mov w26, #64
+cdas_y:
+    tst w25, #2
+    b.eq cdas_y0
+    add w8, w9, w9                     // H/2 + 80
+    add w25, w8, #80
+    b cdas_draw
+cdas_y0:
+    mov w25, w9
+cdas_draw:
+    mov w0, w26
+    mov w1, w25
+    mov w2, #2
+    movz w3, #0x4654
+    movk w3, #0xFF3E, lsl #16          // #3E4654 low-luminance OLED-safe slate
+    adr x4, s_aod_l1
+    bl draw_ascii
+
+    mov w0, w26
+    add w1, w25, #44
+    mov w2, #2
+    movz w3, #0x323E
+    movk w3, #0xFF2A, lsl #16          // #2A323E dimmer wake hint
+    adr x4, s_aod_l2
+    bl draw_ascii
+
+    ldp x25, x26, [sp, #0x10]
+    ldp x29, x30, [sp], #0x30
+    ret
+
+// ============================================================================
+// classic_draw_handoff_screen(w0=kind, x1=dl_size, w2=stage)
+//   kind: 0=RAM BOOT (cyan), 1=UEFI (purple), 2=CONTINUE (green)
+//   stage: 1=first draw (dims backdrop once), 2=final stage (100% progress)
+// ============================================================================
+classic_draw_handoff_screen:
+    stp x29, x30, [sp, #-0xB0]!
+    stp x20, x25, [sp, #0x10]
+    stp x26, x27, [sp, #0x20]
+    str x28, [sp, #0x30]
+    cmp w22, #320
+    b.lo cdhs_ret
+    cmp w23, #320
+    b.lo cdhs_ret
+
+    str w0, [sp, #0x38]                // kind
+    str x1, [sp, #0x40]                // dl_size
+    str w2, [sp, #0x48]                // stage
+
+    // Dim backdrop ONCE on stage <= 1 or CONTINUE
+    cmp w2, #1
+    b.ls cdhs_do_dim
+    cmp w0, #2
+    b.ne cdhs_no_dim
+cdhs_do_dim:
+    bl classic_dim_fb_once
+cdhs_no_dim:
+    ldr w8, [sp, #0x38]                // kind
+    cmp w8, #1
+    b.eq cdhs_uefi
+    cmp w8, #2
+    b.eq cdhs_cont
+
+    // kind == 0: RAM BOOT (cyan #38BDF8)
+    movz w20, #0xBDF8
+    movk w20, #0xFF38, lsl #16
+    adr x9, s_ho_ram_h
+    adr x10, s_ho_ram_1
+    adr x11, s_ho_ram_3
+    str x9, [sp, #0x50]
+    str x10, [sp, #0x58]
+    str x11, [sp, #0x60]
+    add x0, sp, #0x68
+    ldr w12, [sp, #0x48]
+    cmp w12, #2
+    b.hs cdhs_ram_s2
+    adr x1, s_ho_ram_s1
+    b cdhs_ram_fmt
+cdhs_ram_s2:
+    adr x1, s_ho_ram_s2
+cdhs_ram_fmt:
+    bl buf_copy
+    ldr x1, [sp, #0x40]
+    bl classic_fmt_size_mib
+    mov w8, #0x29                      // ')'
+    strb w8, [x0], #1
+    strb wzr, [x0]
+    b cdhs_layout
+
+cdhs_uefi:
+    movz w20, #0x84FC
+    movk w20, #0xFFC0, lsl #16         // #C084FC vivid purple
+    adr x9, s_ho_uefi_h
+    adr x10, s_ho_uefi_1
+    adr x11, s_ho_uefi_3
+    str x9, [sp, #0x50]
+    str x10, [sp, #0x58]
+    str x11, [sp, #0x60]
+    add x0, sp, #0x68
+    adr x1, s_ho_uefi_2
+    bl buf_copy
+    b cdhs_layout
+
+cdhs_cont:
+    movz w20, #0xDE80
+    movk w20, #0xFF4A, lsl #16         // #4ADE80 ok green
+    adr x9, s_ho_cnt_h
+    adr x10, s_ho_cnt_1
+    adr x11, s_ho_cnt_3
+    str x9, [sp, #0x50]
+    str x10, [sp, #0x58]
+    str x11, [sp, #0x60]
+    add x0, sp, #0x68
+    adr x1, s_ho_cnt_2
+    bl buf_copy
+
+cdhs_layout:
+    // dw = min(920, W - 32), dh = 468
+    sub w8, w22, #32
+    mov w9, #920
+    cmp w8, w9
+    csel w27, w9, w8, hi               // w27 = dw
+    sub w8, w22, w27
+    lsr w25, w8, #1                    // w25 = dx
+    mov w9, #468
+    sub w8, w23, w9
+    lsr w26, w8, #1                    // w26 = dy
+
+    // 3 px accent frame + #10151C dark interior
+    mov w0, w25
+    mov w1, w26
+    mov w2, w27
+    mov w3, #468
+    mov w4, w20
+    bl fill_rect
+
+    add w0, w25, #3
+    add w1, w26, #3
+    sub w2, w27, #6
+    mov w3, #462
+    movz w4, #0x151C
+    movk w4, #0xFF10, lsl #16
+    bl fill_rect
+
+    // Inverted 96 px accent header bar
+    add w0, w25, #3
+    add w1, w26, #3
+    sub w2, w27, #6
+    mov w3, #96
+    mov w4, w20
+    bl fill_rect
+
+    // Center header string at scale=4 (32 px/char)
+    ldr x8, [sp, #0x50]
+    mov w9, #0
+cdhs_hlen:
+    ldrb w10, [x8, w9, uxtw]
+    cbz w10, cdhs_hlen_ok
+    add w9, w9, #1
+    b cdhs_hlen
+cdhs_hlen_ok:
+    lsl w9, w9, #5                     // hlen * 32
+    cmp w27, w9
+    b.ls cdhs_hx_fb
+    sub w0, w27, w9
+    lsr w0, w0, #1
+    add w0, w25, w0
+    b cdhs_hdr_go
+cdhs_hx_fb:
+    add w0, w25, #24
+cdhs_hdr_go:
+    add w1, w26, #22
+    mov w2, #4
+    movz w3, #0x0000
+    movk w3, #0xFF00, lsl #16
+    ldr x4, [sp, #0x50]
+    bl draw_ascii
+
+    // Primary line (scale=3 white) + status detail (scale=2 accent)
+    add w0, w25, #44
+    add w1, w26, #138
+    mov w2, #3
+    mov w3, #-1
+    ldr x4, [sp, #0x58]
+    bl draw_ascii
+
+    add w0, w25, #44
+    add w1, w26, #206
+    mov w2, #2
+    mov w3, w20
+    add x4, sp, #0x68
+    bl draw_ascii
+
+    // Progress bar track + fill (h=24 at dy+278)
+    sub w28, w27, #88                  // pw = dw - 88
+    add w0, w25, #44
+    add w1, w26, #278
+    mov w2, w28
+    mov w3, #24
+    movz w4, #0x2633
+    movk w4, #0xFF1D, lsl #16
+    bl fill_rect
+
+    ldr w8, [sp, #0x48]                // stage
+    cmp w8, #2
+    b.hs cdhs_pw_full
+    ldr w9, [sp, #0x38]                // kind
+    mov w10, #45
+    mov w11, #85
+    cmp w9, #0
+    csel w10, w10, w11, eq
+    mul w8, w28, w10
+    mov w11, #100
+    udiv w2, w8, w11
+    b cdhs_pw_draw
+cdhs_pw_full:
+    mov w2, w28
+cdhs_pw_draw:
+    add w0, w25, #44
+    add w1, w26, #278
+    mov w3, #24
+    mov w4, w20
+    bl fill_rect
+
+    // Footer rule + amber warning
+    add w0, w25, #44
+    add w1, w26, #356
+    mov w2, w28
+    mov w3, #2
+    movz w4, #0x323C
+    movk w4, #0xFF26, lsl #16
+    bl fill_rect
+
+    add w0, w25, #44
+    add w1, w26, #388
+    mov w2, #2
+    movz w3, #0xCC15
+    movk w3, #0xFFFA, lsl #16
+    ldr x4, [sp, #0x60]
+    bl draw_ascii
+
+    bl flush_screen
+
+cdhs_ret:
+    ldr x28, [sp, #0x30]
+    ldp x26, x27, [sp, #0x20]
+    ldp x20, x25, [sp, #0x10]
+    ldp x29, x30, [sp], #0xB0
+    ret
+
+// ============================================================================
 // flush_screen: calls mt_disp_update(0, 0, W, H) via L1 API
 // ============================================================================
 flush_screen:
@@ -1495,5 +1991,590 @@ flush_screen:
     blr x9
 fs_ret:
     ldp x29, x30, [sp], #0x10
+    ret
+
+// flush_rect(w0=x, w1=y, w2=w, w3=h): partial display flush via L1 API disp_update
+flush_rect:
+    stp x29, x30, [sp, #-0x10]!
+    cbz w2, fr_ret
+    cbz w3, fr_ret
+    ldr x9, [x19, #{API_DISP_UPD}]
+    cbz x9, fr_ret
+    blr x9
+fr_ret:
+    ldp x29, x30, [sp], #0x10
+    ret
+
+// usb_fmt_tenths(x0=dst, w9=tenths) -> x0 (writes "W.F")
+usb_fmt_tenths:
+    stp x29, x30, [sp, #-0x20]!
+    str x19, [sp, #0x10]
+    mov w10, #10
+    udiv w11, w9, w10
+    msub w19, w11, w10, w9             // frac
+    mov w9, w11
+    bl fmt_u32_dec
+    mov w8, #0x2E                      // '.'
+    strb w8, [x0], #1
+    add w8, w19, #0x30
+    strb w8, [x0], #1
+    strb wzr, [x0]
+    ldr x19, [sp, #0x10]
+    ldp x29, x30, [sp], #0x20
+    ret
+
+// usb_fmt_size_mib(x0=dst, w9=bytes) -> x0 (writes "XX.Y MiB" or "NNN KiB")
+usb_fmt_size_mib:
+    stp x29, x30, [sp, #-0x20]!
+    movz w8, #0x10, lsl #16            // 1 MiB
+    cmp w9, w8
+    b.lo ufsm_kib
+    uxtw x8, w9
+    mov x10, #10
+    mul x8, x8, x10
+    movz x11, #0x08, lsl #16           // 512 KiB rounding
+    add x8, x8, x11
+    lsr x8, x8, #20                    // tenths MiB
+    mov w9, w8
+    bl usb_fmt_tenths
+    adr x1, s_usb_mib
+    bl buf_copy
+    ldp x29, x30, [sp], #0x20
+    ret
+ufsm_kib:
+    add w9, w9, #512
+    lsr w9, w9, #10
+    cmp w9, #0
+    mov w8, #1
+    csel w9, w8, w9, eq
+    bl fmt_u32_dec
+    adr x1, s_usb_kib
+    bl buf_copy
+    ldp x29, x30, [sp], #0x20
+    ret
+
+// usb_calc_pct(x0=st_ptr) -> w0 (0..100)
+usb_calc_pct:
+    ldr w8, [x0, #0x04]                // op
+    cmp w8, #2                         // DOWNLOAD_OK
+    b.eq ucp_100
+    cmp w8, #5                         // FLASH_OK
+    b.eq ucp_100
+    cmp w8, #6                         // DENIED
+    b.eq ucp_100
+    cmp w8, #7                         // ERROR
+    b.eq ucp_100
+    cmp w8, #3                         // FLASHING
+    b.eq ucp_65
+    cmp w8, #4                         // ERASING
+    b.eq ucp_45
+    ldr w9, [x0, #0x0C]                // total_bytes
+    cbz w9, ucp_0
+    ldr w10, [x0, #0x08]               // done_bytes
+    cmp w10, w9
+    b.hs ucp_100
+    uxtw x10, w10
+    mov x11, #100
+    mul x10, x10, x11
+    uxtw x9, w9
+    udiv x0, x10, x9
+    ret
+ucp_100:
+    mov w0, #100
+    ret
+ucp_65:
+    mov w0, #65
+    ret
+ucp_45:
+    mov w0, #45
+    ret
+ucp_0:
+    mov w0, #0
+    ret
+
+// usb_calc_spd10(x0=st_ptr) -> w0 (0.1 MB/s units; 0 if unavailable)
+usb_calc_spd10:
+    ldr w8, [x0, #0x10]                // elapsed_ms
+    cmp w8, #50
+    b.lo ucs_0
+    ldr w9, [x0, #0x08]                // done_bytes
+    cbz w9, ucs_0
+    uxtw x9, w9
+    uxtw x8, w8
+    mov x10, #100
+    mul x8, x8, x10
+    udiv x0, x9, x8
+    ret
+ucs_0:
+    mov w0, #0
+    ret
+
+// usb_calc_eta10(x0=st_ptr) -> w0 (0.1 s units; 0 if unavailable)
+usb_calc_eta10:
+    ldr w8, [x0, #0x10]                // elapsed_ms
+    cmp w8, #100
+    b.lo uce_0
+    ldr w9, [x0, #0x08]                // done_bytes
+    ldr w10, [x0, #0x0C]               // total_bytes
+    cmp w10, w9
+    b.ls uce_0
+    lsr w9, w9, #10
+    cbz w9, uce_0
+    sub w10, w10, w9, lsl #10
+    lsr w10, w10, #10
+    uxtw x10, w10
+    uxtw x8, w8
+    mul x10, x10, x8
+    uxtw x9, w9
+    mov x11, #100
+    mul x9, x9, x11
+    udiv x0, x10, x9
+    ret
+uce_0:
+    mov w0, #0
+    ret
+
+// classic_clear_usb_status_bar(): clear bottom USB status slot above brand footer
+classic_clear_usb_status_bar:
+    stp x29, x30, [sp, #-0x20]!
+    cmp w22, #320
+    b.lo ccus_ret
+    cmp w23, #400
+    b.lo ccus_ret
+    // If modal/config/debug log may overlap, restore full screen cleanly
+    ldr w8, [x29, #0x1E4]
+    cbnz w8, ccus_full
+    ldr w8, [x29, #0x200]
+    cbz w8, ccus_rect
+    ldr w8, [x29, #0x88]
+    tbnz w8, #2, ccus_full
+ccus_rect:
+    mov w0, #24
+    sub w1, w23, #384
+    sub w2, w22, #48
+    mov w3, #132
+    movz w4, #0x0000
+    movk w4, #0xFF00, lsl #16
+    bl fill_rect
+    mov w0, #24
+    sub w1, w23, #384
+    sub w2, w22, #48
+    mov w3, #132
+    bl flush_rect
+    b ccus_ret
+ccus_full:
+    bl draw_full_screen
+    ldr w8, [x29, #0x1E4]
+    cmp w8, #1
+    b.ne ccus_ff
+    bl draw_dialog
+ccus_ff:
+    bl flush_screen
+ccus_ret:
+    ldp x29, x30, [sp], #0x20
+    ret
+
+// classic_draw_usb_status_bar(x0=UsbStatusArgs*): themed 2-line Classic ABL status box + partial flush
+// Stack frame (0x120 B):
+//   +0x40..+0x7F line1 (64 B)
+//   +0x80..+0xCF line2 (80 B)
+//   +0xD0..+0xDF badge (16 B)
+//   +0xE0..+0xFF part  (32 B)
+//   +0x100..+0x11F colors (accent, bg, track_bg, title_col, sub_col, pct)
+classic_draw_usb_status_bar:
+    stp x29, x30, [sp, #-0x120]!
+    stp x25, x26, [sp, #0x10]
+    stp x27, x28, [sp, #0x20]
+    str x20, [sp, #0x30]
+    cbz x0, cdus_ret
+    cmp w22, #320
+    b.lo cdus_ret
+    cmp w23, #400
+    b.lo cdus_ret
+    mov x25, x0                        // x25 = UsbStatusArgs*
+
+    // Sanitize part_name into [sp, #0xE0] (up to 20 printable ASCII chars; default "image")
+    add x8, x25, #0x18
+    add x9, sp, #0xE0
+    mov w10, #0
+cdus_cp:
+    cmp w10, #20
+    b.hs cdus_cp_done
+    ldrb w11, [x8, x10]
+    cbz w11, cdus_cp_done
+    cmp w11, #32
+    b.lo cdus_cp_q
+    cmp w11, #127
+    b.lo cdus_cp_ok
+cdus_cp_q:
+    mov w11, #0x3F                     // '?'
+cdus_cp_ok:
+    strb w11, [x9, x10]
+    add w10, w10, #1
+    b cdus_cp
+cdus_cp_done:
+    strb wzr, [x9, x10]
+    cbnz w10, cdus_part_ok
+    add x0, sp, #0xE0
+    adr x1, s_usb_img
+    bl buf_copy
+cdus_part_ok:
+
+    mov x0, x25
+    bl usb_calc_pct
+    str w0, [sp, #0x114]               // pct
+    ldr w20, [x25, #0x04]              // w20 = op
+
+    // Branch by state
+    cmp w20, #3                        // FLASHING
+    b.eq cdus_st_fl
+    cmp w20, #4                        // ERASING
+    b.eq cdus_st_fl
+    cmp w20, #2                        // DOWNLOAD_OK
+    b.eq cdus_st_ok
+    cmp w20, #5                        // FLASH_OK
+    b.eq cdus_st_ok
+    cmp w20, #6                        // DENIED
+    b.eq cdus_st_bad
+    cmp w20, #7                        // ERROR
+    b.eq cdus_st_bad
+
+    // ---- State 1: DOWNLOADING (Sky Blue) ----
+    movz w8, #0xBDF8
+    movk w8, #0xFF38, lsl #16
+    str w8, [sp, #0x100]               // accent
+    movz w8, #0x1420
+    movk w8, #0xFF0A, lsl #16
+    str w8, [sp, #0x104]               // bg
+    movz w8, #0x2436
+    movk w8, #0xFF16, lsl #16
+    str w8, [sp, #0x108]               // track_bg
+    movz w8, #0xF6FF
+    movk w8, #0xFFEF, lsl #16
+    str w8, [sp, #0x10C]               // title_col
+    movz w8, #0xC5FD
+    movk w8, #0xFF93, lsl #16
+    str w8, [sp, #0x110]               // sub_col
+
+    add x0, sp, #0x40
+    adr x1, s_usb_dl1
+    bl buf_copy
+    ldr w9, [x25, #0x0C]
+    cbz w9, cdus_dl_nodot
+    add x0, sp, #0xD0
+    ldr w9, [sp, #0x114]
+    bl fmt_u32_dec
+    mov w8, #0x25                      // '%'
+    strb w8, [x0], #1
+    strb wzr, [x0]
+    add x0, sp, #0x80
+    ldr w9, [x25, #0x08]
+    bl usb_fmt_size_mib
+    adr x1, s_usb_slash
+    bl buf_copy
+    ldr w9, [x25, #0x0C]
+    bl usb_fmt_size_mib
+    mov x26, x0
+    mov x0, x25
+    bl usb_calc_spd10
+    cbz w0, cdus_dl_eta
+    mov w27, w0
+    mov x0, x26
+    adr x1, s_usb_sp2
+    bl buf_copy
+    mov w9, w27
+    bl usb_fmt_tenths
+    adr x1, s_usb_mbs
+    bl buf_copy
+    mov x26, x0
+cdus_dl_eta:
+    mov x0, x25
+    bl usb_calc_eta10
+    cbz w0, cdus_draw
+    mov w27, w0
+    mov x0, x26
+    adr x1, s_usb_eta
+    bl buf_copy
+    mov w9, w27
+    bl usb_fmt_tenths
+    mov w8, #0x73                      // 's'
+    strb w8, [x0], #1
+    strb wzr, [x0]
+    b cdus_draw
+cdus_dl_nodot:
+    add x0, sp, #0xD0
+    adr x1, s_usb_dots
+    bl buf_copy
+    add x0, sp, #0x80
+    adr x1, s_usb_wait
+    bl buf_copy
+    b cdus_draw
+
+    // ---- State 2: FLASHING / ERASING (Warm Amber) ----
+cdus_st_fl:
+    movz w8, #0xCC15
+    movk w8, #0xFFFA, lsl #16
+    str w8, [sp, #0x100]
+    movz w8, #0x1408
+    movk w8, #0xFF1A, lsl #16
+    str w8, [sp, #0x104]
+    movz w8, #0x2610
+    movk w8, #0xFF34, lsl #16
+    str w8, [sp, #0x108]
+    movz w8, #0xF3C7
+    movk w8, #0xFFFE, lsl #16
+    str w8, [sp, #0x10C]
+    movz w8, #0xE047
+    movk w8, #0xFFFD, lsl #16
+    str w8, [sp, #0x110]
+    add x0, sp, #0x40
+    adr x1, s_usb_fl1
+    cmp w20, #4
+    b.ne cdus_fl_p1
+    adr x1, s_usb_er1
+cdus_fl_p1:
+    bl buf_copy
+    add x1, sp, #0xE0
+    bl buf_copy
+    adr x1, s_usb_dots
+    bl buf_copy
+    add x0, sp, #0xD0
+    adr x1, s_usb_b_wr
+    cmp w20, #4
+    b.ne cdus_fl_b1
+    adr x1, s_usb_b_er
+cdus_fl_b1:
+    bl buf_copy
+    add x0, sp, #0x80
+    ldr w9, [x25, #0x0C]
+    cbz w9, cdus_fl_l2
+    bl usb_fmt_size_mib
+    adr x1, s_usb_sp2
+    bl buf_copy
+cdus_fl_l2:
+    adr x1, s_usb_nowait
+    bl buf_copy
+    b cdus_draw
+
+    // ---- State 3: COMPLETED (Calm Green) ----
+cdus_st_ok:
+    movz w8, #0xDE80
+    movk w8, #0xFF4A, lsl #16
+    str w8, [sp, #0x100]
+    movz w8, #0x1A12
+    movk w8, #0xFF0A, lsl #16
+    str w8, [sp, #0x104]
+    movz w8, #0x3425
+    movk w8, #0xFF15, lsl #16
+    str w8, [sp, #0x108]
+    movz w8, #0xFDF5
+    movk w8, #0xFFEC, lsl #16
+    str w8, [sp, #0x10C]
+    movz w8, #0xEFAC
+    movk w8, #0xFF86, lsl #16
+    str w8, [sp, #0x110]
+    add x0, sp, #0xD0
+    adr x1, s_usb_b_100
+    bl buf_copy
+    // Detect erase_done = (op==5 && total==0 && done==0)
+    mov w27, #0
+    cmp w20, #2
+    b.eq cdus_ok_dl
+    ldr w8, [x25, #0x08]
+    ldr w9, [x25, #0x0C]
+    orr w8, w8, w9
+    cbnz w8, cdus_ok_fl
+    mov w27, #1
+cdus_ok_fl:
+    add x0, sp, #0x40
+    adr x1, s_usb_ok_fl
+    cbz w27, cdus_ok_fl2
+    adr x1, s_usb_ok_er
+cdus_ok_fl2:
+    bl buf_copy
+    add x1, sp, #0xE0
+    bl buf_copy
+    adr x1, s_usb_done_s
+    bl buf_copy
+    b cdus_ok_l2
+cdus_ok_dl:
+    add x0, sp, #0x40
+    adr x1, s_usb_ok_dl
+    bl buf_copy
+cdus_ok_l2:
+    add x0, sp, #0x80
+    ldr w9, [x25, #0x08]
+    cbz w9, cdus_ok_dur
+    bl usb_fmt_size_mib
+    adr x1, s_usb_sp2
+    bl buf_copy
+cdus_ok_dur:
+    ldr w9, [x25, #0x10]
+    cbz w9, cdus_ok_tail
+    add w9, w9, #50
+    mov w10, #100
+    udiv w9, w9, w10
+    cmp w9, #0
+    mov w8, #1
+    csel w9, w8, w9, eq
+    bl usb_fmt_tenths
+    adr x1, s_usb_s_sp2
+    bl buf_copy
+cdus_ok_tail:
+    adr x1, s_usb_wr_ok
+    cmp w20, #2
+    b.ne cdus_ok_t2
+    adr x1, s_usb_ram_ok
+    b cdus_ok_t3
+cdus_ok_t2:
+    cbz w27, cdus_ok_t3
+    adr x1, s_usb_er_ok
+cdus_ok_t3:
+    bl buf_copy
+    b cdus_draw
+
+    // ---- State 4: DENIED / ERROR (Soft Alert Red) ----
+cdus_st_bad:
+    movz w8, #0x3333
+    movk w8, #0xFFFF, lsl #16
+    str w8, [sp, #0x100]
+    movz w8, #0x0A0C
+    movk w8, #0xFF1C, lsl #16
+    str w8, [sp, #0x104]
+    movz w8, #0x1418
+    movk w8, #0xFF3A, lsl #16
+    str w8, [sp, #0x108]
+    movz w8, #0xE4E6
+    movk w8, #0xFFFF, lsl #16
+    str w8, [sp, #0x10C]
+    movz w8, #0xA5A5
+    movk w8, #0xFFFF, lsl #16
+    str w8, [sp, #0x110]
+    add x0, sp, #0x40
+    adr x1, s_usb_deny1
+    cmp w20, #6
+    b.eq cdus_bad_l1
+    adr x1, s_usb_err1
+cdus_bad_l1:
+    bl buf_copy
+    add x1, sp, #0xE0
+    bl buf_copy
+    add x0, sp, #0xD0
+    adr x1, s_usb_b_deny
+    cmp w20, #6
+    b.eq cdus_bad_b
+    adr x1, s_usb_b_err
+cdus_bad_b:
+    bl buf_copy
+    add x0, sp, #0x80
+    ldr w8, [x25, #0x14]                // reason
+    adr x1, s_usb_r_fb
+    cmp w8, #1
+    b.eq cdus_bad_r
+    adr x1, s_usb_r_pl
+    cmp w8, #2
+    b.eq cdus_bad_r
+    adr x1, s_usb_r_pol
+    cmp w8, #3
+    b.eq cdus_bad_r
+    adr x1, s_usb_r_io
+cdus_bad_r:
+    bl buf_copy
+
+    // ---- Render Classic ABL 2-line box + partial flush ----
+cdus_draw:
+    mov w26, #24                       // tx
+    sub w27, w22, #48                  // tw
+    sub w28, w23, #384                 // ty (strictly above brand footer H-230)
+
+    mov w0, w26
+    mov w1, w28
+    mov w2, w27
+    mov w3, #132
+    ldr w4, [sp, #0x100]               // accent border
+    bl fill_rect
+
+    add w0, w26, #3
+    add w1, w28, #3
+    sub w2, w27, #6
+    mov w3, #126
+    ldr w4, [sp, #0x104]               // opaque tinted interior
+    bl fill_rect
+
+    // Line 1 left
+    add w0, w26, #20
+    add w1, w28, #18
+    mov w2, #2
+    ldr w3, [sp, #0x10C]
+    add x4, sp, #0x40
+    bl draw_ascii
+
+    // Line 1 right badge (strlen * 16 px)
+    add x8, sp, #0xD0
+    mov w9, #0
+cdus_blen:
+    ldrb w10, [x8, x9]
+    cbz w10, cdus_blen_d
+    add w9, w9, #1
+    b cdus_blen
+cdus_blen_d:
+    lsl w9, w9, #4                     // bpx = blen * 16
+    add w10, w9, #44
+    cmp w27, w10
+    b.ls cdus_l2
+    add w0, w26, w27
+    sub w0, w0, w9
+    sub w0, w0, #20
+    add w1, w28, #18
+    mov w2, #2
+    ldr w3, [sp, #0x100]
+    add x4, sp, #0xD0
+    bl draw_ascii
+
+cdus_l2:
+    add w0, w26, #20
+    add w1, w28, #58
+    mov w2, #2
+    ldr w3, [sp, #0x110]
+    add x4, sp, #0x80
+    bl draw_ascii
+
+    // Bottom crisp 10 px progress track
+    sub w20, w27, #40                  // bar_w
+    add w0, w26, #20
+    add w1, w28, #104
+    mov w2, w20
+    mov w3, #10
+    ldr w4, [sp, #0x108]
+    bl fill_rect
+
+    ldr w8, [sp, #0x114]               // pct
+    cbz w8, cdus_flush
+    mul w9, w20, w8
+    mov w10, #100
+    udiv w2, w9, w10
+    cmp w2, #8
+    mov w11, #8
+    csel w2, w11, w2, lo
+    cmp w2, w20
+    csel w2, w20, w2, hi
+    add w0, w26, #20
+    add w1, w28, #104
+    mov w3, #10
+    ldr w4, [sp, #0x100]
+    bl fill_rect
+
+cdus_flush:
+    mov w0, w26
+    mov w1, w28
+    mov w2, w27
+    mov w3, #132
+    bl flush_rect
+
+cdus_ret:
+    ldr x20, [sp, #0x30]
+    ldp x27, x28, [sp, #0x20]
+    ldp x25, x26, [sp, #0x10]
+    ldp x29, x30, [sp], #0x120
     ret
 """

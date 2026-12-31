@@ -477,7 +477,7 @@ def encode_giant_slot(fonts_dir: Path, letter: str, font_sz: int = 480, max_vis_
 
 
 def collect_font_charsets() -> dict[str, str]:
-    """Exact character sets for all 9 font faces covering 100% of v9.2 UI strings."""
+    """Exact character sets for all 9 font faces covering 100% of Aurora UI strings."""
     ascii_all = "".join(chr(c) for c in range(0x20, 0x7F))
     return {
         "hero_58b": ascii_all,
@@ -486,23 +486,33 @@ def collect_font_charsets() -> dict[str, str]:
             "启动 AndroidUEFI进入 Recovery重启至 Fastboot工具与设置"
             "切换活动槽位调整启动配置查看崩溃现场界面主题风格重置重试次数返回主菜单"
             "切换至 Slot AB？ "
+            "正在启动内存内核"
         ),
         "cfg_34b": (
             "返回工具与设置自动启动系统Debug 调试模式备用槽只读保护Preloader 写保护"
-            "首屏开锁角标首屏品牌标识启动模式横幅取消确认切换执行"
+            "首屏开锁角标首屏品牌标识启动模式横幅息屏防烧屏取消确认切换执行"
             "当前槽位Slot AB · 0123456789/保护策略只读保护已开关BL 锁态已开放锁定"
             "连接状态USB HS 就绪上次异常崩溃摘要 "
+            "长时间未操作，将在后自动息屏防烧屏s秒"
         ),
-        "label_29": "设备型号芯片代号 ",
+        "label_29": (
+            "设备型号芯片代号 "
+            "RAM 镜像 · EFI1无复位交棒Slot ABlk原厂引导链0123456789.MiBKiB"
+        ),
         "pill_23b": (
             "FASTBOOTDEBUG检测到异常重启BL 锁态 · 开放锁定"
             "启动与保护首屏显示A → B深空极光经典文字0123456789/"
             "上次异常崩溃摘要查看 expdb ›"
             "看门狗Data Abort (EL1)Slot AB已扣减无异常冷启动热复位崩溃详情"
-            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ:._-() "
+            "长时间未操作，将在后自动息屏防烧屏秒"
+            "RAM 镜像 · EFI1无复位交棒装载移交Linux内核控制权至固件"
+            "退出Fastboot并继续引导原厂引导链"
+            "USB 传输中完成正在刷写擦除已拦截写入操作失败"
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:._-()%[]/· "
         ),
         "desc_22": (
             "Fastboot / 工具与设置启动配置"
+            "传输中完成正在接收刷写擦除分区耗时剩余请勿断开拔线写入已落盘就绪只读保护生效策略校验失败异常%"
             "关闭时开机直进 Fastboot，开启后按槽位引导"
             "开启按键计数、复位诊断、启动日志与串口输出"
             "拦截备用槽写入，关闭后允许完整 A/B 刷写"
@@ -510,11 +520,17 @@ def collect_font_charsets() -> dict[str, str]:
             "开机首屏叠加显示 Bootloader 锁态图标"
             "开机首屏叠加显示 LK-Forge 品牌标志"
             "引导时显示 Normal / Recovery / FastbootD 横幅"
+            "60 秒无操作自动极暗漂移护屏，按任意键恢复关闭后屏幕常亮"
+            "按任意键恢复亮屏 · 可在引导配置中关闭息屏防烧屏"
+            "无复位直启 · 请勿断开 USB 连接"
+            "1/2 装载镜像 2/2 移交 Linux 内核"
+            "移交控制权至 UEFI 固件保持显示与电源正在加载"
+            "退出 Fastboot 并继续引导原厂引导链 RAM 镜像"
             "音量键切换 · 双键退出电源键启动进入开关选择确认返回"
             "Designed by MengWanYu"
             "当前目标复位原因槽位与重试异常指令 (PC)故障地址 (FAR)查看 expdb ›"
             "当前槽位保护策略BL 锁态连接状态按电源键或双音量键返回工具菜单"
-            "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ:/.-_ ()"
+            "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ:/.-_ ()，·"
         ),
         "mono_22b": ascii_all + "·›→",
         "tab_66b": ascii_all,
@@ -661,30 +677,155 @@ def build_amba_v2_payload(
     return bytes(payload), stats
 
 
+def _extract_existing_non_font_sections(raw: bytes) -> tuple[list[bytes], list[bytes], bytes]:
+    """Extract existing sprite records, 4 giant slot records, and 512 B LUTs verbatim."""
+    (
+        sprite_cnt,
+        sprite_tbl_off,
+        font_cnt,
+        _font_tbl_off,
+        giant_a_off,
+        giant_b_off,
+        lut_off,
+        giant_a_tab_off,
+        giant_b_tab_off,
+    ) = struct.unpack_from("<IIIIIIIII", raw, 0)
+    assert sprite_cnt == len(SPRITE_NAMES), f"sprite_cnt={sprite_cnt}"
+    assert font_cnt == len(FONT_NAMES), f"font_cnt={font_cnt}"
+
+    luts = raw[lut_off : lut_off + 512]
+    sprite_blobs: list[bytes] = []
+    for i in range(sprite_cnt):
+        off = struct.unpack_from("<I", raw, sprite_tbl_off + i * 4)[0]
+        _w, _h, fmt, pal_cnt, data_len, _res = struct.unpack_from("<HHHHII", raw, off)
+        rec_len = (16 + data_len) if fmt == 2 else (16 + pal_cnt * 4 + data_len)
+        sprite_blobs.append(raw[off : off + rec_len])
+
+    giant_blobs: list[bytes] = []
+    for goff in (giant_a_off, giant_b_off, giant_a_tab_off, giant_b_tab_off):
+        _gw, _vh, bw, bh, _xo, _yo, _mo, _ml, _ro, _rl, bloom_off = struct.unpack_from("<HHHHhhIIIII", raw, goff)
+        giant_blobs.append(raw[goff : goff + bloom_off + bw * bh])
+    return sprite_blobs, giant_blobs, luts
+
+
+def rebake_amba_v2_fonts_only(*, fonts_dir: Path) -> tuple[bytes, dict[str, int]]:
+    """Preserve all existing sprites/giants/LUTs byte-for-byte and rebake only the 9 font faces."""
+    from core.fbui_ambient_parts.amba_v2_data import load_amba_v2_payload
+
+    existing = load_amba_v2_payload()
+    sprite_blobs, giant_blobs, luts = _extract_existing_non_font_sections(existing)
+    giant_a, giant_b, giant_a_tab, giant_b_tab = giant_blobs
+
+    charsets = collect_font_charsets()
+    font_specs = [
+        ("hero_58b",  ["segoeuib.ttf", "msyhbd.ttc"], 58),
+        ("title_56b", ["msyhbd.ttc", "segoeuib.ttf"], 56),
+        ("menu_46b",  ["msyhbd.ttc", "msyh.ttc"],     46),
+        ("cfg_34b",   ["msyhbd.ttc", "msyh.ttc"],     34),
+        ("label_29",  ["msyh.ttc", "segoeui.ttf"],    29),
+        ("pill_23b",  ["msyhbd.ttc", "segoeuib.ttf"], 23),
+        ("desc_22",   ["msyh.ttc", "segoeui.ttf"],    22),
+        ("mono_22b",  ["consolab.ttf", "consola.ttf"], 22),
+        ("tab_66b",   ["segoeuib.ttf", "msyhbd.ttc"], 66),
+    ]
+    assert tuple(n for n, _, _ in font_specs) == FONT_NAMES
+    font_blobs = [
+        encode_font_face(load_font(fonts_dir, fnames, fsz), charsets[name], fsz)
+        for name, fnames, fsz in font_specs
+    ]
+
+    payload = bytearray(64)
+
+    def append_aligned(data: bytes, align: int = 4) -> int:
+        pad = (-len(payload)) % align
+        if pad:
+            payload.extend(b"\x00" * pad)
+        off = len(payload)
+        payload.extend(data)
+        return off
+
+    sprite_tbl_off = append_aligned(b"\x00" * (4 * len(sprite_blobs)))
+    font_tbl_off = append_aligned(b"\x00" * (4 * len(font_blobs)))
+    lut_off = append_aligned(luts)
+
+    sprite_offs = [append_aligned(b) for b in sprite_blobs]
+    font_offs = [append_aligned(b) for b in font_blobs]
+    giant_a_off = append_aligned(giant_a)
+    giant_b_off = append_aligned(giant_b)
+    giant_a_tab_off = append_aligned(giant_a_tab)
+    giant_b_tab_off = append_aligned(giant_b_tab)
+
+    pad_end = (-len(payload)) % 4
+    if pad_end:
+        payload.extend(b"\x00" * pad_end)
+
+    for i, off in enumerate(sprite_offs):
+        struct.pack_into("<I", payload, sprite_tbl_off + i * 4, off)
+    for i, off in enumerate(font_offs):
+        struct.pack_into("<I", payload, font_tbl_off + i * 4, off)
+
+    struct.pack_into(
+        "<IIIIIIIII",
+        payload,
+        0,
+        len(sprite_blobs),
+        sprite_tbl_off,
+        len(font_blobs),
+        font_tbl_off,
+        giant_a_off,
+        giant_b_off,
+        lut_off,
+        giant_a_tab_off,
+        giant_b_tab_off,
+    )
+
+    stats = {
+        "sprites": sum(len(b) for b in sprite_blobs),
+        "fonts": sum(len(b) for b in font_blobs),
+        "giants": sum(len(b) for b in giant_blobs),
+        "total_raw": len(payload),
+    }
+    return bytes(payload), stats
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Bake AMBA v2 external asset pack into core/fbui_ambient_parts/amba_v2_data.py")
-    ap.add_argument("--icons-w11", type=Path, required=True, help="Directory with Win11 3D icons & github_white.png")
-    ap.add_argument("--icons-old", type=Path, required=True, help="Directory with uefi.png & twrp_splash.png")
-    ap.add_argument("--icons-sub", type=Path, required=True, help="Directory with shield.png")
-    ap.add_argument("--avatar", type=Path, required=True, help="Avatar image path (JPEG/PNG)")
+    ap.add_argument("--rebake-fonts-only", action="store_true",
+                    help="Preserve existing sprites/giants/LUTs from amba_v2_data.py and rebake only the 9 font faces")
+    ap.add_argument("--icons-w11", type=Path, default=None, help="Directory with Win11 3D icons & github_white.png")
+    ap.add_argument("--icons-old", type=Path, default=None, help="Directory with uefi.png & twrp_splash.png")
+    ap.add_argument("--icons-sub", type=Path, default=None, help="Directory with shield.png")
+    ap.add_argument("--avatar", type=Path, default=None, help="Avatar image path (JPEG/PNG)")
     ap.add_argument("--fonts-dir", type=Path, default=Path(os.environ.get("WINDIR", "/usr/share")) / "Fonts",
                     help="Directory containing msyhbd.ttc / msyh.ttc / segoeuib.ttf / consolab.ttf")
     ap.add_argument("--out", type=Path, default=ROOT / "core" / "fbui_ambient_parts" / "amba_v2_data.py")
     args = ap.parse_args(argv)
 
-    payload, stats = build_amba_v2_payload(
-        icons_w11=args.icons_w11,
-        icons_old=args.icons_old,
-        icons_sub=args.icons_sub,
-        avatar_path=args.avatar,
-        fonts_dir=args.fonts_dir,
-    )
-    zdata = zlib.compress(payload, level=9)
-    b64 = base64.b64encode(zdata).decode("ascii")
-    crc = zlib.crc32(payload) & 0xFFFFFFFF
-
+    if args.rebake_fonts_only:
+        payload, stats = rebake_amba_v2_fonts_only(fonts_dir=args.fonts_dir)
+    else:
+        for req_name in ("icons_w11", "icons_old", "icons_sub", "avatar"):
+            if getattr(args, req_name) is None:
+                ap.error(f"--{req_name.replace('_', '-')} is required unless --rebake-fonts-only is passed")
+        payload, stats = build_amba_v2_payload(
+            icons_w11=args.icons_w11,
+            icons_old=args.icons_old,
+            icons_sub=args.icons_sub,
+            avatar_path=args.avatar,
+            fonts_dir=args.fonts_dir,
+        )
     from verify.check_public import DENY_WORDS_RE
-    assert not DENY_WORDS_RE.search(b64), "Unexpected deny-word substring in base64 payload!"
+
+    crc = zlib.crc32(payload) & 0xFFFFFFFF
+    zdata = b""
+    b64 = ""
+    for lvl in (9, 8, 7, 6, 5):
+        cand_z = zlib.compress(payload, level=lvl)
+        cand_b64 = base64.b64encode(cand_z).decode("ascii")
+        if not DENY_WORDS_RE.search(cand_b64):
+            zdata, b64 = cand_z, cand_b64
+            break
+    assert b64 and not DENY_WORDS_RE.search(b64), "Unexpected deny-word substring in base64 payload!"
 
     lines = [
         "#!/usr/bin/env python3",

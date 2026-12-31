@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>简体中文</strong> · <a href="./README.md">English</a>
+  <strong>简体中文</strong> · <a href="./README.md">English</a> · <a href="./docs/CAPABILITIES_zh-CN.md">能力清单</a> · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/MengWanYu/lk-forge/releases">Releases</a>
 </p>
 
 **LK-Forge** 是一个面向 MediaTek Little Kernel（LK）的两区模块化引导平台。它把改动拆成两层：在原厂 `lk` 镜像里一次性封入极简引导壳，把开机菜单、日志取证、`fastboot boot` 与自定义扩展放进独立槽区。以后改界面或加功能，直接热更新槽区就行，不用每次重改、重刷整个 LK。
@@ -46,14 +46,15 @@
 
 ## 文档与指南
 
-上手命令、原理细节与排障方法都在对应的专题文档里，建议按顺序看：
+上手命令、能力目录、原理细节与排障方法都在对应的专题文档里，建议按顺序看：
 
 1. [**设备兼容性判断指南**](./docs/COMPATIBILITY_zh-CN.md) — 判断你的设备能否使用 LK-Forge：架构范围、Preloader 签名校验、双槽兜底与前置准备。
-2. [**运作原理**](./docs/HOW-IT-WORKS_zh-CN.md) — MediaTek 启动链、为什么不硬塞 LK 空洞，以及两区架构如何解耦镜区与槽区。
-3. [**上手与新机型移植手册**](./docs/PORTING_zh-CN.md) — 环境体检、安全红线、4 步新机适配、真机冷启动验货与常见排障。
-4. [**RAM `fastboot boot` 与 UEFI 交棒**](./docs/FASTBOOT-BOOT_zh-CN.md) — 免刷机内存启动内核镜像与 `.efi` 载荷的原理与验证方式。
-5. [**跨架构 C 槽区开发指南**](./docs/SLOT-C-GUIDE_zh-CN.md) — 26 项冻结 ABI、8 事件分发模型，以及用纯 C11 编写 ARM64/ARMv7 自定义模块。
-6. [**构想与历程**](./docs/JOURNEY_zh-CN.md) — LK-Forge 从几个小补丁长成模块化平台的故事，以及来自 [Kaeru](https://github.com/R0rt1z2/kaeru) 的启发。
+2. [**能力清单与模块化移植索引（点菜手册）**](./docs/CAPABILITIES_zh-CN.md) — 按 L0–L3 分层拆解每个功能模块的作用、原厂 LK 前提、裁剪方式与跨厂商差异速查（OPPO / 真我 / 一加 / 小米 / vivo）。
+3. [**运作原理**](./docs/HOW-IT-WORKS_zh-CN.md) — MediaTek 启动链、为什么不硬塞 LK 空洞，以及两区架构如何解耦镜区与槽区。
+4. [**上手与新机型移植手册**](./docs/PORTING_zh-CN.md) — 环境体检、安全红线、4 步新机适配、真机冷启动验货与常见排障。
+5. [**RAM `fastboot boot` 与 UEFI 交棒**](./docs/FASTBOOT-BOOT_zh-CN.md) — 免刷机内存启动内核镜像与 `.efi` 载荷的原理与验证方式。
+6. [**跨架构 C 槽区开发指南**](./docs/SLOT-C-GUIDE_zh-CN.md) — 26 项冻结 ABI、8 事件分发模型，以及用纯 C11 编写 ARM64/ARMv7 自定义模块。
+7. [**构想与历程**](./docs/JOURNEY_zh-CN.md) — LK-Forge 从几个小补丁长成模块化平台的故事，以及来自 [Kaeru](https://github.com/R0rt1z2/kaeru) 的启发。
 
 想先在电脑上快速试试离线环境？装好 `requirements.txt` 后跑一行体检和离线测试即可（不会触碰任何设备）：
 

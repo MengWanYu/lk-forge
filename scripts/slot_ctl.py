@@ -49,6 +49,7 @@ from core.paths import (
 )
 from core.policy import (
     DEFAULT_POLICY_FLAGS,
+    FLAG_AOD_DISABLE,
     FLAG_AUTO_BOOT,
     FLAG_BOOT_BANNER,
     FLAG_BRAND_LOCKUP,
@@ -248,6 +249,11 @@ def build_policy_bytes(args: argparse.Namespace, current: dict | None) -> bytes:
         flags |= FLAG_UI_CLASSIC
     elif ui_choice == "ambient":
         flags &= ~FLAG_UI_CLASSIC
+    aod_choice = getattr(args, "aod", None)
+    if aod_choice == "off":
+        flags |= FLAG_AOD_DISABLE
+    elif aod_choice == "on":
+        flags &= ~FLAG_AOD_DISABLE
     flags = sync_legacy_banner_bit(flags)
     if args.ticket is not None:
         ticket = max(0, args.ticket)
@@ -328,6 +334,8 @@ def main(argv: list[str] | None = None) -> int:
                        help="Toggle FLAG_PRELOADER_RO (bit9; preloader write guard, default on)")
     p_pol.add_argument("--ui", choices=("ambient", "classic"), default=None,
                        help="Select UI theme via FLAG_UI_CLASSIC (bit10: ambient=0, classic=1)")
+    p_pol.add_argument("--aod", choices=("on", "off"), default=None,
+                       help="Toggle AMOLED burn-in saver via FLAG_AOD_DISABLE (bit11: on=0, off=1)")
     p_pol.add_argument("--ticket", type=int, default=None, help="One-shot normal boot_ticket count")
     p_pol.add_argument("--fresh", action="store_true",
                        help="Skip reading the current POLICY page and start from defaults")
@@ -384,7 +392,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"[slot_ctl] policy flags=0x{decoded['flags']:X} ticket={decoded['boot_ticket']} "
             f"slot={decoded['active_slot']} ro_fb={int(fview['fallback_ro'])} "
-            f"ro_pl={int(fview['preloader_ro'])} ui={fview['ui_theme']}"
+            f"ro_pl={int(fview['preloader_ro'])} ui={fview['ui_theme']} aod={int(fview['aod_enabled'])}"
         )
         pl = build_slotwrite_payload(syms, POLICY_DEFAULT_OFF, raw, part=work_slot)
     elif a.cmd == "install-info":

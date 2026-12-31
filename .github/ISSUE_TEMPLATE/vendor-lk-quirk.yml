@@ -1,0 +1,39 @@
+name: Vendor LK Quirk (厂商 LK 差异登记)
+description: Document an OEM-specific MediaTek LK difference (OPPO/realme/OnePlus/Xiaomi/vivo/etc.) to improve the Capability Matrix and porting tools.
+title: "[Quirk] <Vendor>: <Short summary>"
+labels: ["vendor-quirk", "docs"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Safety & Hygiene**: Do not upload stock binaries, private keys, or personal device serials. Describe the structural difference and workaround cleanly.
+  - type: input
+    id: vendor
+    attributes:
+      label: Vendor & Platform Scope (厂商与芯片/系统范围)
+      placeholder: "e.g. OPLUS (OPPO / realme / OnePlus) MT6895 LK2"
+    validations:
+      required: true
+  - type: dropdown
+    id: layer
+    attributes:
+      label: Affected Capability Layer (受影响层级)
+      options:
+        - L0 (Loader / Write Guard / Preloader Signing / Slot Layout)
+        - L1 (Fastboot Registration / Remote Cmd / expdb)
+        - L2 (RAM fastboot boot / AVB / UEFI / Early Boot Gate)
+        - L3 (Framebuffer / mt_disp_update / Keys / USB Status)
+    validations:
+      required: true
+  - type: textarea
+    id: difference
+    attributes:
+      label: Stock LK Difference Observed (发现的原厂 LK 差异)
+      description: Describe how this vendor's LK differs from stock MTK or existing reference targets.
+    validations:
+      required: true
+  - type: textarea
+    id: workaround
+    attributes:
+      label: Workaround or Suggested Abstraction (已知绕过/适配方式或改进建议)
+      description: Optional notes on how you handled it or how LK-Forge should abstract it.

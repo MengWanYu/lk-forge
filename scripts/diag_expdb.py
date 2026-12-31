@@ -37,10 +37,28 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from core.paths import env_with_fastboot, resolve_fastboot, work_root
+from core.profile_loader import load_profile
+from core.slotfmt import EXPDB_DEFAULT_RING_OFF, layout_from_profile
 
 LOG_EMMC_SIG = 0x785690EF
 RING_HDR_SIZE = 0x1000
+DEFAULT_EXPDB_RING_OFF = EXPDB_DEFAULT_RING_OFF
 SN_WANT_RE = re.compile(r'^SN_WANT\s*=\s*"([^"]+)"', re.M)
+
+
+def resolve_expdb_ring_off(
+    profile_path: Path | None = None,
+    override: int | None = None,
+) -> int:
+    """Resolve 2 MiB expdb tail ring offset (explicit override -> profile [layout] -> 0x7E00000)."""
+    if override is not None:
+        if isinstance(override, bool) or not isinstance(override, int) or override < 0:
+            raise ValueError(f"expdb_ring_off must be a non-negative integer, got {override!r}")
+        return override
+    if profile_path is not None:
+        prof = load_profile(profile_path)
+        return layout_from_profile(prof)["expdb_ring_off"]
+    return DEFAULT_EXPDB_RING_OFF
 
 
 def default_pull_tool() -> Path:
@@ -60,6 +78,7 @@ def pull_expdb(
     serial: str | None = None,
     tool: Path | None = None,
     fastboot: str | Path | None = None,
+    ring_off: int = DEFAULT_EXPDB_RING_OFF,
 ) -> None:
     tool_path = tool if tool is not None else default_pull_tool()
     if not tool_path.is_file():
@@ -85,7 +104,7 @@ def pull_expdb(
             )
 
     p = subprocess.run(
-        [sys.executable, str(tool_path), "expdb", str(out_path), "--offset", "0x7E00000", "--len", "0x200000", "--quiet"],
+        [sys.executable, str(tool_path), "expdb", str(out_path), "--offset", f"0x{ring_off:X}", "--len", "0x200000", "--quiet"],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -366,7 +385,19 @@ def _run_selftest() -> int:
             assert "does not match pull tool binding" in str(exc), f"T4 unexpected error: {exc}"
         print("  [PASS] T4 --serial mismatch raises explicit error instead of silently ignoring")
 
-    print("SELFTEST: PASS (4/4)")
+        # T5: Profile-driven expdb_ring_off parameterization (e.g. 20 MiB expdb -> 0x1200000)
+        assert resolve_expdb_ring_off() == DEFAULT_EXPDB_RING_OFF == 0x7E00000
+        assert resolve_expdb_ring_off(override=0x1200000) == 0x1200000
+        prof_file = td_path / "y7s_layout.toml"
+        prof_file.write_text(
+            "[layout]\npartition_size = 0x500000\nsltx_off = 0x4C8000\n"
+            "sltx_max_end = 0x4E8000\npolicy_off = 0x4FC000\nexpdb_ring_off = 0x1200000\n",
+            encoding="utf-8",
+        )
+        assert resolve_expdb_ring_off(profile_path=prof_file) == 0x1200000
+        print("  [PASS] T5 profile-driven expdb_ring_off resolves 0x1200000 (default 0x7E00000 preserved)")
+
+    print("SELFTEST: PASS (5/5)")
     return 0
 
 
@@ -387,6 +418,16 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Override private fetch pull script path (default: fetchfast_pull_private.py)",
     )
+    ap.add_argument(
+        "--profile",
+        default=None,
+        help="Device TOML profile to read [layout].expdb_ring_off from (default: 0x7E00000)",
+    )
+    ap.add_argument(
+        "--expdb-ring-off",
+        default=None,
+        help="Override 2 MiB expdb tail ring byte offset (e.g. 0x1200000 for 20 MiB expdb)",
+    )
     a = ap.parse_args(argv)
 
     if a.selftest:
@@ -398,9 +439,12 @@ def main(argv: list[str] | None = None) -> int:
         else:
             tmp = Path(a.save) if a.save else Path(tempfile.gettempdir()) / "diag_expdb_live.bin"
             tool_path = Path(a.fetch_tool) if a.fetch_tool else None
-            pull_expdb(tmp, serial=a.serial, tool=tool_path, fastboot=a.fastboot)
+            ring_override = int(a.expdb_ring_off, 0) if a.expdb_ring_off is not None else None
+            prof_path = Path(a.profile) if a.profile else None
+            ring_off = resolve_expdb_ring_off(profile_path=prof_path, override=ring_override)
+            pull_expdb(tmp, serial=a.serial, tool=tool_path, fastboot=a.fastboot, ring_off=ring_off)
             raw = tmp.read_bytes()
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 

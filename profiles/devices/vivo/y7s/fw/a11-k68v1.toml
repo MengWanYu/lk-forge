@@ -1,0 +1,431 @@
+# profiles/devices/vivo/y7s/fw/a11-k68v1.toml
+# vivo Y7s (MT6768 / Android 11 / ARMv7 / non-A/B lk) stock LK firmware profile.
+#
+# Inherits ../device.toml -> ../../../soc/mt6768.toml.
+# Pass the local stock lk.bin via `--stock <path>` or env `LK_FORGE_Y7S_STOCK_IMG` (never commit stock binaries).
+
+extends = "../device.toml"
+schema_version = 2
+
+[firmware]
+version    = "a11-k68v1"
+codename   = "Android11-k68v1"
+lk_ver_tag = "k68v1_64-96f742b-20220627102534-20241022202551"
+
+[image]
+sha256     = "94b147470fe5f4c4232488374f982dc7608cc8d330f8d616d4255179a7a210f1"
+alias_base = 0x4C400000
+payload    = { bin = 0x200, size = 0x4A7A94 }
+allow_bin  = [0x200, 0x4A7C94]
+
+[hooks]
+# Minimal 4-byte Thumb-2 BL hook at sole mt_boot_init -> fastboot_init call site (VA 0x4C425C78).
+fastboot_init_call_bin    = 0x25C78
+fastboot_init_call_expect = "00f0e8fe"
+# Null-terminate unreferenced I2C register dump string at VA 0x4C464DDE (preserves valid format string).
+stub_term_bin             = 0x64DDE
+stub_term_expect          = "0a5b"
+# Stage-0 Bootstrap Stub slot inside RWX loaded LK image (VA 0x4C464DF0..0x4C464ECF, 224 B max, 0 interior refs).
+stub_slot_bin             = 0x64DF0
+stub_slot_max             = 0xE0
+stub_slot_expect_prefix   = "44523d25782c494e54525f4d41534b3d"
+# Shrink dlmalloc `_heap_end` const (VA 0x4C4647C0, solely referenced by heap_init @ 0x4C4313D0 via GOT 0x4C8A7654)
+# from 0x4CD00000 -> 0x4CCC0000 so [0x4CCC0000, 0x4CD00000) is reserved inside LK's 9 MiB mapped `lk_addr_mb`.
+heap_end_bin              = 0x647C0
+heap_end_expect           = "0000d04c"
+heap_end_value            = 0x4CCC0000
+# Fail-closed guard at sole fastboot_init -> vivo fastboot logo draw call site (VA 0x4C426A6C -> 0x4C429528):
+# skips stock vivo logo flash when SLTX is active (*g_menu_thread_created != 0), falls back to stock otherwise.
+fastboot_logo_call_bin    = 0x26A6C
+fastboot_logo_call_expect = "02f05cfd"
+fastboot_logo_target_bin  = 0x29528
+# Minimal 4-byte Thumb-2 BL hook at sole mt_boot_init -> boot_linux_from_storage call site (VA 0x4C425C58):
+# runs Mirror smart_fbgate (Vol-Dn / BR_WDT / POLICY / boot_ticket / AUTO_BOOT) + EVT_BOOT_BANNER splash overlay,
+# returning cleanly to VA 0x4C425C5C (udc_init -> fastboot_init) when entering fastboot, or tail-calling stock boot_linux.
+boot_linux_call_bin       = 0x25C58
+boot_linux_call_expect    = "fff74efc"
+boot_linux_target_bin     = 0x254F8
+# Optional dynamic RWX RAM hook inside stock cmd_download_standard (bl usb_read @ VA 0x4C42DB1E):
+# only patched in RAM when SLTX is active (zero static flash diff, 100% stock when POLICY off).
+download_usb_read_call_bin    = 0x2DB1E
+download_usb_read_call_expect = "f8f723fc"
+
+# ---- Core L1ApiTable + Mirror symbols (all verified statically on stock ARMv7 LK) ----
+# Note: ARMv7 `addr` values for `kind = "func"` are raw bin offsets (VA = alias_base + addr);
+# `kind = "global"` entries are full identity-mapped VAs; `isa` indicates Thumb-2 vs ARM interworking bit.
+
+[[sym]]
+name = "fastboot_info"
+addr = 0x265F8
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: fastboot_info(const char *reason)"
+auto = false
+
+[[sym]]
+name = "fastboot_fail"
+addr = 0x26678
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: fastboot_fail(const char *reason)"
+auto = false
+
+[[sym]]
+name = "fastboot_okay"
+addr = 0x26850
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: fastboot_okay(const char *info)"
+auto = false
+
+[[sym]]
+name = "fastboot_register"
+addr = 0x26248
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: fastboot_register(prefix, handle, sec_on_ok, ...)"
+auto = false
+
+[[sym]]
+name = "fastboot_publish"
+addr = 0x26284
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: fastboot_publish(name, value)"
+auto = false
+
+[[sym]]
+name = "fastboot_init"
+addr = 0x26A4C
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: fastboot_init(base, size), sole caller VA 0x4C425C78"
+auto = false
+
+[[sym]]
+name = "partition_get_index"
+addr = 0x4AAFC
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: partition_get_index(const char *name)"
+auto = false
+
+[[sym]]
+name = "partition_read"
+addr = 0x4BD50
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: partition_read(name, int64_t off, buf, size_t len) [AAPCS32 r2:r3, sp+0, sp+4]"
+auto = false
+
+[[sym]]
+name = "partition_write"
+addr = 0x4BE9C
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: partition_write(name, int64_t off, buf, size_t len) [AAPCS32 r2:r3, sp+0, sp+4]"
+auto = false
+
+[[sym]]
+name = "mt_disp_update"
+addr = 0x00F64
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: mt_disp_update(x, y, w, h)"
+auto = false
+
+[[sym]]
+name = "mtk_detect_key"
+addr = 0x044F4
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: mtk_detect_key(uint16_t key)"
+auto = false
+
+[[sym]]
+name = "pmic_detect_powerkey"
+addr = 0x180B0
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: pmic_detect_powerkey(void)"
+auto = false
+
+[[sym]]
+name = "get_pllk_log_buf"
+addr = 0x446D0
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: get_pllk_log_buf(void)"
+auto = false
+
+[[sym]]
+name = "mtk_arch_reset"
+addr = 0x4DE5C
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: mtk_arch_reset(char mode)"
+auto = false
+
+[[sym]]
+name = "mt_power_off"
+addr = 0x17FEC
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: mt_power_off(void)"
+auto = false
+
+[[sym]]
+name = "set_clr_fastboot_mode"
+addr = 0x191B4
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: set_clr_fastboot_mode(bool flag) via PMIC RTC 0x5B4 bit13"
+auto = false
+
+[[sym]]
+name = "current_time"
+addr = 0x4D4B4
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: current_time(void) monotonic ms"
+auto = false
+
+[[sym]]
+name = "video_putc"
+addr = 0x30A30
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: cfb_console video_putc(int ch)"
+auto = false
+
+[[sym]]
+name = "video_cls"
+addr = 0x30CE0
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: video_clean_screen(void)"
+auto = false
+
+[[sym]]
+name = "memalign"
+addr = 0x31C64
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: memalign(size_t align, size_t size)"
+auto = false
+
+[[sym]]
+name = "platform_dputc"
+addr = 0x033CC
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: platform_dputc(char c) -> UART + log_store"
+auto = false
+
+[[sym]]
+name = "arch_sync_cache_range"
+addr = 0x1E56C
+kind = "func"
+isa  = "arm"
+sig  = "static-re: ARM-mode D-cache clean + I-cache invalidate"
+auto = false
+
+[[sym]]
+name = "arch_mmu_map"
+addr = 0x1EAB4
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: ARMv7 LPAE arch_mmu_map"
+auto = false
+
+[[sym]]
+name = "gd_ptr"
+addr = 0x4C8B96E0
+kind = "global"
+isa  = "data"
+sig  = "static-re: .bss GraphicDevice *pGD"
+auto = false
+
+[[sym]]
+name = "fbbase_ptr"
+addr = 0x4C8AA0D0
+kind = "global"
+isa  = "data"
+sig  = "static-re: .bss fb_base"
+auto = false
+
+[[sym]]
+name = "varlist_ptr"
+addr = 0x4C94D52C
+kind = "global"
+isa  = "data"
+sig  = "static-re: .bss fastboot varlist head (GOT 0x4C8A7708)"
+auto = false
+
+[[sym]]
+name = "log_hdr_ptr"
+addr = 0x4C939BF0
+kind = "global"
+isa  = "data"
+sig  = "static-re: .bss sram_dram_buff pointer"
+auto = false
+
+[[sym]]
+name = "g_boot_arg"
+addr = 0x4C942250
+kind = "global"
+isa  = "data"
+sig  = "static-re: .bss g_boot_arg pointer (+0x58C8 = boot_reason)"
+auto = false
+
+[[sym]]
+name = "g_boot_mode"
+addr = 0x4C8AA530
+kind = "global"
+isa  = "data"
+sig  = "static-re: .bss g_boot_mode (0x63 = FASTBOOT)"
+auto = false
+
+[[sym]]
+name = "video_ctx"
+addr = 0x4C8B96C8
+kind = "global"
+isa  = "data"
+sig  = "static-re: .bss video_fb_address / cfb_console state cluster"
+auto = false
+
+[[sym]]
+name = "key_vol_up"
+addr = 0x295CC
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: vivo board Volume-Up helper -> mtk_detect_key(board_cfg+0x13c)"
+auto = false
+
+[[sym]]
+name = "key_vol_dn"
+addr = 0x295E4
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: vivo board Volume-Down helper -> mtk_detect_key(board_cfg+0x138)"
+auto = false
+
+[[sym]]
+name = "key_power"
+addr = 0x295FC
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: vivo board Power-key helper -> mtk_detect_key(board_cfg+0x4)"
+auto = false
+
+[[sym]]
+name = "set_recovery_mode"
+addr = 0x19278
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: set_recovery_mode(bool flag) via PMIC RTC 0x5B4 bit4"
+auto = false
+
+[[sym]]
+name = "thread_create"
+addr = 0x20AD4
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: LK thread_create(name, entry, arg, prio, stack_size)"
+auto = false
+
+[[sym]]
+name = "thread_resume"
+addr = 0x20CE8
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: LK thread_resume(thread_t *t)"
+auto = false
+
+[[sym]]
+name = "thread_sleep"
+addr = 0x20F1C
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: LK thread_sleep(lk_time_t delay_ms)"
+auto = false
+
+[[sym]]
+name = "g_menu_thread_created"
+addr = 0x4C8AD6EC
+kind = "global"
+isa  = "data"
+sig  = "static-re: .bss flag guarding vivo fastboot_menu_init selectkeydetect thread"
+auto = false
+
+[[sym]]
+name = "cmd_flash"
+addr = 0x2EAA8
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: stock fastboot flash: handler (r0=part, r1=dl_base, r2=dl_size)"
+auto = false
+
+[[sym]]
+name = "cmd_erase"
+addr = 0x2E81C
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: stock fastboot erase: handler (r0=part, r1=dl_base, r2=dl_size)"
+auto = false
+
+[[sym]]
+name = "cmd_ultraflash"
+addr = 0x2EB14
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: stock fastboot ultraflash:/oem ultraflash: handler"
+auto = false
+
+[[sym]]
+name = "cmd_continue"
+addr = 0x27544
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: stock fastboot continue handler -> boot_linux_from_storage"
+auto = false
+
+[[sym]]
+name = "partition_get_size_by_name"
+addr = 0x4ABC8
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: int64_t partition_get_size_by_name(const char *name)"
+auto = false
+
+[[sym]]
+name = "orange_state_warning"
+addr = 0x43BB4
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: verified_boot_state orange 5s warning screen (sole caller show_warning@0x4C443CFE)"
+auto = false
+
+[[sym]]
+name = "video_printf"
+addr = 0x30C70
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: cfb_console video_printf(const char *fmt, ...) -> video_puts -> video_putc"
+auto = false
+
+[[sym]]
+name = "cmd_download"
+addr = 0x2EF3C
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: stock fastboot download: handler (r0=hex_len_str, r1=dl_base, r2=dl_size)"
+auto = false
+
+[[sym]]
+name = "usb_read"
+addr = 0x26368
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: stock fastboot usb_read(void *buf, unsigned len) (16 KiB bulk loop)"
+auto = false

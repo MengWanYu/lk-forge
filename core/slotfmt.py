@@ -25,6 +25,65 @@ SLTX_MAX_BODY = 0x10000
 SLTX_DEFAULT_OFF = 0x700000
 SLOT_SAFE_MIN_OFF = 0x300000   # Strictly beyond 2.77 MB LK mirror container
 SLOT_SAFE_MAX_END = 0x1000000  # 16 MiB lk_b partition limit
+POLICY_DEFAULT_OFF = 0x7F0000
+EXPDB_DEFAULT_RING_OFF = 0x7E00000
+
+
+def layout_from_profile(prof: dict | None = None) -> dict[str, int]:
+    """Return normalized [layout] partition offsets from a profile dict, preserving ARM64 defaults."""
+    raw = (prof or {}).get("layout") if isinstance(prof, dict) else None
+    if raw is not None and not isinstance(raw, dict):
+        raise ValueError("[layout] must be a table")
+    blk = raw or {}
+
+    def _u(key: str, default: int) -> int:
+        val = blk.get(key, default)
+        if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+            raise ValueError(f"[layout].{key} must be a non-negative integer, got {val!r}")
+        return val
+
+    part_size = _u("partition_size", SLOT_SAFE_MAX_END)
+    mirror_off = _u("mirror_off", 0)
+    sltx_off = _u("sltx_off", SLTX_DEFAULT_OFF)
+    sltx_max_end = _u("sltx_max_end", part_size)
+    policy_off = _u("policy_off", POLICY_DEFAULT_OFF)
+    expdb_ring_off = _u("expdb_ring_off", EXPDB_DEFAULT_RING_OFF)
+
+    if sltx_max_end > part_size:
+        raise ValueError(
+            f"[layout].sltx_max_end (0x{sltx_max_end:x}) exceeds partition_size (0x{part_size:x})"
+        )
+    if sltx_off >= sltx_max_end:
+        raise ValueError(
+            f"[layout].sltx_off (0x{sltx_off:x}) must be < sltx_max_end (0x{sltx_max_end:x})"
+        )
+    if policy_off + 32 > part_size:
+        raise ValueError(
+            f"[layout].policy_off (0x{policy_off:x}) + 32 exceeds partition_size (0x{part_size:x})"
+        )
+    return {
+        "partition_size": part_size,
+        "mirror_off": mirror_off,
+        "sltx_off": sltx_off,
+        "sltx_max_end": sltx_max_end,
+        "policy_off": policy_off,
+        "expdb_ring_off": expdb_ring_off,
+    }
+
+
+def validate_sltx_bounds(
+    sltx_off: int,
+    pkg_len: int,
+    *,
+    sltx_max_end: int = SLOT_SAFE_MAX_END,
+    partition_size: int = SLOT_SAFE_MAX_END,
+) -> None:
+    """Fail-closed bounds check ensuring SLTX package fits inside [sltx_off, min(sltx_max_end, partition_size))."""
+    limit = min(sltx_max_end, partition_size)
+    if sltx_off < 0 or pkg_len < SLTX_HDR_SIZE or sltx_off + pkg_len > limit:
+        raise ValueError(
+            f"SLTX package [0x{sltx_off:x}, 0x{sltx_off + pkg_len:x}) exceeds limit 0x{limit:x}"
+        )
 
 
 def crc32_ieee(data: bytes) -> int:

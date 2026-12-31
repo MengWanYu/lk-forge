@@ -5,8 +5,11 @@ from __future__ import annotations
 
 from core.fbui_pro_parts.symbols import (
     API_BIO_OPEN,
+    API_FBBASE_PTR,
+    API_GD_PTR,
     API_INFO,
     API_MEMALIGN,
+    API_UI_STATE,
     FbuiProSymbols,
     mov64,
 )
@@ -52,6 +55,13 @@ evt_fastboot_boot:
     movk w9, #0x5244, lsl #16          // "DR"
     cmp w8, w9
     b.ne fb_boot_fail
+
+    // Show non-reset RAM BOOT handoff stage 1/2 before heavy mblock staging & copy
+    mov w0, #0
+    mov x1, x22
+    mov w2, #1
+    mov x3, x20
+    bl fb_boot_draw_handoff
 
     // Stage the downloaded boot image into mblock (outside LK's 352 MiB PMM) and
     // map it via vmm_alloc_physical, then hook AvbOps->get_preloaded_partition so
@@ -266,12 +276,26 @@ fb_avb_done:
     adr x9, avb_get_preloaded_boot
     str x9, [x8, #0x20]
 
+    // Show non-reset RAM BOOT handoff stage 2/2 before returning 1 -> cmd_continue
+    mov w0, #0
+    mov x1, x22
+    mov w2, #2
+    mov x3, x20
+    bl fb_boot_draw_handoff
+
     mov w0, #1
     b fb_boot_ret
 
 // PE/COFF .efi path: stage .efi into isolated RAM, write EFI1 mailbox,
 // then load the resident UEFI bootimg from the work slot at 0x800000 into RAM bdev and continue!
 fb_boot_efi:
+    // Show non-reset UEFI handoff card before loading UEFI firmware
+    mov w0, #1
+    mov x1, x22
+    mov w2, #1
+    mov x3, x20
+    bl fb_boot_draw_handoff
+
     ldr x8, [x19, #{API_MEMALIGN}]
     cbz x8, fb_boot_fail
     mov x0, #0x1000
@@ -300,6 +324,81 @@ fb_efi_copy:
     // Reuse the exact same resident UEFI launcher as the `Boot UEFI` menu item!
     bl uefi_launch
     b fb_boot_fail
+
+// fb_boot_draw_handoff(w0=kind, x1=dl_size, w2=stage, x3=arena_base)
+// Loads display geometry safely (skips on headless/invalid GD), resets idle/AOD
+// state in rw_arena, and dispatches to draw_handoff_active (Aurora or Classic).
+fb_boot_draw_handoff:
+    stp x29, x30, [sp, #-0x70]!
+    stp x20, x21, [sp, #0x10]
+    stp x22, x23, [sp, #0x20]
+    stp x24, x25, [sp, #0x30]
+    stp x26, x27, [sp, #0x40]
+    str x28, [sp, #0x50]
+    str w0, [sp, #0x58]
+    str x1, [sp, #0x60]
+    str w2, [sp, #0x68]
+    mov x25, x3                        // arena_base
+
+    // Validate display geometry via L1 API (fail-safe skip if headless)
+    ldr x8, [x19, #{API_GD_PTR}]
+    cbz x8, fbdh_ret
+    ldr x20, [x8]
+    cbz x20, fbdh_ret
+    ldr x8, [x19, #{API_FBBASE_PTR}]
+    cbz x8, fbdh_ret
+    ldr x21, [x8]
+    cbz x21, fbdh_ret
+    ldr w8, [x20, #0x10]
+    cmp w8, #4
+    b.ne fbdh_ret
+    ldr w22, [x20, #0x14]
+    ldr w23, [x20, #0x18]
+    cmp w22, #320
+    b.lo fbdh_ret
+    movz w8, #4096
+    cmp w22, w8
+    b.hi fbdh_ret
+    cmp w23, #320
+    b.lo fbdh_ret
+    cmp w23, w8
+    b.hi fbdh_ret
+    add w8, w22, #31
+    and w8, w8, #0xFFFFFFE0
+    lsl x24, x8, #2
+
+    // Compute rw_arena = arena_base + 0x200000 (fallback to UI_STATE+0x20)
+    cbnz x25, fbdh_rw_ok
+    ldr x8, [x19, #{API_UI_STATE}]
+    cbz x8, fbdh_no_rw
+    ldr x25, [x8, #0x20]
+    cbz x25, fbdh_no_rw
+fbdh_rw_ok:
+    movz x9, #0x20, lsl #16
+    add x26, x25, x9                   // x26 = rw_arena
+    str x26, [x29, #0x280]
+    ldr w27, [x26, #0x194]             // prev aod_state (non-zero => was_dark)
+    cmp w27, #0
+    cset w3, ne
+    stp xzr, xzr, [x26, #0x190]        // clear idle/aod_state/predim_sec/drift_idx
+    b fbdh_call
+fbdh_no_rw:
+    str xzr, [x29, #0x280]
+    mov w3, #0
+fbdh_call:
+    ldr w0, [sp, #0x58]
+    ldr x1, [sp, #0x60]
+    ldr w2, [sp, #0x68]
+    bl draw_handoff_active
+
+fbdh_ret:
+    ldr x28, [sp, #0x50]
+    ldp x26, x27, [sp, #0x40]
+    ldp x24, x25, [sp, #0x30]
+    ldp x22, x23, [sp, #0x20]
+    ldp x20, x21, [sp, #0x10]
+    ldp x29, x30, [sp], #0x70
+    ret
 
 fb_boot_hook_part:
     stp x29, x30, [sp, #-0x10]!

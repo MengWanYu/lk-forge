@@ -30,6 +30,8 @@ REQUIRED_FILES = [
     "verify/diff_gate.py",
     "docs/COMPATIBILITY.md",
     "docs/COMPATIBILITY_zh-CN.md",
+    "docs/CAPABILITIES.md",
+    "docs/CAPABILITIES_zh-CN.md",
     "docs/PORTING.md",
     "docs/PORTING_zh-CN.md",
     "docs/HOW-IT-WORKS.md",
