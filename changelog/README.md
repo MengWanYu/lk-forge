@@ -26,6 +26,18 @@ changelog/
 └── assets/              # Images used only by release notes
 ```
 
+## Versioning policy
+
+LK-Forge follows [Semantic Versioning](https://semver.org/) `MAJOR.MINOR.PATCH`:
+
+- **PATCH** (e.g. `2.5.1`) — fixes, docs, tooling; no behavior change to on-device artifacts.
+- **MINOR** (e.g. `2.6.0`) — new features or modules, additive events / API-table entries; existing ports keep working (SLTX hot-update, no mirror rebuild).
+- **MAJOR** (e.g. `3.0.0`) — breaking ABI changes (`L1ApiTable`, `UiState`, SLTX format) or anything that forces a mirror rebuild.
+
+Cadence: one MINOR per **themed feature set** (e.g. `2.5.0` = ARMv7 + animated UI), not per calendar day — smaller changes accumulate into the next PATCH/MINOR.
+
+> The project version is **independent** of vendor LK profile versions: `z8-v21` … `z8-v24` name the *stock LK baselines* a profile targets, not LK-Forge releases.
+
 ## Maintainer guide
 
 When cutting a new release:

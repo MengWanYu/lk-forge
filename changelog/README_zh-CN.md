@@ -26,6 +26,18 @@ changelog/
 └── assets/              # 仅更新日志使用的图片
 ```
 
+## 版本策略
+
+LK-Forge 遵循[语义化版本](https://semver.org/lang/zh-CN/) `MAJOR.MINOR.PATCH`：
+
+- **PATCH**（如 `2.5.1`）——修复、文档、工具链；不改变上机产物的行为。
+- **MINOR**（如 `2.6.0`）——新功能或新模块、新增事件 / API 表项；既有移植不受影响（SLTX 热更新，无需重建镜像）。
+- **MAJOR**（如 `3.0.0`）——破坏性 ABI 变更（`L1ApiTable`、`UiState`、SLTX 格式）或任何迫使镜像重建的改动。
+
+节奏：每个 MINOR 对应一个**有主题的特性集**（如 `2.5.0` = ARMv7 + 动效 UI），而非按天数发版——小改动攒进下一个 PATCH/MINOR。
+
+> 项目版本与厂商 LK profile 版本**相互独立**：`z8-v21` … `z8-v24` 指的是 profile 所面向的*原厂 LK 基线*，不是 LK-Forge 的发布版本。
+
 ## 维护指南
 
 发新版本时：
