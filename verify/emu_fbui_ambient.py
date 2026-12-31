@@ -78,6 +78,7 @@ from core.m3_payloads import build_slotrun_payload, load_syms_from_profile
 from core.policy import (
     CAP_WRITE_GUARD,
     DEFAULT_POLICY_FLAGS,
+    FLAG_AOD_DISABLE,
     FLAG_AUTO_BOOT,
     FLAG_DEBUG_LOG,
     FLAG_FALLBACK_RO,
@@ -193,6 +194,7 @@ class DirectAmbientHarness:
         self.heap_cur = DIR_HEAP_VA
         self.infos: list[str] = []
         self.upd_count = 0
+        self.upd_rects: list[tuple[int, int, int, int]] = []
         self.fault: str | None = None
         self.key_state = {1: 0, 6: 0}
         self.pwr_seq = 0
@@ -390,6 +392,12 @@ class DirectAmbientHarness:
             uc.reg_write(UC_ARM64_REG_X0, 0)
         elif name == "disp_update":
             self.upd_count += 1
+            self.upd_rects.append((
+                uc.reg_read(UC_ARM64_REG_X0) & 0xFFFFFFFF,
+                uc.reg_read(UC_ARM64_REG_X1) & 0xFFFFFFFF,
+                uc.reg_read(UC_ARM64_REG_X2) & 0xFFFFFFFF,
+                uc.reg_read(UC_ARM64_REG_X3) & 0xFFFFFFFF,
+            ))
             uc.reg_write(UC_ARM64_REG_X0, 0)
         elif name == "key_pressed":
             k = uc.reg_read(UC_ARM64_REG_X0) & 0xFFFFFFFF
@@ -446,6 +454,23 @@ class DirectAmbientHarness:
         self.pwr_seq += 1
         self.mu.mem_write(self.pwr_seq_va, struct.pack("<I", self.pwr_seq))
         self.call(3)
+
+    def send_usb_status(
+        self,
+        op: int,
+        done: int = 0,
+        total: int = 0,
+        elapsed_ms: int = 0,
+        reason: int = 0,
+        part: str = "",
+    ) -> int:
+        part_b = part.encode("ascii")[:23].ljust(24, b"\x00")
+        args_va = DATA_VA + 0x2000
+        self.mu.mem_write(
+            args_va,
+            struct.pack("<IIIIII24s", 0x53425355, op, done, total, elapsed_ms, reason, part_b),
+        )
+        return self.call(8, args_va)
 
     def read_rw_u32(self, off: int) -> int:
         return struct.unpack("<I", bytes(self.mu.mem_read(RW_ARENA_BASE + off, 4)))[0]
@@ -1281,8 +1306,8 @@ def main(argv: list[str] | None = None) -> int:
         and bool(pol_mid["flags"] & FLAG_DEBUG_LOG)
         and bool(pol_mid["flags"] & FLAG_FBUI_FOOTER)
     )
-    # Navigate row 1 -> row 7 (Switch to Modern UI) and press Power
-    for _ in range(6):
+    # Navigate row 1 -> row 8 (Switch to Modern UI) and press Power
+    for _ in range(7):
         h_rt_ui.press_vol_down()
     h_rt_ui.press_power()
     pol_back = decode_policy(bytes(h_rt_ui.pol_bytes))
@@ -1317,8 +1342,8 @@ def main(argv: list[str] | None = None) -> int:
     h_fc_miss.call(3)
     h_fc_miss.press_vol_up()   # sel = 4 (Boot Config)
     h_fc_miss.press_power()    # enter Boot Config (in_dialog = 2, row = 0)
-    for _ in range(7):
-        h_fc_miss.press_vol_down()  # row 7 = Switch to Modern UI
+    for _ in range(8):
+        h_fc_miss.press_vol_down()  # row 8 = Switch to Modern UI
     h_fc_miss.press_power()
     pol_fc_miss = decode_policy(bytes(h_fc_miss.pol_bytes))
     fc_miss_ok = (
@@ -1327,7 +1352,7 @@ def main(argv: list[str] | None = None) -> int:
         and (pol_fc_miss["flags"] & FLAG_UI_CLASSIC) == 0
         and h_fc_miss.read_rw_u32(0x164) == 1
         and h_fc_miss.read_ui_u32(0x08) == 2
-        and h_fc_miss.read_ui_u32(0x0C) == 7
+        and h_fc_miss.read_ui_u32(0x0C) == 8
         and "FBUI:AMB_FALLBACK_CLASSIC" in h_fc_miss.infos
         and "FBUI:THEME_AMBIENT" not in h_fc_miss.infos
     )
@@ -1347,7 +1372,7 @@ def main(argv: list[str] | None = None) -> int:
     h_fc_crc.call(3)
     h_fc_crc.press_vol_up()
     h_fc_crc.press_power()
-    for _ in range(7):
+    for _ in range(8):
         h_fc_crc.press_vol_down()
     h_fc_crc.press_power()
     pol_fc_crc = decode_policy(bytes(h_fc_crc.pol_bytes))
@@ -1357,7 +1382,7 @@ def main(argv: list[str] | None = None) -> int:
         and (pol_fc_crc["flags"] & FLAG_UI_CLASSIC) == 0
         and h_fc_crc.read_rw_u32(0x164) == 1
         and h_fc_crc.read_ui_u32(0x08) == 2
-        and h_fc_crc.read_ui_u32(0x0C) == 7
+        and h_fc_crc.read_ui_u32(0x0C) == 8
         and "FBUI:AMB_FALLBACK_CLASSIC" in h_fc_crc.infos
         and "FBUI:THEME_AMBIENT" not in h_fc_crc.infos
     )
@@ -1383,11 +1408,11 @@ def main(argv: list[str] | None = None) -> int:
     h_cap0.press_vol_down()
     h_cap0.press_power()
     amb_dn_seq = [h_cap0.read_ui_u32(0x04)]
-    for _ in range(6):
+    for _ in range(7):
         h_cap0.press_vol_down()
         amb_dn_seq.append(h_cap0.read_ui_u32(0x04))
     amb_up_seq = [h_cap0.read_ui_u32(0x04)]
-    for _ in range(6):
+    for _ in range(7):
         h_cap0.press_vol_up()
         amb_up_seq.append(h_cap0.read_ui_u32(0x04))
     # Navigate to LOCK_BADGE (row 5) and toggle it; verify bit8/bit9 untouched
@@ -1398,8 +1423,8 @@ def main(argv: list[str] | None = None) -> int:
     pol_cap0 = decode_policy(bytes(h_cap0.pol_bytes))
     amb_cap0_ok = (
         h_cap0.fault is None
-        and amb_dn_seq == [0, 1, 2, 5, 6, 7, 0]
-        and amb_up_seq == [0, 7, 6, 5, 2, 1, 0]
+        and amb_dn_seq == [0, 1, 2, 5, 6, 7, 8, 0]
+        and amb_up_seq == [0, 8, 7, 6, 5, 2, 1, 0]
         and sel_at_lock == 5
         and pol_cap0["valid"]
         and (pol_cap0["flags"] & FLAG_LOCK_BADGE) == 0
@@ -1417,22 +1442,172 @@ def main(argv: list[str] | None = None) -> int:
     h_cl0.press_vol_up()
     h_cl0.press_power()  # enter Classic Boot Config (row 0)
     cl_dn_seq = [h_cl0.read_ui_u32(0x0C)]
-    for _ in range(7):
+    for _ in range(8):
         h_cl0.press_vol_down()
         cl_dn_seq.append(h_cl0.read_ui_u32(0x0C))
     cl_up_seq = [h_cl0.read_ui_u32(0x0C)]
-    for _ in range(7):
+    for _ in range(8):
         h_cl0.press_vol_up()
         cl_up_seq.append(h_cl0.read_ui_u32(0x0C))
     cl_cap0_ok = (
         h_cl0.fault is None
-        and cl_dn_seq == [0, 1, 4, 5, 6, 7, 8, 0]
-        and cl_up_seq == [0, 8, 7, 6, 5, 4, 1, 0]
+        and cl_dn_seq == [0, 1, 4, 5, 6, 7, 8, 9, 0]
+        and cl_up_seq == [0, 9, 8, 7, 6, 5, 4, 1, 0]
     )
     check(
         "17. CAP_WRITE_GUARD=0 hides bit8/bit9 (Amb+Cl)",
         amb_cap0_ok and cl_cap0_ok,
         f"amb_dn={amb_dn_seq} cl_dn={cl_dn_seq} flags=0x{pol_cap0['flags']:X}",
+    )
+
+    # 18. Aurora 50s Pre-AOD Dim Warning (no compounding + wake) + 60s Drifting AOD + FLAG_AOD_DISABLE toggle
+    h_aod = DirectAmbientHarness(
+        mod_amb,
+        pol_bytes=encode_policy(DEFAULT_POLICY_FLAGS),
+        product=str(dev_info["model"]),
+    )
+    h_aod.call(3)
+    fb_orig_amb = h_aod.read_fb_bgra()
+    st_bytes = h_aod.stride_bytes
+    for _ in range(1666):
+        h_aod.call(3)
+    a_pre_ok = h_aod.read_rw_u32(0x194) == 0
+    h_aod.call(3)  # tick 1667 -> 50s pre-dim + 10s warm-amber toast
+    fb_apd10 = h_aod.read_fb_bgra()
+    a_pd10_ok = (
+        h_aod.read_rw_u32(0x194) == 1
+        and h_aod.read_rw_u32(0x198) == 10
+        and fb_apd10[: st_bytes * 400] != fb_orig_amb[: st_bytes * 400]
+    )
+    for _ in range(167):
+        h_aod.call(3)  # ~55s -> countdown updates to 5s, top band MUST be bit-identical
+    fb_apd5 = h_aod.read_fb_bgra()
+    a_nocmp_ok = (
+        h_aod.read_rw_u32(0x194) == 1
+        and h_aod.read_rw_u32(0x198) == 5
+        and fb_apd5[: st_bytes * 400] == fb_apd10[: st_bytes * 400]
+        and fb_apd5[st_bytes * 2100 :] != fb_apd10[st_bytes * 2100 :]
+    )
+    # Anti-mispress wake in pre-dim: Power restores exact 100% prior FB without entering modal
+    h_aod.press_power()
+    a_wpd_ok = (
+        h_aod.read_rw_u32(0x194) == 0
+        and h_aod.read_rw_u32(0x154) == 0
+        and h_aod.read_fb_bgra() == fb_orig_amb
+    )
+    # 60s AOD (2000 ticks) + 10s drift (333 ticks) + wake
+    for _ in range(2000):
+        h_aod.call(3)
+    a_aod0_ok = h_aod.read_rw_u32(0x194) == 2 and h_aod.read_rw_u32(0x19C) == 0
+    fb_aaod0 = h_aod.read_fb_bgra()
+    for _ in range(333):
+        h_aod.call(3)
+    a_aod1_ok = h_aod.read_rw_u32(0x194) == 2 and h_aod.read_rw_u32(0x19C) == 1 and h_aod.read_fb_bgra() != fb_aaod0
+    h_aod.press_power()
+    a_waod_ok = h_aod.read_rw_u32(0x194) == 0 and h_aod.read_fb_bgra() == fb_orig_amb
+    # Toggle Burn-in Saver OFF in Aurora Boot Config (row 8) -> bit11=1 persisted -> stays awake >60s
+    h_aod.press_vol_up()
+    h_aod.press_power()  # Tools
+    h_aod.press_vol_down()
+    h_aod.press_power()  # Boot Config (row 0)
+    h_aod.press_vol_up()  # wrap 0 -> 8 (息屏防烧屏 / Burn-in Saver)
+    h_aod.press_power()   # toggle OFF -> sets FLAG_AOD_DISABLE (bit11=1)
+    pol_aod_dis = decode_policy(bytes(h_aod.pol_bytes))
+    fb_dis_amb = h_aod.read_fb_bgra()
+    upd_dis0 = h_aod.upd_count
+    for _ in range(2100):
+        h_aod.call(3)
+    a_dis_ok = (
+        pol_aod_dis["valid"]
+        and bool(pol_aod_dis["flags"] & FLAG_AOD_DISABLE)
+        and h_aod.read_rw_u32(0x194) == 0
+        and h_aod.upd_count == upd_dis0
+        and h_aod.read_fb_bgra() == fb_dis_amb
+    )
+    check(
+        "18. Aurora 50s Pre-AOD + 60s AOD + bit11",
+        h_aod.fault is None
+        and a_pre_ok
+        and a_pd10_ok
+        and a_nocmp_ok
+        and a_wpd_ok
+        and a_aod0_ok
+        and a_aod1_ok
+        and a_waod_ok
+        and a_dis_ok,
+        f"pre={a_pre_ok} pd10={a_pd10_ok} nocmp={a_nocmp_ok} wpd={a_wpd_ok} aod={a_aod0_ok and a_aod1_ok} waod={a_waod_ok} dis={a_dis_ok}",
+    )
+
+    # 19. Aurora Non-Reset CONTINUE Handoff Card on START confirm
+    h_acont = DirectAmbientHarness(
+        mod_amb,
+        pol_bytes=encode_policy(DEFAULT_POLICY_FLAGS),
+        product=str(dev_info["model"]),
+    )
+    h_acont.call(3)
+    fb_acont0 = h_acont.read_fb_bgra()
+    h_acont.press_power()  # open confirm modal for START
+    h_acont.press_vol_down()  # select Confirm
+    upd_ac0 = h_acont.upd_count
+    h_acont.press_power()  # confirm -> draws Aurora CONTINUE handoff + disp_update + halt
+    check(
+        "19. Aurora START draws CONTINUE handoff card",
+        h_acont.fault is None
+        and h_acont.upd_count > upd_ac0
+        and h_acont.read_fb_bgra() != fb_acont0
+        and len(h_acont.halt_calls) == 1,
+        f"upd_delta={h_acont.upd_count - upd_ac0} halts={h_acont.halt_calls} fault={h_acont.fault}",
+    )
+
+    # 20. EVT_USB_STATUS: Aurora 4-state bottom USB/flash status bar + AOD wake/freeze + 4s auto-clear
+    h_usb = DirectAmbientHarness(
+        mod_amb,
+        pol_bytes=encode_policy(DEFAULT_POLICY_FLAGS),
+        product=str(dev_info["model"]),
+    )
+    h_usb.call(3)
+    fb_usb0 = h_usb.read_fb_bgra()
+    exp_amb_rect = (52, h_usb.height - 332, h_usb.width - 104, 166)
+    h_usb.upd_rects.clear()
+    rc_dl = h_usb.send_usb_status(1, 28 * 1024 * 1024, 44 * 1024 * 1024, 1200, 0, "")
+    fb_dl = h_usb.read_fb_bgra()
+    dl_ok = rc_dl == 1 and h_usb.upd_rects == [exp_amb_rect] and fb_dl != fb_usb0
+    # Active transfer freezes AOD idle counter at 0 (even when seeded near 2000)
+    h_usb.mu.mem_write(RW_ARENA_BASE + 0x190, struct.pack("<I", 1995))
+    h_usb.upd_rects.clear()
+    for _ in range(20):
+        h_usb.call(3)
+    freeze_ok = h_usb.read_rw_u32(0x194) == 0 and h_usb.read_rw_u32(0x190) == 0 and not h_usb.upd_rects
+    # Flashing -> Flash OK -> ~4s (133 ticks) auto-clear restores exact base FB
+    h_usb.upd_rects.clear()
+    rc_fl = h_usb.send_usb_status(3, 0, 64 * 1024 * 1024, 0, 0, "boot_a")
+    fb_fl = h_usb.read_fb_bgra()
+    rc_ok = h_usb.send_usb_status(5, 64 * 1024 * 1024, 64 * 1024 * 1024, 2400, 0, "boot_a")
+    fb_ok = h_usb.read_fb_bgra()
+    fl_ok = rc_fl == 1 and rc_ok == 1 and h_usb.upd_rects == [exp_amb_rect, exp_amb_rect] and fb_fl != fb_ok
+    h_usb.upd_rects.clear()
+    for _ in range(132):
+        h_usb.call(3)
+    still_held = not h_usb.upd_rects
+    h_usb.call(3)  # tick 133 -> auto-clear
+    cleared_ok = h_usb.upd_rects == [exp_amb_rect] and h_usb.read_fb_bgra() == fb_usb0
+    # Denied state + AOD wake on USB activity
+    h_usb.upd_rects.clear()
+    rc_dn = h_usb.send_usb_status(6, 0, 0, 0, 1, "lk_b")
+    dn_ok = rc_dn == 1 and h_usb.upd_rects == [exp_amb_rect] and h_usb.read_fb_bgra() != fb_usb0
+    h_usb.press_vol_down()  # clears terminal status bar
+    # Enter 60s AOD (seed idle=1998 + 2 real ticks) then wake via EVT_USB_STATUS
+    h_usb.mu.mem_write(RW_ARENA_BASE + 0x190, struct.pack("<I", 1998))
+    for _ in range(2):
+        h_usb.call(3)
+    in_aod = h_usb.read_rw_u32(0x194) == 2
+    h_usb.upd_rects.clear()
+    h_usb.send_usb_status(1, 4 * 1024 * 1024, 16 * 1024 * 1024, 200, 0, "")
+    woke_ok = in_aod and h_usb.read_rw_u32(0x194) == 0 and exp_amb_rect in h_usb.upd_rects
+    check(
+        "20. EVT_USB_STATUS Aurora 4-state + AOD wake/clear",
+        h_usb.fault is None and dl_ok and freeze_ok and fl_ok and still_held and cleared_ok and dn_ok and woke_ok,
+        f"dl={dl_ok} frz={freeze_ok} fl={fl_ok} clr={still_held and cleared_ok} dn={dn_ok} wake={woke_ok} fault={h_usb.fault}",
     )
 
     # Optional: save the 3 visual preview contact sheets from REAL ARM64 Unicorn framebuffers

@@ -1,0 +1,26 @@
+# profiles/soc/mt6768.toml -- MediaTek MT6768 (Helio P65) ARMv7-A SoC-level shared constants.
+#
+# Inherited by device profiles via `extends = "../../../soc/mt6768.toml"`.
+# ARMv7-A 32-bit LK with identity-mapped LPAE (VA == PA == 0x4C400000) and TOPRGU MMIO at 0x10007000.
+
+schema_version = 2
+
+[soc]
+name       = "MT6768"
+family     = "MediaTek Helio P65"
+arch       = "armv7"
+isa        = "arm32"
+page_size  = 0x1000
+block_size = 0x200000
+
+[image]
+alias_base = 0x4C400000
+
+# ---- SoC-level shared platform immediates (inherited by all MT6768 ARMv7 devices) ----
+[[sym]]
+name = "wdt_base"
+addr = 0x10007000
+kind = "imm"
+isa  = "imm"
+sig  = "manual: TOPRGU watchdog MMIO base VA (identity-mapped)"
+auto = false

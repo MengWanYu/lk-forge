@@ -41,6 +41,7 @@ from core.fbui_pro import build_fbui_pro_module
 from core.m3_payloads import build_slotrun_payload, load_syms_from_profile
 from core.policy import (
     DEFAULT_POLICY_FLAGS,
+    FLAG_AOD_DISABLE,
     FLAG_AUTO_BOOT,
     FLAG_BOOT_BANNER,
     FLAG_BRAND_LOCKUP,
@@ -354,6 +355,7 @@ def main(argv: list[str] | None = None) -> int:
         FLAG_LOCK_BADGE,
         FLAG_BRAND_LOCKUP,
         FLAG_MODE_BANNER,
+        FLAG_AOD_DISABLE,
     ]
     cur_flags = init_flags
     all_toggles_ok = hp.fault is None and hp.read_ui_u32(0x08) == 2 and hp.read_ui_u32(0x0C) == 0
@@ -375,13 +377,13 @@ def main(argv: list[str] | None = None) -> int:
 
     canary_after_toggles = hp.read_fb_px(*canary_xy) == canary_val
     check(
-        "5. Boot Config 7 toggles + CRC32 + partial",
+        "5. Boot Config 8 toggles (incl BURN_IN_SAVER)",
         all_toggles_ok and canary_after_toggles and hp.fault is None,
         f"final_flags=0x{decode_policy(bytes(hp.pol_bytes))['flags']:X} canary={canary_after_toggles} writes={len(hp.bio_writes)}",
     )
 
-    # 6. Row 7 (Switch to Modern UI): clears bit10 with valid CRC32 & stays fail-closed in Classic
-    assert hp.read_ui_u32(0x0C) == 7
+    # 6. Row 8 (Switch to Modern UI): clears bit10 with valid CRC32 & stays fail-closed in Classic
+    assert hp.read_ui_u32(0x0C) == 8
     img_cfg_mod = hp.to_pil_image() if hp.fault is None else None
     hp.press_power()
     d_mod = decode_policy(bytes(hp.pol_bytes))
@@ -391,14 +393,14 @@ def main(argv: list[str] | None = None) -> int:
         and d_mod["valid"]
         and (d_mod["flags"] & FLAG_UI_CLASSIC) == 0
         and hp.read_ui_u32(0x08) == 2
-        and hp.read_ui_u32(0x0C) == 7
+        and hp.read_ui_u32(0x0C) == 8
         and "FBUI:AMB_FALLBACK_CLASSIC" in hp.infos,
         f"flags=0x{d_mod['flags']:X} substate={hp.read_ui_u32(0x08)} row={hp.read_ui_u32(0x0C)}",
     )
 
-    # 7. Row 8 (< Back) and VOL+&VOL- dual-key force-back restore Product Info cleanly
+    # 7. Row 9 (< Back) and VOL+&VOL- dual-key force-back restore Product Info cleanly
     # Restore DEBUG_MODE=OFF first so Product Info layout matches fb_prod_before (except canary)
-    hp.press_vol_down()  # row 8 (< Back)
+    hp.press_vol_down()  # row 9 (< Back)
     hp.press_power()     # exit via < Back
     back_ok = hp.fault is None and hp.read_ui_u32(0x08) == 0 and hp.read_ui_u32(0x04) == 4
     canary_after_back = hp.read_fb_px(*canary_xy) == canary_val
@@ -473,15 +475,22 @@ def main(argv: list[str] | None = None) -> int:
     h_cap0.press_vol_up()
     h_cap0.press_power()  # enter Classic Boot Config (row 0)
     dn_seq = [h_cap0.read_ui_u32(0x0C)]
-    for _ in range(7):
+    for _ in range(8):
         h_cap0.press_vol_down()
         dn_seq.append(h_cap0.read_ui_u32(0x0C))
     up_seq = [h_cap0.read_ui_u32(0x0C)]
-    for _ in range(7):
+    for _ in range(8):
         h_cap0.press_vol_up()
         up_seq.append(h_cap0.read_ui_u32(0x0C))
-    # Toggle all 5 visible switches (0, 1, 4, 5, 6); bit8 & bit9 must stay untouched
-    vis_bits = [FLAG_AUTO_BOOT, FLAG_DEBUG_LOG, FLAG_LOCK_BADGE, FLAG_BRAND_LOCKUP, FLAG_MODE_BANNER]
+    # Toggle all 6 visible switches (0, 1, 4, 5, 6, 7); bit8 & bit9 must stay untouched
+    vis_bits = [
+        FLAG_AUTO_BOOT,
+        FLAG_DEBUG_LOG,
+        FLAG_LOCK_BADGE,
+        FLAG_BRAND_LOCKUP,
+        FLAG_MODE_BANNER,
+        FLAG_AOD_DISABLE,
+    ]
     exp_flags = init_cap0
     for bit in vis_bits:
         h_cap0.press_power()
@@ -495,14 +504,157 @@ def main(argv: list[str] | None = None) -> int:
     check(
         "10. CAP_WRITE_GUARD=0 hides/skips bit8 & bit9",
         h_cap0.fault is None
-        and dn_seq == [0, 1, 4, 5, 6, 7, 8, 0]
-        and up_seq == [0, 8, 7, 6, 5, 4, 1, 0]
-        and h_cap0.read_ui_u32(0x0C) == 7
+        and dn_seq == [0, 1, 4, 5, 6, 7, 8, 9, 0]
+        and up_seq == [0, 9, 8, 7, 6, 5, 4, 1, 0]
+        and h_cap0.read_ui_u32(0x0C) == 8
         and d_cap0["valid"]
         and d_cap0["flags"] == exp_flags
         and (d_cap0["flags"] & (FLAG_FALLBACK_RO | FLAG_PRELOADER_RO))
         == (init_cap0 & (FLAG_FALLBACK_RO | FLAG_PRELOADER_RO)),
         f"dn={dn_seq} up={up_seq} flags=0x{d_cap0['flags']:X} exp=0x{exp_flags:X}",
+    )
+
+    # 11. Classic ABL 50s Pre-AOD Dim Warning (no compounding + wake) + 60s Drifting AOD + FLAG_AOD_DISABLE
+    h_aod = DirectAmbientHarness(
+        mod_pro,
+        pol_bytes=encode_policy(DEFAULT_POLICY_FLAGS | FLAG_UI_CLASSIC),
+        misc_bytes=make_misc(0x7F, 0x7E),
+        resident=True,
+    )
+    h_aod.call(3)
+    fb_orig_cl = h_aod.read_fb_bgra()
+    row_stride = h_aod.stride_bytes
+    for _ in range(1666):
+        h_aod.call(3)
+    pre_ok = h_aod.read_rw_u32(0x194) == 0
+    h_aod.call(3)  # tick 1667 -> 50s pre-dim + 10s toast
+    fb_pd10 = h_aod.read_fb_bgra()
+    pd10_ok = (
+        h_aod.read_rw_u32(0x194) == 1
+        and h_aod.read_rw_u32(0x198) == 10
+        and fb_pd10[: row_stride * 400] != fb_orig_cl[: row_stride * 400]
+    )
+    for _ in range(167):
+        h_aod.call(3)  # ~55s -> countdown updates to 5s, top band MUST NOT compound dim
+    fb_pd5 = h_aod.read_fb_bgra()
+    no_compound_ok = (
+        h_aod.read_rw_u32(0x194) == 1
+        and h_aod.read_rw_u32(0x198) == 5
+        and fb_pd5[: row_stride * 400] == fb_pd10[: row_stride * 400]
+        and fb_pd5[row_stride * 2100 :] != fb_pd10[row_stride * 2100 :]
+    )
+    # Anti-mispress wake in pre-dim: Power restores 100% exact prior FB, no dialog opened
+    h_aod.press_power()
+    wake_pd_ok = (
+        h_aod.read_rw_u32(0x194) == 0
+        and h_aod.read_ui_u32(0x08) == 0
+        and h_aod.read_fb_bgra() == fb_orig_cl
+    )
+    # 60s AOD (2000 ticks) + 10s drift (333 ticks) + wake
+    for _ in range(2000):
+        h_aod.call(3)
+    aod0_ok = h_aod.read_rw_u32(0x194) == 2 and h_aod.read_rw_u32(0x19C) == 0
+    fb_aod0 = h_aod.read_fb_bgra()
+    for _ in range(333):
+        h_aod.call(3)
+    aod1_ok = h_aod.read_rw_u32(0x194) == 2 and h_aod.read_rw_u32(0x19C) == 1 and h_aod.read_fb_bgra() != fb_aod0
+    h_aod.press_power()
+    wake_aod_ok = h_aod.read_rw_u32(0x194) == 0 and h_aod.read_fb_bgra() == fb_orig_cl
+    # FLAG_AOD_DISABLE=1 stays awake past 60s
+    h_aod_dis = DirectAmbientHarness(
+        mod_pro,
+        pol_bytes=encode_policy(DEFAULT_POLICY_FLAGS | FLAG_UI_CLASSIC | FLAG_AOD_DISABLE),
+        misc_bytes=make_misc(0x7F, 0x7E),
+        resident=True,
+    )
+    h_aod_dis.call(3)
+    fb_dis0 = h_aod_dis.read_fb_bgra()
+    upd0 = h_aod_dis.upd_count
+    for _ in range(2100):
+        h_aod_dis.call(3)
+    dis_ok = h_aod_dis.read_rw_u32(0x194) == 0 and h_aod_dis.upd_count == upd0 and h_aod_dis.read_fb_bgra() == fb_dis0
+    check(
+        "11. Classic 50s Pre-AOD Dim + 60s AOD + bit11",
+        h_aod.fault is None
+        and h_aod_dis.fault is None
+        and pre_ok
+        and pd10_ok
+        and no_compound_ok
+        and wake_pd_ok
+        and aod0_ok
+        and aod1_ok
+        and wake_aod_ok
+        and dis_ok,
+        f"pre={pre_ok} pd10={pd10_ok} nocmp={no_compound_ok} wpd={wake_pd_ok} aod={aod0_ok and aod1_ok} waod={wake_aod_ok} dis={dis_ok}",
+    )
+
+    # 12. Classic Non-Reset CONTINUE Handoff Card on START confirm
+    h_cont = DirectAmbientHarness(
+        mod_pro,
+        pol_bytes=encode_policy(DEFAULT_POLICY_FLAGS | FLAG_UI_CLASSIC),
+        misc_bytes=make_misc(0x7F, 0x7E),
+        resident=True,
+    )
+    h_cont.call(3)
+    fb_before_cont = h_cont.read_fb_bgra()
+    h_cont.press_power()     # open confirm dialog for START (default choice=1 NO)
+    h_cont.press_vol_down()  # select YES (choice=0)
+    upd_before_exec = h_cont.upd_count
+    h_cont.press_power()     # confirm YES -> draws CONTINUE handoff + disp_update + halt(1, 0)
+    check(
+        "12. Classic START draws CONTINUE handoff card",
+        h_cont.fault is None
+        and h_cont.upd_count > upd_before_exec
+        and h_cont.read_fb_bgra() != fb_before_cont
+        and len(h_cont.halt_calls) == 1,
+        f"upd_delta={h_cont.upd_count - upd_before_exec} halts={h_cont.halt_calls} fault={h_cont.fault}",
+    )
+
+    # 13. EVT_USB_STATUS: Classic ABL 4-state bottom USB/flash status bar + AOD wake/freeze + 4s auto-clear
+    h_cusb = DirectAmbientHarness(
+        mod_pro,
+        pol_bytes=encode_policy(DEFAULT_POLICY_FLAGS | FLAG_UI_CLASSIC),
+        misc_bytes=make_misc(0x7F, 0x7E),
+        resident=True,
+    )
+    h_cusb.call(3)
+    fb_cusb0 = h_cusb.read_fb_bgra()
+    exp_cl_rect = (24, h_cusb.height - 384, h_cusb.width - 48, 132)
+    h_cusb.upd_rects.clear()
+    rc_cdl = h_cusb.send_usb_status(1, 28 * 1024 * 1024, 44 * 1024 * 1024, 1200, 0, "")
+    cdl_ok = rc_cdl == 1 and h_cusb.upd_rects == [exp_cl_rect] and h_cusb.read_fb_bgra() != fb_cusb0
+    from verify.emu_fbui_ambient import RW_ARENA_BASE as _RW_BASE
+    h_cusb.mu.mem_write(_RW_BASE + 0x190, struct.pack("<I", 1995))
+    h_cusb.upd_rects.clear()
+    for _ in range(20):
+        h_cusb.call(3)
+    cfrz_ok = h_cusb.read_rw_u32(0x194) == 0 and h_cusb.read_rw_u32(0x190) == 0 and not h_cusb.upd_rects
+    h_cusb.upd_rects.clear()
+    rc_cfl = h_cusb.send_usb_status(3, 0, 64 * 1024 * 1024, 0, 0, "boot_a")
+    fb_cfl = h_cusb.read_fb_bgra()
+    rc_cok = h_cusb.send_usb_status(5, 64 * 1024 * 1024, 64 * 1024 * 1024, 2400, 0, "boot_a")
+    cfl_ok = rc_cfl == 1 and rc_cok == 1 and h_cusb.upd_rects == [exp_cl_rect, exp_cl_rect] and h_cusb.read_fb_bgra() != fb_cfl
+    h_cusb.upd_rects.clear()
+    for _ in range(132):
+        h_cusb.call(3)
+    cheld = not h_cusb.upd_rects
+    h_cusb.call(3)  # tick 133 -> auto-clear restores pure black slot
+    cclr_ok = h_cusb.upd_rects == [exp_cl_rect] and h_cusb.read_fb_bgra() == fb_cusb0
+    h_cusb.upd_rects.clear()
+    rc_cdn = h_cusb.send_usb_status(6, 0, 0, 0, 2, "preloader")
+    cdn_ok = rc_cdn == 1 and h_cusb.upd_rects == [exp_cl_rect] and h_cusb.read_fb_bgra() != fb_cusb0
+    h_cusb.press_vol_down()
+    h_cusb.mu.mem_write(_RW_BASE + 0x190, struct.pack("<I", 1998))
+    for _ in range(2):
+        h_cusb.call(3)
+    cin_aod = h_cusb.read_rw_u32(0x194) == 2
+    h_cusb.upd_rects.clear()
+    h_cusb.send_usb_status(1, 4 * 1024 * 1024, 16 * 1024 * 1024, 200, 0, "")
+    cwake_ok = cin_aod and h_cusb.read_rw_u32(0x194) == 0 and exp_cl_rect in h_cusb.upd_rects
+    check(
+        "13. EVT_USB_STATUS Classic 4-state + AOD wake/clear",
+        h_cusb.fault is None and cdl_ok and cfrz_ok and cfl_ok and cheld and cclr_ok and cdn_ok and cwake_ok,
+        f"dl={cdl_ok} frz={cfrz_ok} fl={cfl_ok} clr={cheld and cclr_ok} dn={cdn_ok} wake={cwake_ok} fault={h_cusb.fault}",
     )
 
     if args.render_dir is not None and all(x is not None for x in (img_carousel, img_cfg_open, img_cfg_mod, img_tab)):

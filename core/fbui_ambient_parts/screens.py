@@ -76,6 +76,7 @@ amb_cfg_items:
     .word {SP_LOCK_BARE_50}, 4, 0, 0   // 4: FLAG_LOCK_BADGE (bit4)
     .word {SP_LOGO_44_SKY},  5, 0, 0   // 5: FLAG_BRAND_LOCKUP (bit5; switches to white on sel)
     .word {SP_TERMINAL_52},  6, 0, 0   // 6: FLAG_MODE_BANNER (bit6)
+    .word {SP_SHIELD_52},   11, 0, 0   // 7: FLAG_AOD_DISABLE (bit11, inverted: 0=ON, 1=OFF)
 
 // ============================================================================
 // Live hardware & policy state query helpers (all preserve x19, x21..x24, x29)
@@ -2087,7 +2088,7 @@ adbc_bl_tg:
     mov w7, #2
     bl amb_stroke_rrect_a
 
-    // ---- Section 2: Splash (y=1172 or 880) + Card 2 (y=1200 or 908, h=466) ----
+    // ---- Section 2: Splash & Saver (y=1172 or 880) + Card 2 (y=1200 or 908, h=612 for 4 switches) ----
     mov w8, #1172
     mov w9, #880
     cmp w25, #0
@@ -2107,7 +2108,7 @@ adbc_bl_tg:
     mov w0, #52
     mov w1, w26
     sub w2, w22, #104
-    mov w3, #466
+    mov w3, #612
     mov w4, #36
     movz w5, #0x141F
     movk w5, #0xFF0F, lsl #16
@@ -2116,7 +2117,7 @@ adbc_bl_tg:
     mov w0, #52
     mov w1, w26
     sub w2, w22, #104
-    mov w3, #466
+    mov w3, #612
     mov w4, #36
     movz w5, #0x2E44
     movk w5, #0xFF22, lsl #16
@@ -2124,10 +2125,10 @@ adbc_bl_tg:
     mov w7, #2
     bl amb_stroke_rrect_a
 
-    // Loop over all 7 switch items (global row = 1..7) via shared single-row helper
+    // Loop over all 8 switch items (global row = 1..8) via shared single-row helper
     mov w20, #1
 adbc_sw_lp:
-    cmp w20, #8
+    cmp w20, #9
     b.ge adbc_footer
     mov w0, w20
     mov w1, w28
@@ -3436,7 +3437,7 @@ adcr_g2_y:
     csel w11, w11, w12, ne
     add w9, w9, w11
     mov w11, #4                        // grp_first
-    mov w26, #6                        // grp_last
+    mov w26, #7                        // grp_last
 adcr_y_ok:
     add w10, w9, #73                   // cy = ry0 + 73
     cmp w0, w28
@@ -3568,6 +3569,12 @@ adcr_ic_go:
     b.eq adcr_l4
     cmp w20, #5
     b.eq adcr_l5
+    cmp w20, #6
+    b.eq adcr_l6
+    adr x0, as_c7
+    adr x1, as_cd7
+    b adcr_l_go
+adcr_l6:
     adr x0, as_c6
     adr x1, as_cd6
     b adcr_l_go
@@ -3630,6 +3637,10 @@ adcr_td_g:
     ldr w9, [x8, #4]
     lsr w2, w27, w9
     and w2, w2, #1
+    cmp w9, #11
+    b.ne adcr_sw_val_ok
+    eor w2, w2, #1                     // FLAG_AOD_DISABLE (bit11): 0 -> ON, 1 -> OFF
+adcr_sw_val_ok:
     ldr w10, [sp, #0x3C]
     sub w0, w22, #90
     mov w1, w10
@@ -4118,5 +4129,1122 @@ ard_ret:
     ldp x27, x28, [sp, #0x20]
     ldp x25, x26, [sp, #0x10]
     ldp x29, x30, [sp], #0x30
+    ret
+
+// ============================================================================
+// amb_draw_predim_toast(w0=sec_1_10): Aurora un-dimmed warm-amber bottom pill
+// ============================================================================
+amb_draw_predim_toast:
+    stp x29, x30, [sp, #-0xB0]!
+    stp x20, x25, [sp, #0x10]
+    stp x26, x27, [sp, #0x20]
+    str x28, [sp, #0x30]
+    cmp w22, #480
+    b.lo adpt_ret
+    cmp w23, #600
+    b.lo adpt_ret
+
+    // Clamp sec to 1..10
+    cmp w0, #1
+    mov w8, #1
+    csel w25, w8, w0, lo
+    cmp w25, #10
+    mov w8, #10
+    csel w25, w8, w25, hi              // w25 = sec
+
+    mov w26, #44                       // tx = 44
+    sub w27, w22, #88                  // tw = W - 88
+    sub w28, w23, #216                 // ty = H - 164 - 52
+
+    // Opaque warm dark-amber capsule (#281C0D -> #1A1208, r=32) + #F59E0B border
+    mov w0, w26
+    mov w1, w28
+    mov w2, w27
+    mov w3, #164
+    mov w4, #32
+    movz w5, #0x1C0D
+    movk w5, #0xFF28, lsl #16
+    movz w6, #0x1208
+    movk w6, #0xFF1A, lsl #16
+    bl amb_grad_rrect_v
+
+    mov w0, w26
+    mov w1, w28
+    mov w2, w27
+    mov w3, #164
+    mov w4, #32
+    movz w5, #0x9E0B
+    movk w5, #0xFFF5, lsl #16
+    mov w6, #215
+    mov w7, #2
+    bl amb_stroke_rrect_a
+
+    // Left warm-amber warning circle (bcx=tx+52, bcy=ty+74, r=25) + dark '!'
+    add w0, w26, #52
+    add w1, w28, #74
+    mov w2, #25
+    movz w3, #0x9E0B
+    movk w3, #0xFFF5, lsl #16
+    bl amb_fill_circle
+
+    add w0, w26, #49
+    add w1, w28, #61
+    mov w2, #6
+    mov w3, #16
+    movz w4, #0x1208
+    movk w4, #0xFF1A, lsl #16
+    bl amb_fill_rect
+    add w0, w26, #49
+    add w1, w28, #81
+    mov w2, #6
+    mov w3, #6
+    movz w4, #0x1208
+    movk w4, #0xFF1A, lsl #16
+    bl amb_fill_rect
+
+    // Line 1: pre-AOD warning message with dynamic Xs in [sp, #0x40..#0x9F]
+    add x0, sp, #0x40
+    adr x1, as_pd_pre
+    bl amb_append_str
+    mov w1, w25
+    bl amb_append_u32
+    adr x1, as_pd_suf
+    bl amb_append_str
+
+    add x0, sp, #0x40
+    add w1, w26, #94
+    add w2, w28, #54
+    mov w3, #{FN_PILL_23B}
+    movz w4, #0xF3C7
+    movk w4, #0xFFFE, lsl #16          // #FEF3C7
+    bl amb_draw_text_vc
+
+    // Line 2: wake hint subtitle
+    adr x0, as_pd_sub
+    add w1, w26, #94
+    add w2, w28, #96
+    mov w3, #{FN_DESC_22}
+    movz w4, #0xB485
+    movk w4, #0xFFD6, lsl #16          // #D6B485
+    bl amb_draw_text_vc
+
+    // Right countdown pill: px0 = tx + tw - 134, py0 = ty + 47, pw=108, ph=54, r=27
+    add w20, w26, w27
+    sub w20, w20, #134
+    mov w0, w20
+    add w1, w28, #47
+    mov w2, #108
+    mov w3, #54
+    mov w4, #27
+    movz w5, #0x290E
+    movk w5, #0xFF3E, lsl #16
+    mov w6, #255
+    bl amb_fill_rrect_a
+
+    mov w0, w20
+    add w1, w28, #47
+    mov w2, #108
+    mov w3, #54
+    mov w4, #27
+    movz w5, #0x9E0B
+    movk w5, #0xFFF5, lsl #16
+    mov w6, #220
+    mov w7, #2
+    bl amb_stroke_rrect_a
+
+    add x0, sp, #0xA0
+    mov w1, w25
+    bl amb_append_u32
+    mov w8, #0x73                      // 's'
+    strb w8, [x0], #1
+    strb wzr, [x0]
+    add x0, sp, #0xA0
+    add w1, w20, #54
+    add w2, w28, #74
+    mov w3, #{FN_CFG_34B}
+    movz w4, #0xE047
+    movk w4, #0xFFFD, lsl #16
+    bl amb_draw_text_center
+
+    // Bottom thin amber progress track (bar_x=tx+28, bar_w=tw-56, bar_y=ty+144, h=6, r=3)
+    sub w20, w27, #56                  // bar_w
+    add w0, w26, #28
+    add w1, w28, #144
+    mov w2, w20
+    mov w3, #6
+    mov w4, #3
+    movz w5, #0x2412
+    movk w5, #0xFF34, lsl #16
+    mov w6, #255
+    bl amb_fill_rrect_a
+
+    mul w8, w20, w25
+    mov w9, #10
+    udiv w2, w8, w9
+    cmp w2, #6
+    b.lt adpt_ret
+    add w0, w26, #28
+    add w1, w28, #144
+    mov w3, #6
+    mov w4, #3
+    movz w5, #0xBF24
+    movk w5, #0xFFFB, lsl #16          // #FBBF24
+    movz w6, #0x9E0B
+    movk w6, #0xFFF5, lsl #16          // #F59E0B
+    bl amb_grad_rrect_h
+
+adpt_ret:
+    ldr x28, [sp, #0x30]
+    ldp x26, x27, [sp, #0x20]
+    ldp x20, x25, [sp, #0x10]
+    ldp x29, x30, [sp], #0xB0
+    ret
+
+// ============================================================================
+// amb_draw_aod_screen(w0=drift_idx_0_3): pure black OLED + drifting dim Aurora badge
+// ============================================================================
+amb_draw_aod_screen:
+    stp x29, x30, [sp, #-0x30]!
+    stp x25, x26, [sp, #0x10]
+    and w25, w0, #3
+    mov w0, #0
+    mov w1, #0
+    mov w2, w22
+    mov w3, w23
+    movz w4, #0x0000
+    movk w4, #0xFF00, lsl #16
+    bl amb_fill_rect
+
+    lsr w8, w22, #1                    // cx = W/2
+    lsr w9, w23, #2                    // H/4
+    tst w25, #1
+    b.eq adas_xl
+    add w26, w8, #80
+    b adas_y
+adas_xl:
+    sub w26, w8, #80
+adas_y:
+    tst w25, #2
+    b.eq adas_yt
+    add w25, w9, w9
+    add w25, w25, #140
+    b adas_draw
+adas_yt:
+    add w25, w9, #40
+adas_draw:
+    adr x0, as_aod_txt
+    mov w1, w26
+    mov w2, w25
+    mov w3, #{FN_PILL_23B}
+    movz w4, #0x4654
+    movk w4, #0xFF3E, lsl #16          // #3E4654 low-luminance OLED-safe slate
+    bl amb_draw_text_center
+
+    ldp x25, x26, [sp, #0x10]
+    ldp x29, x30, [sp], #0x30
+    ret
+
+// ============================================================================
+// amb_draw_handoff_screen(w0=kind, x1=dl_size, w2=stage, w3=fresh_backdrop)
+//   Aurora 752x504 Non-Reset Direct Boot Handoff Modal Card (1:1 with mockup)
+//   kind: 0=RAM BOOT (blue), 1=UEFI (purple), 2=CONTINUE (green)
+// ============================================================================
+amb_draw_handoff_screen:
+    stp x29, x30, [sp, #-0xD0]!
+    stp x20, x25, [sp, #0x10]
+    stp x26, x27, [sp, #0x20]
+    str x28, [sp, #0x30]
+    cmp w22, #480
+    b.lo adhs_ret
+    cmp w23, #600
+    b.lo adhs_ret
+
+    str w0, [sp, #0x38]                // kind
+    str x1, [sp, #0x40]                // dl_size
+    str w2, [sp, #0x48]                // stage
+    str w3, [sp, #0x4C]                // fresh_backdrop
+
+    // Select theme colors, sprite, and text pointers by kind
+    cmp w0, #1
+    b.eq adhs_cfg_uefi
+    cmp w0, #2
+    b.eq adhs_cfg_cnt
+
+    // kind == 0: RAM BOOT (aurora blue)
+    mov w8, #{SP_CHIP3D_96}
+    str w8, [sp, #0x50]                // sp_id
+    movz w8, #0x54B8
+    movk w8, #0xFF18, lsl #16
+    str w8, [sp, #0x54]                // glow_col
+    movz w8, #0xA6FF
+    movk w8, #0xFF60, lsl #16
+    str w8, [sp, #0x58]                // border_col
+    movz w8, #0xBDF8
+    movk w8, #0xFF38, lsl #16
+    str w8, [sp, #0x5C]                // grad_l
+    movz w8, #0x72FF
+    movk w8, #0xFF22, lsl #16
+    str w8, [sp, #0x60]                // grad_r
+    movz w8, #0xC5FD
+    movk w8, #0xFF93, lsl #16
+    str w8, [sp, #0x64]                // sub_col
+    adr x9, as_ho_ram_t
+    ldr w10, [sp, #0x48]
+    cmp w10, #2
+    b.hs adhs_ram_s2
+    adr x10, as_ho_ram_s1
+    b adhs_ram_st_ok
+adhs_ram_s2:
+    adr x10, as_ho_ram_s2
+adhs_ram_st_ok:
+    adr x11, as_ho_ram_ft
+    str x9, [sp, #0x68]                // title
+    str x10, [sp, #0x70]               // st_txt
+    str x11, [sp, #0x78]               // ft_txt
+    add x0, sp, #0x80
+    adr x1, as_ho_ram_sub
+    bl amb_append_str
+    ldr x1, [sp, #0x40]
+    bl classic_fmt_size_mib
+    b adhs_backdrop
+
+adhs_cfg_uefi:
+    mov w8, #{SP_UEFI_92}
+    str w8, [sp, #0x50]
+    movz w8, #0x28B8
+    movk w8, #0xFF5B, lsl #16
+    str w8, [sp, #0x54]
+    movz w8, #0x84FC
+    movk w8, #0xFFC0, lsl #16
+    str w8, [sp, #0x58]
+    str w8, [sp, #0x5C]
+    movz w8, #0x3AED
+    movk w8, #0xFF7C, lsl #16
+    str w8, [sp, #0x60]
+    movz w8, #0xB4FE
+    movk w8, #0xFFD8, lsl #16
+    str w8, [sp, #0x64]
+    adr x9, as_ho_uefi_t
+    adr x10, as_ho_uefi_st
+    adr x11, as_ho_uefi_ft
+    str x9, [sp, #0x68]
+    str x10, [sp, #0x70]
+    str x11, [sp, #0x78]
+    add x0, sp, #0x80
+    adr x1, as_ho_uefi_sub
+    bl amb_append_str
+    b adhs_backdrop
+
+adhs_cfg_cnt:
+    mov w8, #{SP_ANDROID_92}
+    str w8, [sp, #0x50]
+    movz w8, #0x7A54
+    movk w8, #0xFF10, lsl #16
+    str w8, [sp, #0x54]
+    movz w8, #0xD399
+    movk w8, #0xFF34, lsl #16
+    str w8, [sp, #0x58]
+    str w8, [sp, #0x5C]
+    movz w8, #0x9669
+    movk w8, #0xFF05, lsl #16
+    str w8, [sp, #0x60]
+    movz w8, #0xF3D0
+    movk w8, #0xFFA7, lsl #16
+    str w8, [sp, #0x64]
+    adr x9, as_ho_cnt_t
+    adr x10, as_ho_cnt_st
+    adr x11, as_ho_cnt_ft
+    str x9, [sp, #0x68]
+    str x10, [sp, #0x70]
+    str x11, [sp, #0x78]
+    bl amb_is_slot_b
+    cbnz w0, adhs_cnt_sb
+    adr x1, as_ho_cnt_sa
+    b adhs_cnt_sub_cp
+adhs_cnt_sb:
+    adr x1, as_ho_cnt_sb
+adhs_cnt_sub_cp:
+    add x0, sp, #0x80
+    bl amb_append_str
+
+adhs_backdrop:
+    lsr w25, w22, #1                   // cx = W / 2
+    lsr w20, w23, #1                   // cy = H / 2
+    ldr w8, [sp, #0x4C]                // fresh_backdrop
+    cbz w8, adhs_chk_dim
+    mov w0, #0
+    mov w1, #0
+    mov w2, w22
+    mov w3, w23
+    movz w4, #0x090D
+    movk w4, #0xFF07, lsl #16
+    bl amb_fill_rect
+    mov w0, w25
+    sub w1, w20, #180
+    mov w2, #560
+    mov w3, #420
+    ldr w4, [sp, #0x54]                // glow_col
+    mov w5, #160
+    bl amb_add_radial_glow
+    b adhs_card
+
+adhs_chk_dim:
+    ldr w8, [sp, #0x48]                // stage
+    cmp w8, #1
+    b.ls adhs_do_dim
+    ldr w9, [sp, #0x38]                // kind
+    cmp w9, #2
+    b.ne adhs_card
+adhs_do_dim:
+    mov w0, #92
+    bl amb_dim_screen
+
+adhs_card:
+    // cw = (W >= 820) ? 752 : (W - 64), ch = 504
+    cmp w22, #820
+    mov w8, #752
+    sub w9, w22, #64
+    csel w28, w8, w9, ge               // w28 = cw
+    lsr w8, w28, #1
+    sub w26, w25, w8                   // w26 = mx0
+    sub w27, w20, #252                 // w27 = my0
+
+    // Glass card vertical gradient #182134 -> #0E131E + accent border
+    mov w0, w26
+    mov w1, w27
+    mov w2, w28
+    mov w3, #504
+    mov w4, #42
+    movz w5, #0x2134
+    movk w5, #0xFF18, lsl #16
+    movz w6, #0x131E
+    movk w6, #0xFF0E, lsl #16
+    bl amb_grad_rrect_v
+
+    mov w0, w26
+    mov w1, w27
+    mov w2, w28
+    mov w3, #504
+    mov w4, #42
+    ldr w5, [sp, #0x58]
+    mov w6, #145
+    mov w7, #2
+    bl amb_stroke_rrect_a
+
+    // Icon squircle (128x128, r=32) + 3D sprite
+    sub w0, w25, #64
+    add w1, w27, #42
+    mov w2, #128
+    mov w3, #128
+    mov w4, #32
+    movz w5, #0x273D
+    movk w5, #0xFF1C, lsl #16
+    mov w6, #255
+    bl amb_fill_rrect_a
+
+    sub w0, w25, #64
+    add w1, w27, #42
+    mov w2, #128
+    mov w3, #128
+    mov w4, #32
+    ldr w5, [sp, #0x58]
+    mov w6, #140
+    mov w7, #2
+    bl amb_stroke_rrect_a
+
+    ldr w0, [sp, #0x50]                // sp_id
+    mov w1, w25
+    add w2, w27, #106
+    bl amb_blit_sprite
+
+    // Title + Subtitle
+    ldr x0, [sp, #0x68]
+    mov w1, w25
+    add w2, w27, #216
+    mov w3, #{FN_MENU_46B}
+    movz w4, #0xFAFF
+    movk w4, #0xFFF8, lsl #16
+    bl amb_draw_text_center
+
+    add x0, sp, #0x80
+    mov w1, w25
+    add w2, w27, #272
+    mov w3, #{FN_PILL_23B}
+    ldr w4, [sp, #0x64]
+    bl amb_draw_text_center
+
+    // Luminous progress bar (bar_w = cw - 132, h = 14, r = 7, y = my0 + 330)
+    sub w20, w28, #132                 // bar_w
+    lsr w8, w20, #1
+    sub w0, w25, w8                    // bar_x
+    str w0, [sp, #0x4C]
+    add w1, w27, #330
+    mov w2, w20
+    mov w3, #14
+    mov w4, #7
+    movz w5, #0x2538
+    movk w5, #0xFF1B, lsl #16
+    mov w6, #255
+    bl amb_fill_rrect_a
+
+    ldr w8, [sp, #0x48]                // stage
+    cmp w8, #2
+    b.hs adhs_fw_full
+    ldr w9, [sp, #0x38]                // kind
+    mov w10, #45
+    mov w11, #85
+    cmp w9, #0
+    csel w10, w10, w11, eq
+    mul w8, w20, w10
+    mov w11, #100
+    udiv w2, w8, w11
+    b adhs_fw_draw
+adhs_fw_full:
+    mov w2, w20
+adhs_fw_draw:
+    cmp w2, #14
+    b.lt adhs_captions
+    ldr w0, [sp, #0x4C]
+    add w1, w27, #330
+    mov w3, #14
+    mov w4, #7
+    ldr w5, [sp, #0x5C]                // grad_l
+    ldr w6, [sp, #0x60]                // grad_r
+    bl amb_grad_rrect_h
+
+adhs_captions:
+    ldr x0, [sp, #0x70]
+    mov w1, w25
+    add w2, w27, #388
+    mov w3, #{FN_PILL_23B}
+    movz w4, #0xE6FF
+    movk w4, #0xFFD8, lsl #16
+    bl amb_draw_text_center
+
+    ldr x0, [sp, #0x78]
+    mov w1, w25
+    add w2, w27, #448
+    mov w3, #{FN_DESC_22}
+    movz w4, #0x92B2
+    movk w4, #0xFF7E, lsl #16
+    bl amb_draw_text_center
+
+    bl flush_screen
+
+adhs_ret:
+    ldr x28, [sp, #0x30]
+    ldp x26, x27, [sp, #0x20]
+    ldp x20, x25, [sp, #0x10]
+    ldp x29, x30, [sp], #0xD0
+    ret
+
+// ============================================================================
+// amb_draw_text_r_vc(x0=str, w1=xr, w2=cy, w3=font_id, w4=col)
+// ============================================================================
+amb_draw_text_r_vc:
+    stp x29, x30, [sp, #-0x40]!
+    stp x25, x26, [sp, #0x10]
+    stp x27, x28, [sp, #0x20]
+    mov x25, x0
+    mov w26, w1
+    mov w27, w2
+    mov w28, w3
+    str w4, [sp, #0x30]
+    mov w1, w3
+    bl amb_measure_text
+    sub w1, w26, w0
+    mov x0, x25
+    mov w2, w27
+    mov w3, w28
+    ldr w4, [sp, #0x30]
+    bl amb_draw_text_vc
+    ldp x27, x28, [sp, #0x20]
+    ldp x25, x26, [sp, #0x10]
+    ldp x29, x30, [sp], #0x40
+    ret
+
+// ============================================================================
+// amb_clear_usb_status_card(): restore clean bottom whitespace or active page
+// ============================================================================
+amb_clear_usb_status_card:
+    stp x29, x30, [sp, #-0x20]!
+    cmp w22, #480
+    b.lo acus_ret
+    cmp w23, #600
+    b.lo acus_ret
+    // If not on main page, or debug/crash card may overlap, redraw active page
+    ldr w8, [x29, #0x288]              // page_id
+    cbnz w8, acus_full
+    ldr w8, [x29, #0x200]              // policy_valid
+    cbz w8, acus_chk_crash
+    ldr w8, [x29, #0x88]               // policy flags
+    tbnz w8, #2, acus_full             // DEBUG_LOG
+acus_chk_crash:
+    bl amb_is_crash
+    cbnz w0, acus_full
+    mov w0, #52
+    sub w1, w23, #332
+    sub w2, w22, #104
+    mov w3, #166
+    movz w4, #0x090D
+    movk w4, #0xFF07, lsl #16          // #07090D Deep Space backdrop
+    bl amb_fill_rect
+    mov w0, #52
+    sub w1, w23, #332
+    sub w2, w22, #104
+    mov w3, #166
+    bl flush_rect
+    b acus_ret
+acus_full:
+    bl amb_draw_active_ui
+    bl flush_screen
+acus_ret:
+    ldp x29, x30, [sp], #0x20
+    ret
+
+// ============================================================================
+// amb_draw_usb_status_card(x0=UsbStatusArgs*): Aurora native bottom status card
+//   Unified bottom slot: x=52, w=W-104, h=166, y=H-332, r=30 + partial flush
+// Stack frame (0x1B0 B):
+//   +0x40..+0x8F row1_l (80 B)
+//   +0x90..+0x9F row1_r (16 B)
+//   +0xA0..+0xFF row2_l (96 B)
+//   +0x100..+0x12F row2_r (48 B)
+//   +0x130..+0x14F part (32 B)
+//   +0x150..+0x18F palette (11 u32 colors + pct)
+// ============================================================================
+amb_draw_usb_status_card:
+    stp x29, x30, [sp, #-0x1B0]!
+    stp x25, x26, [sp, #0x10]
+    stp x27, x28, [sp, #0x20]
+    str x20, [sp, #0x30]
+    cbz x0, adus_ret
+    cmp w22, #480
+    b.lo adus_ret
+    cmp w23, #600
+    b.lo adus_ret
+    mov x25, x0                        // x25 = UsbStatusArgs*
+
+    // Sanitize part_name into [sp, #0x130]
+    add x8, x25, #0x18
+    add x9, sp, #0x130
+    mov w10, #0
+adus_cp:
+    cmp w10, #20
+    b.hs adus_cp_d
+    ldrb w11, [x8, x10]
+    cbz w11, adus_cp_d
+    cmp w11, #32
+    b.lo adus_cp_q
+    cmp w11, #127
+    b.lo adus_cp_ok
+adus_cp_q:
+    mov w11, #0x3F
+adus_cp_ok:
+    strb w11, [x9, x10]
+    add w10, w10, #1
+    b adus_cp
+adus_cp_d:
+    strb wzr, [x9, x10]
+    cbnz w10, adus_part_ok
+    add x0, sp, #0x130
+    adr x1, s_usb_img
+    bl amb_append_str
+adus_part_ok:
+
+    mov x0, x25
+    bl usb_calc_pct
+    str w0, [sp, #0x17C]               // pct
+    ldr w20, [x25, #0x04]              // op
+
+    cmp w20, #3
+    b.eq adus_st_fl
+    cmp w20, #4
+    b.eq adus_st_fl
+    cmp w20, #2
+    b.eq adus_st_ok
+    cmp w20, #5
+    b.eq adus_st_ok
+    cmp w20, #6
+    b.eq adus_st_bad
+    cmp w20, #7
+    b.eq adus_st_bad
+
+    // ---- State 1: DOWNLOADING (Aurora Blue) ----
+    movz w8, #0x213B
+    movk w8, #0xFF11, lsl #16
+    str w8, [sp, #0x150]               // bg_top
+    movz w8, #0x1424
+    movk w8, #0xFF0B, lsl #16
+    str w8, [sp, #0x154]               // bg_bot
+    movz w8, #0x82F6
+    movk w8, #0xFF3B, lsl #16
+    str w8, [sp, #0x158]               // stroke
+    movz w8, #0xBDF8
+    movk w8, #0xFF38, lsl #16
+    str w8, [sp, #0x15C]               // dot
+    movz w8, #0xF6FF
+    movk w8, #0xFFEF, lsl #16
+    str w8, [sp, #0x160]               // title
+    movz w8, #0xD3FC
+    movk w8, #0xFF7D, lsl #16
+    str w8, [sp, #0x164]               // badge
+    movz w8, #0xC5FD
+    movk w8, #0xFF93, lsl #16
+    str w8, [sp, #0x168]               // sub
+    movz w8, #0x92B2
+    movk w8, #0xFF7E, lsl #16
+    str w8, [sp, #0x16C]               // right
+    movz w8, #0x2B46
+    movk w8, #0xFF1B, lsl #16
+    str w8, [sp, #0x170]               // track
+    movz w8, #0xBDF8
+    movk w8, #0xFF38, lsl #16
+    str w8, [sp, #0x174]               // grad_l
+    movz w8, #0x63EB
+    movk w8, #0xFF25, lsl #16
+    str w8, [sp, #0x178]               // grad_r
+
+    add x0, sp, #0x40
+    adr x1, as_usb_dl1
+    bl amb_append_str
+    ldr w9, [x25, #0x0C]
+    cbz w9, adus_dl_nodot
+    add x0, sp, #0x90
+    ldr w9, [sp, #0x17C]
+    bl fmt_u32_dec
+    mov w8, #0x25
+    strb w8, [x0], #1
+    strb wzr, [x0]
+    add x0, sp, #0xA0
+    ldr w9, [x25, #0x08]
+    bl usb_fmt_size_mib
+    adr x1, s_usb_slash
+    bl amb_append_str
+    ldr w9, [x25, #0x0C]
+    bl usb_fmt_size_mib
+    mov x26, x0
+    mov x0, x25
+    bl usb_calc_spd10
+    cbz w0, adus_dl_nospd
+    mov w27, w0
+    mov x0, x26
+    adr x1, as_usb_dot
+    bl amb_append_str
+    mov w9, w27
+    bl usb_fmt_tenths
+    adr x1, s_usb_mbs
+    bl amb_append_str
+    b adus_dl_eta
+adus_dl_nospd:
+    mov x0, x26
+    adr x1, as_usb_rx
+    bl amb_append_str
+adus_dl_eta:
+    mov x0, x25
+    bl usb_calc_eta10
+    cbz w0, adus_dl_noeta
+    mov w27, w0
+    add x0, sp, #0x100
+    adr x1, as_usb_eta_pre
+    bl amb_append_str
+    mov w9, w27
+    bl usb_fmt_tenths
+    mov w8, #0x73
+    strb w8, [x0], #1
+    strb wzr, [x0]
+    b adus_draw
+adus_dl_noeta:
+    add x0, sp, #0x100
+    adr x1, as_usb_nodisc
+    bl amb_append_str
+    b adus_draw
+adus_dl_nodot:
+    add x0, sp, #0x90
+    adr x1, s_usb_dots
+    bl amb_append_str
+    add x0, sp, #0xA0
+    adr x1, as_usb_rx_img
+    bl amb_append_str
+    b adus_dl_noeta
+
+    // ---- State 2: FLASHING / ERASING (Warm Amber) ----
+adus_st_fl:
+    movz w8, #0x1E0C
+    movk w8, #0xFF2A, lsl #16
+    str w8, [sp, #0x150]
+    movz w8, #0x1207
+    movk w8, #0xFF1A, lsl #16
+    str w8, [sp, #0x154]
+    movz w8, #0x9E0B
+    movk w8, #0xFFF5, lsl #16
+    str w8, [sp, #0x158]
+    movz w8, #0xBF24
+    movk w8, #0xFFFB, lsl #16
+    str w8, [sp, #0x15C]
+    movz w8, #0xF3C7
+    movk w8, #0xFFFE, lsl #16
+    str w8, [sp, #0x160]
+    movz w8, #0xE047
+    movk w8, #0xFFFD, lsl #16
+    str w8, [sp, #0x164]
+    movz w8, #0xD34D
+    movk w8, #0xFFFC, lsl #16
+    str w8, [sp, #0x168]
+    movz w8, #0xB485
+    movk w8, #0xFFD6, lsl #16
+    str w8, [sp, #0x16C]
+    movz w8, #0x2810
+    movk w8, #0xFF3A, lsl #16
+    str w8, [sp, #0x170]
+    movz w8, #0xBF24
+    movk w8, #0xFFFB, lsl #16
+    str w8, [sp, #0x174]
+    movz w8, #0x7706
+    movk w8, #0xFFD9, lsl #16
+    str w8, [sp, #0x178]
+
+    add x0, sp, #0x40
+    adr x1, as_usb_fl1
+    cmp w20, #4
+    b.ne adus_fl_l1
+    adr x1, as_usb_er1
+adus_fl_l1:
+    bl amb_append_str
+    add x1, sp, #0x130
+    bl amb_append_str
+    add x0, sp, #0x90
+    adr x1, s_usb_b_wr
+    cmp w20, #4
+    b.ne adus_fl_b1
+    adr x1, s_usb_b_er
+adus_fl_b1:
+    bl amb_append_str
+    add x0, sp, #0xA0
+    ldr w9, [x25, #0x0C]
+    cbz w9, adus_fl_l2
+    bl usb_fmt_size_mib
+    adr x1, as_usb_dot
+    bl amb_append_str
+adus_fl_l2:
+    adr x1, as_usb_wr_sub
+    cmp w20, #4
+    b.ne adus_fl_l2b
+    adr x1, as_usb_er_sub
+adus_fl_l2b:
+    bl amb_append_str
+    add x0, sp, #0x100
+    adr x1, as_usb_nodisc
+    bl amb_append_str
+    b adus_draw
+
+    // ---- State 3: COMPLETED (Calm Green) ----
+adus_st_ok:
+    movz w8, #0x261E
+    movk w8, #0xFF0E, lsl #16
+    str w8, [sp, #0x150]
+    movz w8, #0x1813
+    movk w8, #0xFF09, lsl #16
+    str w8, [sp, #0x154]
+    movz w8, #0xD399
+    movk w8, #0xFF34, lsl #16
+    str w8, [sp, #0x158]
+    str w8, [sp, #0x15C]
+    movz w8, #0xFDF5
+    movk w8, #0xFFEC, lsl #16
+    str w8, [sp, #0x160]
+    movz w8, #0xE7B7
+    movk w8, #0xFF6E, lsl #16
+    str w8, [sp, #0x164]
+    str w8, [sp, #0x16C]
+    movz w8, #0xF3D0
+    movk w8, #0xFFA7, lsl #16
+    str w8, [sp, #0x168]
+    movz w8, #0x3425
+    movk w8, #0xFF15, lsl #16
+    str w8, [sp, #0x170]
+    movz w8, #0xD399
+    movk w8, #0xFF34, lsl #16
+    str w8, [sp, #0x174]
+    movz w8, #0x9669
+    movk w8, #0xFF05, lsl #16
+    str w8, [sp, #0x178]
+
+    add x0, sp, #0x90
+    adr x1, s_usb_b_100
+    bl amb_append_str
+    mov w27, #0
+    cmp w20, #2
+    b.eq adus_ok_dl
+    ldr w8, [x25, #0x08]
+    ldr w9, [x25, #0x0C]
+    orr w8, w8, w9
+    cbnz w8, adus_ok_fl
+    mov w27, #1
+adus_ok_fl:
+    add x0, sp, #0x40
+    adr x1, as_usb_fl_ok
+    cbz w27, adus_ok_fl2
+    adr x1, as_usb_er_ok
+adus_ok_fl2:
+    bl amb_append_str
+    add x1, sp, #0x130
+    bl amb_append_str
+    add x0, sp, #0x100
+    adr x1, as_usb_commit
+    cbz w27, adus_ok_r2
+    adr x1, as_usb_er_done
+adus_ok_r2:
+    bl amb_append_str
+    b adus_ok_l2
+adus_ok_dl:
+    add x0, sp, #0x40
+    adr x1, as_usb_dl_ok
+    bl amb_append_str
+    add x0, sp, #0x100
+    adr x1, as_usb_ready
+    bl amb_append_str
+adus_ok_l2:
+    add x0, sp, #0xA0
+    strb wzr, [x0]
+    ldr w9, [x25, #0x08]
+    cbz w9, adus_ok_dur
+    bl usb_fmt_size_mib
+    ldr w10, [x25, #0x10]
+    cbz w10, adus_draw
+    adr x1, as_usb_dot
+    bl amb_append_str
+adus_ok_dur:
+    ldr w9, [x25, #0x10]
+    cbz w9, adus_draw
+    add w9, w9, #50
+    mov w10, #100
+    udiv w27, w9, w10
+    cmp w27, #0
+    mov w8, #1
+    csel w27, w8, w27, eq
+    adr x1, as_usb_dur_pre
+    bl amb_append_str
+    mov w9, w27
+    bl usb_fmt_tenths
+    mov w8, #0x73
+    strb w8, [x0], #1
+    strb wzr, [x0]
+    mov x26, x0
+    mov x0, x25
+    bl usb_calc_spd10
+    cbz w0, adus_draw
+    mov w27, w0
+    mov x0, x26
+    adr x1, as_usb_dot
+    bl amb_append_str
+    mov w9, w27
+    bl usb_fmt_tenths
+    adr x1, s_usb_mbs
+    bl amb_append_str
+    b adus_draw
+
+    // ---- State 4: DENIED / ERROR (Soft Alert Red) ----
+adus_st_bad:
+    movz w8, #0x1216
+    movk w8, #0xFF2D, lsl #16
+    str w8, [sp, #0x150]
+    movz w8, #0x0A0D
+    movk w8, #0xFF1B, lsl #16
+    str w8, [sp, #0x154]
+    movz w8, #0x7171
+    movk w8, #0xFFF8, lsl #16
+    str w8, [sp, #0x158]
+    str w8, [sp, #0x15C]
+    movz w8, #0xE4E6
+    movk w8, #0xFFFF, lsl #16
+    str w8, [sp, #0x160]
+    movz w8, #0xA5A5
+    movk w8, #0xFFFF, lsl #16
+    str w8, [sp, #0x164]
+    str w8, [sp, #0x168]
+    movz w8, #0xD5E1
+    movk w8, #0xFFCB, lsl #16
+    str w8, [sp, #0x16C]
+    movz w8, #0x1418
+    movk w8, #0xFF3A, lsl #16
+    str w8, [sp, #0x170]
+    movz w8, #0x4444
+    movk w8, #0xFFEF, lsl #16
+    str w8, [sp, #0x174]
+    movz w8, #0x1C1C
+    movk w8, #0xFFB9, lsl #16
+    str w8, [sp, #0x178]
+
+    add x0, sp, #0x40
+    adr x1, as_usb_deny1
+    cmp w20, #6
+    b.eq adus_bad_l1
+    adr x1, as_usb_err1
+adus_bad_l1:
+    bl amb_append_str
+    add x1, sp, #0x130
+    bl amb_append_str
+    add x0, sp, #0x90
+    adr x1, s_usb_b_deny
+    cmp w20, #6
+    b.eq adus_bad_b
+    adr x1, s_usb_b_err
+adus_bad_b:
+    bl amb_append_str
+    add x0, sp, #0x100
+    adr x1, as_usb_denied
+    cmp w20, #6
+    b.eq adus_bad_r2
+    adr x1, as_usb_fail
+adus_bad_r2:
+    bl amb_append_str
+    add x0, sp, #0xA0
+    ldr w8, [x25, #0x14]
+    cmp w8, #1
+    b.eq adus_bad_fb
+    cmp w8, #2
+    b.eq adus_bad_pl
+    cmp w8, #3
+    b.eq adus_bad_pol
+    adr x1, as_usb_r_io
+    bl amb_append_str
+    b adus_draw
+adus_bad_fb:
+    adr x1, as_usb_r_fb
+    b adus_bad_ro
+adus_bad_pl:
+    adr x1, as_usb_r_pl
+    b adus_bad_ro
+adus_bad_pol:
+    adr x1, as_usb_r_pol
+adus_bad_ro:
+    bl amb_append_str
+    adr x1, as_usb_ro_suf
+    bl amb_append_str
+
+    // ---- Render Aurora rounded card + partial flush ----
+adus_draw:
+    mov w26, #52                       // tx
+    sub w27, w22, #104                 // tw
+    sub w28, w23, #332                 // ty
+
+    // Opaque backdrop clean + vertical gradient rounded card + stroke
+    mov w0, w26
+    mov w1, w28
+    mov w2, w27
+    mov w3, #166
+    movz w4, #0x090D
+    movk w4, #0xFF07, lsl #16
+    bl amb_fill_rect
+
+    mov w0, w26
+    mov w1, w28
+    mov w2, w27
+    mov w3, #166
+    mov w4, #30
+    ldr w5, [sp, #0x150]
+    ldr w6, [sp, #0x154]
+    bl amb_grad_rrect_v
+
+    mov w0, w26
+    mov w1, w28
+    mov w2, w27
+    mov w3, #166
+    mov w4, #30
+    ldr w5, [sp, #0x158]
+    mov w6, #220
+    mov w7, #2
+    bl amb_stroke_rrect_a
+
+    // Left status halo + dot
+    add w0, w26, #24
+    add w1, w28, #34
+    mov w2, #28
+    mov w3, #28
+    mov w4, #14
+    ldr w5, [sp, #0x15C]
+    mov w6, #56
+    bl amb_fill_rrect_a
+
+    add w0, w26, #38
+    add w1, w28, #48
+    mov w2, #8
+    ldr w3, [sp, #0x15C]
+    bl amb_fill_circle
+
+    // Row 1: bold title + right mono badge
+    add x0, sp, #0x40
+    add w1, w26, #64
+    add w2, w28, #48
+    mov w3, #{FN_PILL_23B}
+    ldr w4, [sp, #0x160]
+    bl amb_draw_text_vc
+
+    add x0, sp, #0x90
+    add w1, w26, w27
+    sub w1, w1, #28
+    add w2, w28, #48
+    mov w3, #{FN_MONO_22B}
+    ldr w4, [sp, #0x164]
+    bl amb_draw_text_r_vc
+
+    // Row 2: metrics/detail + right ETA/hint
+    add x0, sp, #0xA0
+    add w1, w26, #64
+    add w2, w28, #94
+    mov w3, #{FN_DESC_22}
+    ldr w4, [sp, #0x168]
+    bl amb_draw_text_vc
+
+    add x0, sp, #0x100
+    add w1, w26, w27
+    sub w1, w1, #28
+    add w2, w28, #94
+    mov w3, #{FN_DESC_22}
+    ldr w4, [sp, #0x16C]
+    bl amb_draw_text_r_vc
+
+    // Bottom luminous 10 px progress track
+    sub w20, w27, #56                  // bar_w
+    add w0, w26, #28
+    add w1, w28, #132
+    mov w2, w20
+    mov w3, #10
+    mov w4, #5
+    ldr w5, [sp, #0x170]
+    mov w6, #255
+    bl amb_fill_rrect_a
+
+    ldr w8, [sp, #0x17C]               // pct
+    cbz w8, adus_flush
+    mul w9, w20, w8
+    mov w10, #100
+    udiv w2, w9, w10
+    cmp w2, #14
+    mov w11, #14
+    csel w2, w11, w2, lo
+    cmp w2, w20
+    csel w2, w20, w2, hi
+    add w0, w26, #28
+    add w1, w28, #132
+    mov w3, #10
+    mov w4, #5
+    ldr w5, [sp, #0x174]
+    ldr w6, [sp, #0x178]
+    bl amb_grad_rrect_h
+
+adus_flush:
+    mov w0, w26
+    mov w1, w28
+    mov w2, w27
+    mov w3, #166
+    bl flush_rect
+
+adus_ret:
+    ldr x20, [sp, #0x30]
+    ldp x27, x28, [sp, #0x20]
+    ldp x25, x26, [sp, #0x10]
+    ldp x29, x30, [sp], #0x1B0
     ret
 """

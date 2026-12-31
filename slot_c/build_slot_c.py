@@ -21,7 +21,17 @@ import sys
 import zlib
 from pathlib import Path
 
-from unicorn import UC_ARCH_ARM, UC_ARCH_ARM64, UC_HOOK_CODE, UC_MODE_ARM, Uc
+from unicorn import (
+    UC_ARCH_ARM,
+    UC_ARCH_ARM64,
+    UC_HOOK_CODE,
+    UC_HOOK_MEM_READ,
+    UC_HOOK_MEM_WRITE,
+    UC_MEM_WRITE,
+    UC_MODE_ARM,
+    Uc,
+)
+from unicorn.arm_const import UC_ARM_REG_PC
 from unicorn.arm64_const import (
     UC_ARM64_REG_LR,
     UC_ARM64_REG_SP,
@@ -72,7 +82,15 @@ def _find_tool(name: str) -> str:
     )
 
 
-def compile_arch(arch: str, src: Path, out_dir: Path = DEFAULT_OUT_DIR) -> tuple[bytes, bytes]:
+def compile_arch(
+    arch: str,
+    src: Path,
+    out_dir: Path = DEFAULT_OUT_DIR,
+    *,
+    work_part: str = "lk_a",
+    policy_off: int = POLICY_DEFAULT_OFF,
+    expdb_ring_off: int = 0x7E00000,
+) -> tuple[bytes, bytes]:
     clang = _find_tool("clang")
     lld = _find_tool("lld")
     objcopy = _find_tool("llvm-objcopy")
@@ -87,24 +105,35 @@ def compile_arch(arch: str, src: Path, out_dir: Path = DEFAULT_OUT_DIR) -> tuple
     env["PATH"] = tool_dir + os.pathsep + env.get("PATH", "")
 
     if arch == "arm64":
-        target_flags = ["--target=aarch64-none-elf", "-mgeneral-regs-only"]
+        target_flags = ["--target=aarch64-none-elf", "-mgeneral-regs-only", "-mstrict-align"]
         ld_emul = "aarch64elf"
     elif arch == "armv7":
-        target_flags = ["--target=armv7a-none-eabihf", "-marm", "-mfloat-abi=soft"]
+        # MTK ARMv7 LK runs with SCTLR.A = 1 (strict alignment checking); forbid unaligned ldrh/strh/ldr/str.
+        target_flags = ["--target=armv7a-none-eabihf", "-marm", "-mfloat-abi=soft", "-mno-unaligned-access"]
         ld_emul = "armelf"
     else:
         raise ValueError(f"unsupported arch: {arch!r}")
 
+    if not work_part or not all(ch.isalnum() or ch == "_" for ch in work_part):
+        raise ValueError(f"invalid work_part identifier: {work_part!r}")
+
+    define_flags = [
+        f"-DSLOT_DEFAULT_WORK_PART_IDENT={work_part}",
+        f"-DPOLICY_DEFAULT_OFF=0x{policy_off:X}u",
+        f"-DSLOT_EXPDB_RING_OFF=0x{expdb_ring_off:X}u",
+    ]
+
     cmd_cc = [
         clang,
         *target_flags,
+        *define_flags,
         "-std=c11",
         "-ffreestanding",
         "-nostdlib",
         "-fno-builtin",
         "-fno-stack-protector",
         "-fPIC",
-        "-Os",
+        "-Oz",
         "-Wall",
         "-Wextra",
         "-Werror",
@@ -179,7 +208,14 @@ def _make_pe_efi(size: int = 0x400) -> bytes:
     return bytes(buf)
 
 
-def _emu_verify_arch(arch: str, code: bytes) -> None:
+def _emu_verify_arch(
+    arch: str,
+    code: bytes,
+    *,
+    work_part: str = "lk_a",
+    policy_off: int = POLICY_DEFAULT_OFF,
+    expdb_ring_off: int = 0x7E00000,
+) -> None:
     is_a64 = arch == "arm64"
     BASE = 0x10000000
     API = 0x10080000
@@ -281,9 +317,9 @@ def _emu_verify_arch(arch: str, code: bytes) -> None:
             label = state["handles"].get(h, "")
             if label == "misc" and off == 0x800:
                 blob = bytes(state["misc_bcab"])[:n]
-            elif label in ("lk_a", "lk_b") and off == POLICY_DEFAULT_OFF:
+            elif label in (work_part, "lk_a", "lk_b", "lk") and off == policy_off:
                 blob = bytes(state["policy_raw"])[:n]
-            elif label == "expdb" and off == 0x7E00000:
+            elif label == "expdb" and off == expdb_ring_off:
                 blob = bytes(state["expdb_page0"]).ljust(n, b"\x00")[:n]
             else:
                 blob = b""
@@ -320,6 +356,16 @@ def _emu_verify_arch(arch: str, code: bytes) -> None:
             uc.reg_write(UC_ARM64_REG_X0 if is_a64 else UC_ARM_REG_R0, cur)
 
     mu.hook_add(UC_HOOK_CODE, hook, begin=STUB_BASE, end=FAIL_STUB + 4)
+    if not is_a64:
+        def on_arm32_align(uc: Uc, access: int, address: int, size: int, _value: int, _ud: Any) -> None:
+            if size in (2, 4, 8) and (address & (size - 1)) != 0:
+                pc = uc.reg_read(UC_ARM_REG_PC)
+                rw = "WRITE" if access == UC_MEM_WRITE else "READ"
+                raise AssertionError(
+                    f"ARMv7 SCTLR.A=1 alignment fault ({rw}): size={size} addr=0x{address:08x} pc=0x{pc:08x}"
+                )
+
+        mu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, on_arm32_align)
 
     def call(event: int, arg: int = 0) -> int:
         state["infos"].clear()
@@ -386,17 +432,28 @@ def _emu_verify_arch(arch: str, code: bytes) -> None:
     mu.mem_write(UI_STATE, bytes(ui))
     assert call(4, 0) == 1 and state["infos"] == ["SLTX-C:BANNER_OK"]
 
-    # 6. EVT_FASTBOOT_BOOT (5): ANDROID!, PE/COFF MZ+PE, and negative bad-magic
-    boot_img = b"ANDROID!" + b"\xAB" * (0x1000 - 8)
-    mu.mem_write(DL_ADDR, boot_img)
+    # 6. EVT_FASTBOOT_BOOT (5): ANDROID!, PE/COFF MZ+PE, and negative controls
+    boot_img = bytearray(b"ANDROID!" + b"\xAB" * (0x1000 - 8))
+    struct.pack_into("<I", boot_img, 0x24, 0x800)  # valid 2 KiB Android page_size
+    mu.mem_write(DL_ADDR, bytes(boot_img))
     mu.mem_write(ARGS_ADDR, struct.pack(pair_fmt, DL_ADDR, len(boot_img)))
     assert call(5, ARGS_ADDR) == 1 and state["infos"] == ["C-SLOT:FBBOOT_OK"]
-    assert bytes(mu.mem_read(ALLOC_BASE, 16)) == boot_img[:16]
+    if is_a64:
+        assert bytes(mu.mem_read(ALLOC_BASE, 16)) == bytes(boot_img[:16])
 
     efi_img = _make_pe_efi(0x400)
     mu.mem_write(DL_ADDR, efi_img)
     mu.mem_write(ARGS_ADDR, struct.pack(pair_fmt, DL_ADDR, len(efi_img)))
-    assert call(5, ARGS_ADDR) == 1 and state["infos"] == ["C-SLOT:FBBOOT_EFI_OK"]
+    if is_a64:
+        assert call(5, ARGS_ADDR) == 1 and state["infos"] == ["C-SLOT:FBBOOT_EFI_OK"]
+    else:
+        assert call(5, ARGS_ADDR) == 0 and state["fails"] == ["c-slot:efi-unsupported-a32"]
+        # Negative: invalid Android page_size on ARM32 fails closed
+        bad_pg = bytearray(boot_img)
+        struct.pack_into("<I", bad_pg, 0x24, 0x1234)
+        mu.mem_write(DL_ADDR, bytes(bad_pg))
+        mu.mem_write(ARGS_ADDR, struct.pack(pair_fmt, DL_ADDR, len(bad_pg)))
+        assert call(5, ARGS_ADDR) == 0 and state["fails"] == ["c-slot:bad-pagesz"]
 
     # Negative: 4-byte "ANDR" without "OID!" must fail-closed with fastboot_fail
     bad_img = b"ANDRXXXX" + b"\x00" * (0x1000 - 8)
@@ -407,7 +464,7 @@ def _emu_verify_arch(arch: str, code: bytes) -> None:
     # 7. EVT_ISSUE_TICKET (6): valid PLCY -> ticket 2->3; corrupt PLCY CRC -> rejected (0 writes)
     assert call(6, 0) == 1 and len(state["writes"]) == 1
     w_part, w_off, w_data = state["writes"][0]
-    assert w_part == "lk_a" and w_off == POLICY_DEFAULT_OFF
+    assert w_part == work_part and w_off == policy_off
     dec = decode_policy(w_data)
     assert dec["valid"] and dec["boot_ticket"] == 3, dec
 
@@ -444,17 +501,35 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--arch", choices=("all", "arm64", "armv7"), default="all")
     ap.add_argument("--src", default=str(ROOT / "src" / "slot_universal.c"))
     ap.add_argument("--out-dir", default=str(DEFAULT_OUT_DIR))
+    ap.add_argument("--work-part", default="lk_a", help="Default work partition name for EVT_ISSUE_TICKET")
+    ap.add_argument("--policy-off", default=f"0x{POLICY_DEFAULT_OFF:X}", help="POLICY page byte offset")
+    ap.add_argument("--expdb-ring-off", default="0x7E00000", help="2 MiB expdb tail ring byte offset")
     ap.add_argument("--no-emu", action="store_true", help="Compile & pack SLTX only (skip Unicorn checks)")
     a = ap.parse_args(argv)
 
     src = Path(a.src)
     out_dir = Path(a.out_dir)
+    policy_off = int(a.policy_off, 0)
+    expdb_ring_off = int(a.expdb_ring_off, 0)
     arches = ("arm64", "armv7") if a.arch == "all" else (a.arch,)
 
     for arch in arches:
-        code, _sltx = compile_arch(arch, src, out_dir=out_dir)
+        code, _sltx = compile_arch(
+            arch,
+            src,
+            out_dir=out_dir,
+            work_part=a.work_part,
+            policy_off=policy_off,
+            expdb_ring_off=expdb_ring_off,
+        )
         if not a.no_emu:
-            _emu_verify_arch(arch, code)
+            _emu_verify_arch(
+                arch,
+                code,
+                work_part=a.work_part,
+                policy_off=policy_off,
+                expdb_ring_off=expdb_ring_off,
+            )
 
     print(f"CROSS-ARCH FREESTANDING C SLTX: ALL PASS ({' + '.join(arches)})")
     return 0

@@ -9,7 +9,7 @@
   3. 相对本仓库根目录自动回退（LK_FORGE_ROOT.parent 为 WORK_ROOT）
 
 在 profile TOML 或脚本里可用占位符：
-  ${WORK_ROOT}       工作区父目录（或本地资产根目录）
+  ${WORK_ROOT}       四仓共同父目录（或本地资产根目录）
   ${LK_FORGE_ROOT}   lk-forge 仓库根
   ${LK_SIGNER_DIR}   mtksign 工具目录
   ${LK_PRIVATE_DIR}  本地自定义目录（gitignored，不提交）

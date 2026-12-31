@@ -1,0 +1,42 @@
+# profiles/devices/vivo/y7s/device.toml -- vivo Y7s (MT6768 / ARMv7 / non-A/B lk + lk2) device profile.
+#
+# Inherited by firmware-specific profiles under fw/*.toml via `extends = "../device.toml"`.
+
+extends = "../../../soc/mt6768.toml"
+schema_version = 2
+
+[slot_policy]
+# Non-A/B eMMC layout: Preloader loads active `lk` only and has zero automatic fallback to `lk2`.
+# Keep `lk2` strictly read-only as a static stock backup; recover via BROM/Preloader VCOM if needed.
+mode            = "non_ab_lk2"
+work            = "lk"
+fallback        = "lk2"
+auto_fallback   = false
+recovery_method = "brom_vcom"
+
+[layout]
+# Self-contained 5 MiB `lk` tail layout (strictly beyond cert2 end at file@0x4C15D5).
+partition_size = 0x500000
+mirror_off     = 0x4C2000
+mirror_size    = 0x6000
+# Placed in top 256 KiB of LK's mapped 9 MiB RWX region [0x4C400000, 0x4CD00000) (`lk_addr_mb`).
+# Firmware hook `heap_end_bin` shrinks dlmalloc `_heap_end` from 0x4CD00000 -> 0x4CCC0000 (~3.43 MiB heap),
+# reserving [0x4CCC0000, 0x4CD00000) strictly inside mapped RWX RAM and strictly outside heap & fastboot download.
+mirror_va      = 0x4CCC0000
+sltx_off       = 0x4C8000
+sltx_max_end   = 0x4E8000
+sltx_va        = 0x4CCD0000
+policy_off     = 0x4FC000
+expdb_ring_off = 0x1200000
+
+[device]
+vendor = "vivo"
+device = "y7s"
+model  = "vivo Y7s"
+soc    = "MT6768"
+
+[screen]
+width       = 1080
+height      = 2340
+bpp         = 32
+orientation = "portrait"

@@ -93,7 +93,22 @@ Modern ARM64 MediaTek `lk_a` / `lk_b` partitions are typically 16 MiB, leaving r
 
 Older **MTK v5 (ARMv7)** `lk` partitions are often only 1–4 MiB. To handle this cleanly, the slot loader decouples storage via `(slot_part, slot_off)` in the device profile: small-partition ARMv7 devices can store `SLTX` at any unused offset on another partition (such as `expdb`, `para`, or `misc`) while keeping the exact same C module source and host protocol.
 
+### Host-side USB control (`oem stg1`)
+
+Mirrors with the upgraded ARMv7 `oem stg1` handler can hot-update the slot module, rewrite the `POLICY` page, and dispatch remote commands over USB without re-flashing the whole `lk` partition:
+
+```bash
+python scripts/lk32_ctl.py --serial <SN> slot path/to/module.sltx     # stage + `oem stg1 slot`
+python scripts/lk32_ctl.py --serial <SN> policy --enable --dbglog on  # stage + `oem stg1 policy`
+python scripts/lk32_ctl.py --serial <SN> remote ping                  # `oem stg1 remote 0x1`
+python scripts/lk32_ctl.py --serial <SN> expdb --page 0 --count 16    # 64 B expdb ring pages
+python scripts/lk32_ctl.py --self-test                                # offline validation only
+```
+
+The device validates magic/version/header CRC/body CRC/bounds before writing to the declared work slot and reloads immediately; malformed packages fail closed with `LKF: bad package`. `lk32_ctl.py` re-validates the package, the `POLICY` CRC32, `expdb` page bounds, and `[slot_policy]` redlines before spawning `fastboot`.
+
 ---
+
 
 ## 6. Customization Guidelines
 

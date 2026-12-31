@@ -15,6 +15,13 @@ SECTIONS
         *(.text .text.*)
         *(.rodata .rodata.*)
     }
+    .data.rel.ro : { *(.data.rel.ro*) }
+    .data : { *(.data .data.*) }
+    .bss : { *(.bss .bss.* COMMON) }
+    ASSERT(SIZEOF(.data.rel.ro) == 0, "SLTX flat PIC forbids .data.rel.ro pointers")
+    ASSERT(SIZEOF(.data) == 0, "SLTX flat PIC forbids writable .data")
+    ASSERT(SIZEOF(.bss) == 0, "SLTX flat PIC forbids writable .bss")
+
     /DISCARD/ : {
         *(.comment)
         *(.note*)

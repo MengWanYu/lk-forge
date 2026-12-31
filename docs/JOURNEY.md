@@ -36,13 +36,13 @@ Once the project officially kicked off, I started wondering how far it could rea
 
 For some of the early extensions and verification, I worked with DeepSeek (the `flash-1017` model at the time). It helped get local pieces moving and managed to get the FB UI drawing on screen. But as soon as things moved into command registration, module loading, and the larger underlying architecture for generic porting and overall management, it struggled badly with losing focus and hallucinating.
 
-For a while, the project stalled. Fix one end and the other broke. Even the build scripts were lying to me — feeding a mismatched device layout still exited `0`, and skipped checks were counted as passes.
+For a while, the project stalled. Fix one end and the other broke. Even the build scripts were lying to me — feeding a mismatched device layout still exited `0`, and skipped checks were counted as passes ([the false-green notes](./archive/lkg/PIPELINE-FALSETEETH-20261222.md)).
 
 Real hardware had plenty of surprises too:
-- Right after getting the menu on screen, I tried using the power key to confirm a selection. Stock fastboot wired that key straight to shutdown, so one press sent the whole screen black. I had to patch the action table to make it just count presses instead.
+- Right after getting the menu on screen, I tried using the power key to confirm a selection. Stock fastboot wired that key straight to shutdown, so one press sent the whole screen black. I had to patch the action table to make it just count presses instead ([power-key notes](./archive/lkg/REPORT-pwrkey.md)).
 - When adding watchdog protection to `mtk_halt`, the first T1 trampoline turned out to hurt after SWRST and stalled reboots, so I had to tear it out and keep a unified T2 path.
 - Misreading one offset in `ram_console` made the safety gate block normal soft reboots.
-- Over on the UEFI side, a rebuilt image crashed inside `SimpleInitMain`'s `free()` because a null check had been dropped.
+- Over on the UEFI side, a rebuilt image crashed inside `SimpleInitMain`'s `free()` because a null check had been dropped ([UEFI crash notes](./archive/UEFI-CRASH-FB0D-20261226.md)).
 
 There were no shortcuts — just trying, failing, pulling `expdb` logs, and several sleepless nights turning every check into a gate that actually fails when something is wrong, and running real bytes through Unicorn before touching the phone. Little by little, the project got back on track.
 
@@ -70,4 +70,4 @@ That is the greatest charm of this project. :)
 
 ---
 
-*If you want the technical details or want to bring up another device, see the [porting guide](./PORTING.md) or [How It Works](./HOW-IT-WORKS.md).*
+*If you want the technical details or the raw field notes from along the way, see the [porting guide](./PORTING.md) or the [historical archive](./archive/README.md).*

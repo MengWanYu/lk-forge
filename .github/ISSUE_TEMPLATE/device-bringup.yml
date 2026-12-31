@@ -1,0 +1,53 @@
+name: Device Bring-up Report (新机型适配报告)
+description: Share progress, request help, or register a new MediaTek device bring-up (vivo / OPPO / realme / OnePlus / Xiaomi / generic MTK).
+title: "[Bring-up] <Vendor> <Device> (<SoC>)"
+labels: ["bring-up"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Safety & Hygiene**: Never attach stock firmware images (`lk.img`, `preloader`, etc.), personal device serial numbers, or local absolute paths.
+  - type: input
+    id: device
+    attributes:
+      label: Vendor, Device Model & SoC (厂商、机型与 SoC)
+      placeholder: "e.g. OnePlus Ace 2V (MT6983) / realme GT Neo3 (MT6895) / vivo Y7s (MT6768)"
+    validations:
+      required: true
+  - type: dropdown
+    id: arch_lk
+    attributes:
+      label: Architecture & LK Generation (架构与 LK 世代)
+      options:
+        - ARM64 (MTK LK2 / Android 12+)
+        - ARMv7 32-bit (MTK LK1 / legacy)
+        - Not sure yet
+    validations:
+      required: true
+  - type: dropdown
+    id: slot_layout
+    attributes:
+      label: Partition & Fallback Slot Layout (分区与兜底槽布局)
+      options:
+        - A/B slots (e.g. lk_a + lk_b)
+        - Non-A/B dual partition (e.g. lk + lk2)
+        - Single LK / OEM custom layout
+    validations:
+      required: true
+  - type: checkboxes
+    id: layers
+    attributes:
+      label: Target Capability Layers (目标点亮层级，见 docs/CAPABILITIES)
+      options:
+        - label: "L0: Two-Zone Loader + Mandatory Fastboot Gate + CAP_WRITE_GUARD + POLICY"
+        - label: "L1: oem stg1 / EVT_REMOTE_CMD / expdb forensics"
+        - label: "L2: RAM fastboot boot (+ AVB footer) / EFI1 UEFI handoff / Early Smart Gate"
+        - label: "L3: Classic ABL / Deep Space Aurora / 60 FPS Micro-Animations / AOD / USB Status Bar"
+  - type: textarea
+    id: output
+    attributes:
+      label: Sanitized `port_wizard.py doctor` / `scan` Output or Findings (脱敏输出或卡点)
+      description: Paste sanitized tool output, observed stock LK differences, or where bring-up is currently blocked.
+      render: text
+    validations:
+      required: true

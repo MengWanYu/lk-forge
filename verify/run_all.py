@@ -2,11 +2,11 @@
 # -*- coding: utf-8 -*-
 """verify/run_all.py -- lk-forge one-command offline integrity gate (UTF-8 output).
 
-Runs 12 mandatory self-contained offline checks (zero external disk dependency, zero device)
+Runs 13 mandatory self-contained offline checks (zero external disk dependency, zero device)
 plus 1 optional end-to-end pure-stock build + Unicorn lifecycle check (EMU_V24) when a local
 stock base image is configured via .env.local or LK_FORGE_STOCK_IMG:
   1. CHECK_SKELETON        -- six-layer structure + core files
-  2. PUBLIC_GUARD          -- zero deny-words, zero non-public addr fingerprints, zero old hardcoded paths
+  2. PUBLIC_GUARD          -- zero deny-token hashes, zero non-public addr fingerprints, zero old hardcoded paths
   3. DIFF_GATE_SELFTEST    -- generic data-driven diff gate positive + negative controls
   4. SLOT_POLICY_TEST      -- slot policy validation + builder work-slot embedding negative controls
   5. FAILCLOSED_AND_PARITY -- fbui_pro hash parity, fail-closed symbols, 30/30 TOML parity, slot_policy swap
@@ -17,7 +17,9 @@ stock base image is configured via .env.local or LK_FORGE_STOCK_IMG:
   10. EMU_FBBOOT           -- self-contained Unicorn ARM64 fastboot boot + real reg_tramp_0x680 chain
   11. EMU_FBBOOT_AVB       -- fastboot boot mblock staging + AvbOps->get_preloaded_partition gate
   12. EMU_WRITE_GUARD      -- Block 3A POLICY-aware & [slot_policy]-aware fastboot write guard
-  13. EMU_V24 (optional)   -- pure-stock orchestrate build + full v24 Unicorn lifecycle (SKIP in public CI)
+  13. EMU_ARM32_Y7S        -- ARMv7 (32-bit) synthetic + clang SLTX Unicorn gate
+  14. LK32_CTL_TEST        -- ARMv7 slot control helper self-test
+  15. EMU_V24 (optional)   -- pure-stock orchestrate build + full v24 Unicorn lifecycle (SKIP in public CI)
 
 Exit code: 0 iff all non-skipped checks pass; 1 otherwise.
 """
@@ -44,6 +46,8 @@ CHECKS = [
     ("EMU_FBBOOT", [sys.executable, str(ROOT / "verify" / "emu_fbboot.py")]),
     ("EMU_FBBOOT_AVB", [sys.executable, str(ROOT / "verify" / "emu_fbboot_avb.py")]),
     ("EMU_WRITE_GUARD", [sys.executable, str(ROOT / "verify" / "emu_write_guard.py")]),
+    ("EMU_ARM32_Y7S", [sys.executable, str(ROOT / "verify" / "emu_arm32_y7s.py")]),
+    ("LK32_CTL_TEST", [sys.executable, str(ROOT / "scripts" / "lk32_ctl.py"), "--self-test"]),
 ]
 
 

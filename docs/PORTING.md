@@ -5,7 +5,7 @@
 This guide covers both running the offline toolchain on your PC and bringing up LK-Forge on a new MediaTek device or firmware version.
 
 > [!IMPORTANT]
-> Before starting, read [**Can I Use LK-Forge on My Device?**](./COMPATIBILITY.md) to verify your device's Preloader boot policy and dual-slot recovery net.
+> Before starting, read [**Can I Use LK-Forge on My Device?**](./COMPATIBILITY.md) to verify your device's Preloader boot policy and dual-slot recovery net. If you want to cherry-pick specific modules (e.g., L0 Write Guard only or L2 RAM `fastboot boot`) or check cross-vendor OEM quirks (OPPO / realme / OnePlus / Xiaomi), browse the [**Capability Matrix & Modular Porting Index**](./CAPABILITIES.md) first.
 >
 > **Stock LK vs. LK-Forge extensions**: `oem stg1` slot operations, pulling `expdb` from bootloader, `fetch:` partition readback, and RAM `fastboot boot` are capabilities added **after** flashing and cold-booting an LK-Forge mirror. They are not built into stock MediaTek LK.
 >
@@ -45,7 +45,7 @@ Before connecting any device, verify the entire offline toolchain locally (never
 python verify/run_all.py
 ```
 
-This runs 12 mandatory offline checks (skeleton, profile validation, diff gates, and Unicorn ARM64 emulation), plus an optional 13th end-to-end build and lifecycle check when a reference stock image is configured in `.env.local`.
+This runs 13 mandatory offline checks (skeleton, profile validation, diff gates, and Unicorn ARM64 emulation), plus an optional 14th end-to-end build and lifecycle check when a reference stock image is configured in `.env.local`.
 
 ---
 
