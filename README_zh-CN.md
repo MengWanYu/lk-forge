@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>简体中文</strong> · <a href="./README.md">English</a> · <a href="./docs/CAPABILITIES_zh-CN.md">能力清单</a> · <a href="./CHANGELOG.md">更新日志</a> · <a href="https://github.com/MengWanYu/lk-forge/releases">Releases</a>
+  <strong>简体中文</strong> · <a href="./README.md">English</a>
 </p>
 
 **LK-Forge** 是一个面向 MediaTek Little Kernel（LK）的两区模块化引导平台。它把改动拆成两层：在原厂 `lk` 镜像里一次性封入极简引导壳，把开机菜单、日志取证、`fastboot boot` 与自定义扩展放进独立槽区。以后改界面或加功能，直接热更新槽区就行，不用每次重改、重刷整个 LK。
@@ -55,6 +55,8 @@
 5. [**RAM `fastboot boot` 与 UEFI 交棒**](./docs/FASTBOOT-BOOT_zh-CN.md) — 免刷机内存启动内核镜像与 `.efi` 载荷的原理与验证方式。
 6. [**跨架构 C 槽区开发指南**](./docs/SLOT-C-GUIDE_zh-CN.md) — 26 项冻结 ABI、8 事件分发模型，以及用纯 C11 编写 ARM64/ARMv7 自定义模块。
 7. [**构想与历程**](./docs/JOURNEY_zh-CN.md) — LK-Forge 从几个小补丁长成模块化平台的故事，以及来自 [Kaeru](https://github.com/R0rt1z2/kaeru) 的启发。
+
+版本与更新：精简版 [CHANGELOG](./CHANGELOG.md) · 图文版更新日志 [`changelog/`](./changelog/README_zh-CN.md) · [GitHub Releases](https://github.com/MengWanYu/lk-forge/releases)
 
 想先在电脑上快速试试离线环境？装好 `requirements.txt` 后跑一行体检和离线测试即可（不会触碰任何设备）：
 

@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="./README_zh-CN.md">简体中文</a> · <strong>English</strong> · <a href="./docs/CAPABILITIES.md">Capabilities</a> · <a href="./CHANGELOG.md">Changelog</a> · <a href="https://github.com/MengWanYu/lk-forge/releases">Releases</a>
+  <strong>English</strong> · <a href="./README_zh-CN.md">简体中文</a>
 </p>
 
 **LK-Forge** is a two-zone modular bootloader platform for MediaTek Little Kernel (LK). It splits customization into two layers: patch your stock `lk` image once with a minimal mirror shell, and keep boot menus, crash forensics, `fastboot boot`, and custom modules in a separate hot-swappable slot. When you iterate on the UI or add features later, you only update the slot without rebuilding or re-flashing the whole LK image.
@@ -55,6 +55,8 @@ Setup commands, architecture internals, and modular porting references live in s
 5. [**RAM `fastboot boot` & UEFI Handoff**](./docs/FASTBOOT-BOOT.md) — Booting kernels from RAM and chainloading `.efi` payloads without flashing `boot`.
 6. [**Cross-Arch C Slot SDK**](./docs/SLOT-C-GUIDE.md) — Frozen 26-entry ABI, 8-event dispatch model, and writing freestanding C11 modules for ARM64 & ARMv7.
 7. [**Project Journey**](./docs/JOURNEY.md) — How LK-Forge grew from a few small LK patches into a modular platform, inspired in part by [Kaeru](https://github.com/R0rt1z2/kaeru).
+
+Release history: condensed [CHANGELOG](./CHANGELOG.md) · illustrated per-release notes in [`changelog/`](./changelog/README.md) · [GitHub Releases](https://github.com/MengWanYu/lk-forge/releases)
 
 Want to try the offline toolchain on your machine first? Install `requirements.txt` and run a quick local self-check (never touches any device):
 
