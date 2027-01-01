@@ -1,6 +1,8 @@
 /*
  * slot_c/include/ambient_fbui.h -- Cross-architecture (ARMv7 + ARM64) Deep Space Aurora v9.2 UI.
  *
+ * Layout Y anchors use amb_vs() (identity on 1080x2340/2388, scaled with SLOT_UI_VSCALE=1
+ * on taller panels such as 1272x2800).
  * Pure freestanding PIC C11 (zero writable .data/.bss, zero .data.rel.ro pointers, zero libgcc
  * integer divides, strict-alignment-safe for ARMv7 SCTLR.A = 1).
  *

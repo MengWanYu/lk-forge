@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""scripts/lk32_ctl.py -- Host controller for ARMv7 non-A/B LK `oem stg1` subcommands.
+"""scripts/lk32_ctl.py -- Host controller for ARMv7/ARM64 LK `oem stg1` subcommands.
 
 Targets mirror builds whose `oem stg1` handler implements:
   oem stg1 slot         <- stage a SLTX package first (CRC32-verified + hot-reloaded on device)
   oem stg1 policy       <- stage a 32 B POLICY page first (CRC32-verified + reloaded on device)
   oem stg1 remote <hex> <- dispatch EVT_REMOTE_CMD (7) with a u32 argument
+
+expdb page bounds are read from the selected profile [layout] expdb_ring_size
+(64 B pages), so MT6991's 0x3FF000 ring exposes 65,472 pages.
 
 Usage:
   python scripts/lk32_ctl.py --serial <SN> remote ping
@@ -68,7 +71,12 @@ from core.fbui_ambient_parts.assets import (
 )
 from core.profile_loader import load_profile
 from core.slot_policy import load_slot_policy, refuse_fallback_write, resolve_work_slot
-from core.slotfmt import layout_from_profile, validate_sltx_bounds, verify_slot_package
+from core.slotfmt import (
+    EXPDB_DEFAULT_RING_SIZE,
+    layout_from_profile,
+    validate_sltx_bounds,
+    verify_slot_package,
+)
 
 DEFAULT_PROFILE = ROOT / "profiles" / "devices" / "vivo" / "y7s" / "fw" / "a11-k68v1.toml"
 
@@ -78,7 +86,8 @@ REMOTE_CMD_STATUS = 0x3
 REMOTE_CMD_UI_STATE = 0x4
 REMOTE_CMD_EXPDB_BASE = 0x100
 EXPDB_PAGE_SIZE = 64
-EXPDB_MAX_PAGES = 0x200000 // EXPDB_PAGE_SIZE  # 2 MiB ring / 64 B page = 32768
+EXPDB_MAX_PAGES = EXPDB_DEFAULT_RING_SIZE // EXPDB_PAGE_SIZE  # Z8 default 2 MiB ring
+REMOTE_CMD_MAX = 0xFFFFFFFF
 
 REMOTE_ALIASES = {
     "ping": REMOTE_CMD_PING,
@@ -135,22 +144,39 @@ def _parse_u32(raw: str, *, what: str) -> int:
     return val
 
 
-def parse_expdb_page(raw: str) -> int:
-    page = _parse_u32(raw, what="expdb page")
-    if page >= EXPDB_MAX_PAGES:
+def expdb_max_pages(prof: dict[str, Any]) -> int:
+    """Return the profile-declared 64 B expdb ring page count (fail-closed)."""
+    lay = layout_from_profile(prof)
+    size = lay["expdb_ring_size"]
+    if size <= 0 or size % EXPDB_PAGE_SIZE:
         raise HostValidationError(
-            f"expdb page {page} out of bounds (max {EXPDB_MAX_PAGES - 1} = 2 MiB / 64 B - 1)"
+            f"[layout].expdb_ring_size 0x{size:x} is not a positive multiple of {EXPDB_PAGE_SIZE}"
+        )
+    pages = size // EXPDB_PAGE_SIZE
+    if REMOTE_CMD_EXPDB_BASE + pages - 1 > REMOTE_CMD_MAX:
+        raise HostValidationError(
+            f"[layout].expdb_ring_size 0x{size:x} yields {pages} pages; "
+            "EVT_REMOTE_CMD page range overflows u32"
+        )
+    return pages
+
+
+def parse_expdb_page(raw: str, *, max_pages: int = EXPDB_MAX_PAGES) -> int:
+    page = _parse_u32(raw, what="expdb page")
+    if page >= max_pages:
+        raise HostValidationError(
+            f"expdb page {page} out of bounds (max {max_pages - 1} = profile ring / 64 B - 1)"
         )
     return page
 
 
-def expdb_remote_cmd(page: int) -> int:
-    if not (0 <= page < EXPDB_MAX_PAGES):
+def expdb_remote_cmd(page: int, *, max_pages: int = EXPDB_MAX_PAGES) -> int:
+    if not (0 <= page < max_pages):
         raise HostValidationError(f"expdb page {page} out of bounds")
     return REMOTE_CMD_EXPDB_BASE + page
 
 
-def parse_remote_arg(raw: str) -> int:
+def parse_remote_arg(raw: str, *, max_pages: int = EXPDB_MAX_PAGES) -> int:
     """Map an alias / expdb:<page> / hex / decimal token to an EVT_REMOTE_CMD u32 argument."""
     s = raw.strip()
     if not s:
@@ -160,7 +186,7 @@ def parse_remote_arg(raw: str) -> int:
         return REMOTE_ALIASES[low]
     for prefix in ("expdb:", "expdb-page:", "expdb_page:"):
         if low.startswith(prefix):
-            return expdb_remote_cmd(parse_expdb_page(s[len(prefix):]))
+            return expdb_remote_cmd(parse_expdb_page(s[len(prefix):], max_pages=max_pages), max_pages=max_pages)
     val = _parse_u32(s, what="remote")
     if val == 0:
         raise HostValidationError("remote: command 0 is not a defined EVT_REMOTE_CMD")
@@ -257,12 +283,14 @@ def resolve_ctx(
     a: argparse.Namespace,
     *,
     fb_override: Path | None = None,
+    prof: dict[str, Any] | None = None,
 ) -> tuple[Path, dict[str, Any], str]:
     """Load profile, run slot redlines, resolve fastboot binary."""
     prof_path = Path(a.profile)
-    if not prof_path.is_file():
-        raise HostValidationError(f"profile not found: {prof_path}")
-    prof = load_profile(prof_path)
+    if prof is None:
+        if not prof_path.is_file():
+            raise HostValidationError(f"profile not found: {prof_path}")
+        prof = load_profile(prof_path)
     sp = load_slot_policy(prof_path)
     work_slot = resolve_work_slot(prof_path, a.work_slot)
     refuse_fallback_write(work_slot, sp["fallback"])
@@ -335,6 +363,12 @@ def execute(
     expdb_page = -1
     expdb_count = 0
 
+    prof_path = Path(a.profile)
+    if not prof_path.is_file():
+        raise HostValidationError(f"profile not found: {prof_path}")
+    prof = load_profile(prof_path)
+    max_pages = expdb_max_pages(prof)
+
     if a.cmd == "policy":
         payload, corrupt = build_policy_bytes(a)
         dec = decode_policy(payload)
@@ -375,19 +409,19 @@ def execute(
         )
         subcmd = "assets"
     elif a.cmd == "remote":
-        cmd_val = parse_remote_arg(a.remote_arg)
+        cmd_val = parse_remote_arg(a.remote_arg, max_pages=max_pages)
         subcmd = f"remote 0x{cmd_val:x}"
     elif a.cmd == "expdb":
-        expdb_page = parse_expdb_page(a.page)
+        expdb_page = parse_expdb_page(a.page, max_pages=max_pages)
         expdb_count = _parse_count(a.count)
-        if expdb_page + expdb_count > EXPDB_MAX_PAGES:
+        if expdb_page + expdb_count > max_pages:
             raise HostValidationError(
-                f"expdb range [{expdb_page}, {expdb_page + expdb_count}) exceeds {EXPDB_MAX_PAGES} pages"
+                f"expdb range [{expdb_page}, {expdb_page + expdb_count}) exceeds {max_pages} pages"
             )
     else:
         raise HostValidationError(f"unknown command {a.cmd!r}")
 
-    fb, prof, work_slot = resolve_ctx(a, fb_override=fb_override)
+    fb, prof, work_slot = resolve_ctx(a, fb_override=fb_override, prof=prof)
 
     if a.cmd == "slot":
         v = validate_sltx_package(payload, prof)
@@ -403,7 +437,7 @@ def execute(
         chunks: list[str] = []
         for idx in range(expdb_page, expdb_page + expdb_count):
             rc, out = runner(
-                fb, a.serial, ["oem", "stg1", f"remote 0x{expdb_remote_cmd(idx):x}"], a.timeout
+                fb, a.serial, ["oem", "stg1", f"remote 0x{expdb_remote_cmd(idx, max_pages=max_pages):x}"], a.timeout
             )
             info = _extract_info_lines(out)
             text = "".join(info)
@@ -485,6 +519,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def self_test() -> int:
+    import contextlib
+    import io
+
     class FakeRunner:
         def __init__(self) -> None:
             self.calls: list[tuple[list[str], bytes | None]] = []
@@ -647,6 +684,40 @@ def self_test() -> int:
     ], fr.calls
     expect_reject(["expdb", "--page", str(EXPDB_MAX_PAGES - 1), "--count", "2"])
     expect_reject(["expdb", "--page", "0", "--count", "999"])
+
+    # 8b. Profile-driven expdb ring size: MT6991 declares a 0x3FF000 ring
+    # (65,472 pages; highest valid page 0xFFBF / remote command 0x100BF).
+    assert expdb_max_pages(prof) == EXPDB_MAX_PAGES
+    mt_prof_path = ROOT / "profiles/devices/oneplus/ace-5-ultra/fw/plc110-16.0.8.300.toml"
+    if mt_prof_path.is_file():
+        mt_prof = load_profile(mt_prof_path)
+        mt_max = expdb_max_pages(mt_prof)
+        assert mt_max == 0x3FF000 // EXPDB_PAGE_SIZE == 0xFFC0
+        assert parse_remote_arg("expdb:0xffbf", max_pages=mt_max) == 0x100BF
+        try:
+            parse_remote_arg("expdb:0xffc0", max_pages=mt_max)
+            raise AssertionError("expected MT6991 expdb overflow reject")
+        except HostValidationError:
+            pass
+        fr = FakeRunner()
+        a_mt = parser.parse_args([
+            "--serial", "SELFTEST", "--profile", str(mt_prof_path),
+            "expdb", "--page", "0xffbf", "--count", "1",
+        ])
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = execute(a_mt, runner=fr, fb_override=fake_fb)
+        assert rc == 0 and [c[0] for c in fr.calls] == [["oem", "stg1", "remote 0x100bf"]], fr.calls
+        fr = FakeRunner()
+        a_bad = parser.parse_args([
+            "--serial", "SELFTEST", "--profile", str(mt_prof_path),
+            "remote", "expdb:0xffc0",
+        ])
+        try:
+            execute(a_bad, runner=fr, fb_override=fake_fb)
+            raise AssertionError("expected MT6991 remote expdb overflow reject")
+        except HostValidationError:
+            pass
+        assert not fr.calls
 
     # 9. Slot-policy redlines: fallback/preloader/mismatched work slot refused before fastboot
     try:

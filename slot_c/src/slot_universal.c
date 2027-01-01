@@ -14,8 +14,10 @@
  *   - EVT_BOOT_BANNER (4):    emits boot banner tag when POLICY_FLAG_MODE_BANNER or
  *                             POLICY_FLAG_BOOT_BANNER is enabled.
  *   - EVT_FASTBOOT_BOOT (5):  validates full 8-byte "ANDROID!" boot.img OR PE/COFF "MZ"+"PE\0\0"
- *                             .efi payload, copies to isolated 4 KiB-aligned buffer via
- *                             api->memalign(), and fails closed (with api->fastboot_fail) on error.
+ *                             .efi payload. With SLOT_RAMBOOT and a valid L1ApiExtV2 it stages into
+ *                             mblock, synthesizes AVB0/AVBf for bare images and redirects boot*
+ *                             bdev reads + AvbOps preload (MT6991 route); otherwise it copies to a
+ *                             memalign buffer. Fails closed on error; .efi is rejected (no UEFI).
  *   - EVT_ISSUE_TICKET (6):   read-verify-increment-write one-shot boot_ticket in POLICY page
  *                             (work slot @ 0x7F0000) with fail-closed IEEE CRC32 check.
  *   - EVT_REMOTE_CMD (7):     host USB remote toolkit:
@@ -27,6 +29,7 @@
 #include "lk_l1_api.h"
 #include "abl_fbui.h"
 #include "ambient_fbui.h"
+#include "slot_ramboot.h"
 #include "fb_boot.h"
 
 #define FBBOOT_MAX_SIZE (128u * 1024u * 1024u)
@@ -252,6 +255,17 @@ static __attribute__((unused)) uint32_t handle_fastboot_boot(const L1ApiTable *a
         fail_reason(api, "c-slot:bad-magic");
         return 0u;
     }
+#if SLOT_RAMBOOT && defined(__aarch64__)
+    if (is_android && args->magic == FBBOOT_ARGS_MAGIC && args->ext != 0u) {
+        const L1ApiExtV2 *ext = (const L1ApiExtV2 *)args->ext;
+        if (ext->ext_magic == LK_L1_API_EXT_MAGIC &&
+            ext->size >= (uint32_t)sizeof(L1ApiExtV2)) {
+            return slot_rb_handle(api, args, src, (uint32_t)args->dl_size, is_efi);
+        }
+        fail_reason(api, "c-slot:bad-ext");
+        return 0u;
+    }
+#endif
 #if defined(__arm__)
     /* On ARMv7 LK1 (e.g. MT6768), LK heap is ~3.4 MiB while the fastboot download
      * buffer (0x4E000000, 128 MiB) is static and disjoint from kernel/ramdisk/mblock.
@@ -272,6 +286,13 @@ static __attribute__((unused)) uint32_t handle_fastboot_boot(const L1ApiTable *a
     }
     return 1u;
 #else
+#if SLOT_RAMBOOT && defined(__aarch64__)
+    /* MT6991 UEFI/EFI1 handover stays fail-closed until the board layout is settled. */
+    if (is_efi) {
+        fail_reason(api, "c-slot:efi-unsupported");
+        return 0u;
+    }
+#endif
     if (!api->memalign) {
         fail_reason(api, "c-slot:no-memalign");
         return 0u;
@@ -346,9 +367,9 @@ static uint32_t handle_reset_ab_retry(const L1ApiTable *api) {
         api->bio_close(h);
         return 0u;
     }
-    /* Verify standard A/B magic "\0BCA" AND existing IEEE CRC32 (fail-closed) */
+    /* Verify standard A/B magic "BCAB" AND existing IEEE CRC32 (fail-closed) */
     uint32_t magic = read_le32(buf + 4u);
-    if ((magic != 0x41434200u && magic != 0x42414300u) ||
+    if (magic != 0x42414342u ||
         read_le32(buf + 28u) != ieee_crc32(buf, 28u)) {
         api->bio_close(h);
         return 0u;
@@ -384,7 +405,7 @@ static uint32_t handle_switch_active_slot(const L1ApiTable *api) {
         return 0u;
     }
     uint32_t magic = read_le32(buf + 4u);
-    if ((magic != 0x41434200u && magic != 0x42414300u) ||
+    if ((magic != 0x41434200u && magic != 0x42414300u && magic != 0x42414342u) ||
         read_le32(buf + 28u) != ieee_crc32(buf, 28u)) {
         api->bio_close(h);
         return 0u; /* fail-closed on invalid or corrupted BCAB */

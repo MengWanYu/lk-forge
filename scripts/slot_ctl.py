@@ -34,6 +34,7 @@ from core.fbui_ambient import (
     validate_ambient_asset_off,
 )
 from core.fbui_pro import build_fbui_pro_module
+from core.slot_c_build import build_slot_c_body, slot_c_enabled
 from core.m3_payloads import (
     build_fbui_abl_module,
     build_fbui_min_module,
@@ -276,6 +277,17 @@ def build_ambient_install_plan(
     device_model: str = DEFAULT_DEVICE_MODEL,
     device_soc: str = DEFAULT_DEVICE_SOC,
     asset_off: int = AMBIENT_ASSET_OFF,
+    slot_off: int = SLTX_DEFAULT_OFF,
+    policy_off: int = POLICY_DEFAULT_OFF,
+    stride_align_px: int = 32,
+    key_scheme: str = "legacy",
+    log_layout=None,
+    bdev_layout=None,
+    mblock_align=0x1000,
+    defer_stage_map=False,
+    expdb_ring_off: int = 0x7E00000,
+    expdb_ring_size: int = 0x200000,
+    body: bytes | None = None,
     maintainer: str = DEFAULT_MAINTAINER,
     sltx: bytes | None = None,
 ) -> list[tuple[str, int, bytes]]:
@@ -287,7 +299,7 @@ def build_ambient_install_plan(
     `sltx`: pre-built SLTX package (C route, slot_c/build_slot_c.py). When None the
     legacy Python-generated ARM64 module is assembled (wait_ms interactive poll).
     """
-    asset_off = validate_ambient_asset_off(asset_off)
+    asset_off = validate_ambient_asset_off(asset_off, slot_off=slot_off, policy_off=policy_off)
     amba = build_ambient_asset_blob()
     plan: list[tuple[str, int, bytes]] = []
     total_chunks = (len(amba) + SLOTWRITE_CHUNK_MAX - 1) // SLOTWRITE_CHUNK_MAX
@@ -298,17 +310,27 @@ def build_ambient_install_plan(
         pl = build_slotwrite_payload(syms, off, chunk, part=work_slot)
         plan.append((f"AMBA chunk {idx + 1}/{total_chunks} ({len(chunk)} B)", off, pl))
     if sltx is None:
-        body = build_fbui_ambient_module(
-            interactive_ms=max(0, wait_ms),
-            work_slot=work_slot,
-            symbols=syms,
-            device_model=device_model,
-            device_soc=device_soc,
-            asset_off=asset_off,
-            maintainer=maintainer,
-        )
+        if body is None:
+            body = build_fbui_ambient_module(
+                interactive_ms=max(0, wait_ms),
+                work_slot=work_slot,
+                symbols=syms,
+                device_model=device_model,
+                device_soc=device_soc,
+                asset_off=asset_off,
+                policy_off=policy_off,
+                stride_align_px=stride_align_px,
+                key_scheme=key_scheme,
+                log_layout=log_layout,
+                bdev_layout=bdev_layout,
+                mblock_align=mblock_align,
+                defer_stage_map=defer_stage_map,
+                expdb_ring_off=expdb_ring_off,
+                expdb_ring_size=expdb_ring_size,
+                maintainer=maintainer,
+            )
         sltx = pack_slot_module(body)
-    plan.append((f"SLTX module ({len(sltx)} B)", SLTX_DEFAULT_OFF, build_slotwrite_payload(syms, SLTX_DEFAULT_OFF, sltx, part=work_slot)))
+    plan.append((f"SLTX module ({len(sltx)} B)", slot_off, build_slotwrite_payload(syms, slot_off, sltx, part=work_slot)))
     return plan
 
 
@@ -382,7 +404,21 @@ def main(argv: list[str] | None = None) -> int:
         f"[slot_ctl] work={work_slot} fallback={policy['fallback']} "
         f"profile={profile.name}{ov_tag}"
     )
+    from core.layout import layout_from_profile
+    from core.profile_loader import load_profile
+    from core.fbstride import stride_align_from_profile
+    from core.keymap import key_scheme_from_profile
+    from core.logmap import log_layout_from_profile
+    from core.bdevmap import bdev_layout_from_profile
+    from core.fastbootcfg import fastboot_stage_layout_from_profile
     try:
+        _lp = load_profile(profile)
+        layout = layout_from_profile(_lp)
+        stride_align = stride_align_from_profile(_lp)
+        key_scheme = key_scheme_from_profile(_lp)
+        log_layout = log_layout_from_profile(_lp)
+        bdev_layout = bdev_layout_from_profile(_lp)
+        fb_stage = fastboot_stage_layout_from_profile(_lp)
         syms = load_syms_from_profile(profile, overlay_path=overlay)
     except (ValueError, FileNotFoundError) as exc:
         print(f"ERROR: {exc}")
@@ -409,18 +445,21 @@ def main(argv: list[str] | None = None) -> int:
             f"slot={decoded['active_slot']} ro_fb={int(fview['fallback_ro'])} "
             f"ro_pl={int(fview['preloader_ro'])} ui={fview['ui_theme']} aod={int(fview['aod_enabled'])}"
         )
-        pl = build_slotwrite_payload(syms, POLICY_DEFAULT_OFF, raw, part=work_slot)
+        pl = build_slotwrite_payload(syms, layout.policy_off, raw, part=work_slot)
     elif a.cmd == "install-info":
         pkg = pack_slot_module(build_info_module(a.message))
-        pl = build_slotwrite_payload(syms, SLTX_DEFAULT_OFF, pkg, part=work_slot)
+        pl = build_slotwrite_payload(syms, layout.slot_off, pkg, part=work_slot)
     elif a.cmd == "install-fbui":
         dev_info = _load_merged_device_info(profile, overlay)
         maintainer = str(dev_info["maintainer"]) or DEFAULT_MAINTAINER
         if a.style == "ambient":
+            body = None
             sltx = None
-            if getattr(a, "module_source", "c") == "c":
+            if slot_c_enabled(_lp):
+                body = build_slot_c_body(_lp, style="ambient", work_slot=work_slot)
+            elif getattr(a, "module_source", "c") == "c":
                 # cm-5: single-source C11 product -- build_c_route is the SAME
-                # builder as build_slot_c.main() and emu_v24's E10 real-L0 check
+                # builder as build_slot_c.main() and emu_v24's E12 real-L0 check
                 # (LK_FORGE_RW_EXT: v64 x4 is never a pointer; ext in the RW window).
                 from slot_c.build_slot_c import build_c_route
                 code, sltx = build_c_route(profile, work_part=work_slot)
@@ -434,7 +473,18 @@ def main(argv: list[str] | None = None) -> int:
                 wait_ms=a.wait_ms,
                 device_model=str(dev_info["model"]),
                 device_soc=str(dev_info["soc"]),
-                asset_off=int(dev_info["ambient_asset_off"]),
+                asset_off=layout.asset_off,
+                slot_off=layout.slot_off,
+                policy_off=layout.policy_off,
+                stride_align_px=stride_align,
+                key_scheme=key_scheme,
+                log_layout=log_layout,
+                bdev_layout=bdev_layout,
+                mblock_align=fb_stage.mblock_align,
+                defer_stage_map=fb_stage.defer_stage_map,
+                expdb_ring_off=layout.expdb_ring_off,
+                expdb_ring_size=layout.expdb_ring_size,
+                body=body,
                 maintainer=maintainer,
                 sltx=sltx,
             )
@@ -446,20 +496,35 @@ def main(argv: list[str] | None = None) -> int:
                     return rc
             return 0
         if a.style == "pro":
-            body = build_fbui_pro_module(
-                interactive_ms=max(0, a.wait_ms),
-                work_slot=work_slot,
-                symbols=syms,
+            if slot_c_enabled(_lp):
+                body = build_slot_c_body(_lp, style="pro", work_slot=work_slot)
+            else:
+                body = build_fbui_pro_module(
+                    interactive_ms=max(0, a.wait_ms),
+                    work_slot=work_slot,
+                    symbols=syms,
+                    policy_off=layout.policy_off,
+                    stride_align_px=stride_align,
+                    key_scheme=key_scheme,
+                    log_layout=log_layout,
+                    bdev_layout=bdev_layout,
+                    mblock_align=fb_stage.mblock_align,
+                    defer_stage_map=fb_stage.defer_stage_map,
+                    expdb_ring_off=layout.expdb_ring_off,
+                    expdb_ring_size=layout.expdb_ring_size,
+                    maintainer=maintainer,
+                )
+        elif a.style == "abl":
+            body = build_fbui_abl_module(
+                stride_align_px=stride_align,
                 maintainer=maintainer,
             )
-        elif a.style == "abl":
-            body = build_fbui_abl_module(maintainer=maintainer)
         else:
-            body = build_fbui_min_module()
+            body = build_fbui_min_module(stride_align_px=stride_align)
         pkg = pack_slot_module(body)
-        pl = build_slotwrite_payload(syms, SLTX_DEFAULT_OFF, pkg, part=work_slot)
+        pl = build_slotwrite_payload(syms, layout.slot_off, pkg, part=work_slot)
     elif a.cmd == "run":
-        pl = build_slotrun_payload(syms, part=work_slot)
+        pl = build_slotrun_payload(syms, part=work_slot, policy_off=layout.policy_off, slot_off=layout.slot_off)
         timeout = a.timeout
     else:
         return 2

@@ -111,7 +111,9 @@ typedef struct {
 #ifndef SLOT_EXPDB_RING_OFF
 #define SLOT_EXPDB_RING_OFF        0x7E00000u
 #endif
+#ifndef SLOT_EXPDB_RING_SIZE
 #define SLOT_EXPDB_RING_SIZE       0x200000u
+#endif
 #define SLOT_EXPDB_PAGE_SIZE       64u
 #define SLOT_EXPDB_MAX_PAGES       (SLOT_EXPDB_RING_SIZE / SLOT_EXPDB_PAGE_SIZE)
 
@@ -144,7 +146,13 @@ typedef struct {
 typedef struct {
     uintptr_t dl_base;
     uintptr_t dl_size;
+    uint32_t  magic;      /* +0x10: FBBOOT_ARGS_MAGIC when ext is valid (v2 arg) */
+    uint32_t  reserved;
+    uintptr_t ext;        /* +0x18: L1ApiExtV2* (platform RAM boot primitives) */
 } FastbootBootArgs;
+
+#define FBBOOT_ARGS_MAGIC        0x32414246u /* "FBA2" */
+#define RAMBOOT_FLAG_DEFER_MAP   (1u << 0)   /* free staging VA, remap on demand */
 
 /* 64-byte shared UI_STATE (must match core/v24_patches.py::VA_UI_STATE layout) */
 typedef struct {
@@ -208,6 +216,87 @@ typedef struct {
     void     (*fastboot_fail)(const char *reason);
 } L1ApiTable;
 
+/* ---- Key-polling abstraction (legacy Z8/Y7s vs MT6991) ---- */
+#ifdef SLOT_KEY_SCHEME_MT6991
+/* MT6991 stock mtk_halt(action, reason): action 1 + reason 7 is the normal
+ * PSCI SYSTEM_RESET used by stock reboot paths; reason 0 is the *BL33 crash*
+ * SYSTEM_RESET2 path (AEE dump), so never use it as a reboot. action 2 is the
+ * shutdown path (stock callers pass reason 8). Boot mode is carried in
+ * RGU+0x24 via set_nonrst2: 0 normal, 2 recovery, 3 bootloader. */
+#define SLOT_BOOTMODE_NORMAL        0u
+#define SLOT_BOOTMODE_RECOVERY      2u
+#define SLOT_BOOTMODE_BOOTLOADER    3u
+#define SLOT_HALT_RESET_ACTION      1u
+#define SLOT_HALT_RESET_REASON      7u
+#define SLOT_HALT_POWEROFF_ACTION   2u
+#define SLOT_HALT_POWEROFF_REASON   8u
+typedef struct {
+    L1ApiTable base;                    /* frozen 26-entry table */
+    int (*vol_down_key_check)(void);    /* +0xD0: MT6991 GPIO EINT */
+    uintptr_t reserved_dprintf;         /* +0xD8: dprintf log (unused by slot UI) */
+} L1ApiTableMt6991;
+#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
+_Static_assert(sizeof(L1ApiTableMt6991) == 28u * sizeof(uintptr_t),
+               "MT6991 L1 API table must have 28 pointer entries");
+#endif
+static inline uint32_t slot_key_vol_up(const L1ApiTable *api) {
+    return (api && api->key_pressed && api->key_pressed(6u)) ? 1u : 0u;
+}
+static inline uint32_t slot_key_vol_down(const L1ApiTable *api) {
+    const L1ApiTableMt6991 *ext = (const L1ApiTableMt6991 *)api;
+    return (api && ext->vol_down_key_check && ext->vol_down_key_check()) ? 1u : 0u;
+}
+static inline uint32_t slot_key_power(const L1ApiTable *api) {
+    if (!api || !api->pwr_seq_ptr) {
+        return 0u;
+    }
+    return *(const volatile uint32_t *)(uintptr_t)api->pwr_seq_ptr;
+}
+#define SLOT_KEY_PWR_EDGE(cur, prev) ((uint32_t)(cur) != (uint32_t)(prev))
+#define SLOT_KEY_ANY(vu, vd, pw, edge) ((vu) || (vd) || (edge))
+#elif defined(LK_FORGE_RW_EXT)
+#define SLOT_BOOTMODE_NORMAL        0u
+#define SLOT_BOOTMODE_RECOVERY      2u
+#define SLOT_BOOTMODE_BOOTLOADER    1u
+#define SLOT_HALT_RESET_ACTION      1u
+#define SLOT_HALT_RESET_REASON      0u
+#define SLOT_HALT_POWEROFF_ACTION   0u
+#define SLOT_HALT_POWEROFF_REASON   0u
+static inline uint32_t slot_key_vol_up(const L1ApiTable *api) {
+    return (api && api->key_pressed && api->key_pressed(1u)) ? 1u : 0u;
+}
+static inline uint32_t slot_key_vol_down(const L1ApiTable *api) {
+    return (api && api->key_pressed && api->key_pressed(6u)) ? 1u : 0u;
+}
+static inline uint32_t slot_key_power(const L1ApiTable *api) {
+    if (!api || !api->pwr_seq_ptr) {
+        return 0u;
+    }
+    return *(const volatile uint32_t *)(uintptr_t)api->pwr_seq_ptr;
+}
+#define SLOT_KEY_PWR_EDGE(cur, prev) ((uint32_t)(cur) != (uint32_t)(prev))
+#define SLOT_KEY_ANY(vu, vd, pw, edge) ((vu) || (vd) || (edge))
+#else
+#define SLOT_BOOTMODE_NORMAL        0u
+#define SLOT_BOOTMODE_RECOVERY      2u
+#define SLOT_BOOTMODE_BOOTLOADER    1u
+#define SLOT_HALT_RESET_ACTION      1u
+#define SLOT_HALT_RESET_REASON      0u
+#define SLOT_HALT_POWEROFF_ACTION   0u
+#define SLOT_HALT_POWEROFF_REASON   0u
+static inline uint32_t slot_key_vol_up(const L1ApiTable *api) {
+    return (api && api->key_pressed && api->key_pressed(1u)) ? 1u : 0u;
+}
+static inline uint32_t slot_key_vol_down(const L1ApiTable *api) {
+    return (api && api->key_pressed && api->key_pressed(2u)) ? 1u : 0u;
+}
+static inline uint32_t slot_key_power(const L1ApiTable *api) {
+    return (api && api->key_pressed && api->key_pressed(3u)) ? 1u : 0u;
+}
+#define SLOT_KEY_PWR_EDGE(cur, prev) ((cur) && !(prev))
+#define SLOT_KEY_ANY(vu, vd, pw, edge) ((vu) || (vd) || (pw))
+#endif
+
 /*
  * Optional backwards-compatible extension descriptor for platform primitives NOT in
  * the frozen 26-entry L1ApiTable (e.g. mblock_alloc, vmm_alloc_physical, avb_ops).
@@ -217,13 +306,72 @@ typedef struct {
 #define LK_L1_API_EXT_MAGIC        0x3258454Cu /* "LEX2" */
 #define LK_SLOT_EXT_UI_MAGIC       0x3345584Cu /* "LXE3" */
 
+/* Default SlotUiExt placement relative to UiState (override with -DSLOT_UI_EXT_OFF=...).
+ * Legacy Y7s mirrors place the ext at UiState+0x80; profiles with a tighter spare
+ * run (e.g. MT6991 at UiState+0x40) override it at build time. */
+#ifndef SLOT_UI_EXT_OFF
+#define SLOT_UI_EXT_OFF            0x80u
+#endif
+
+/* PL_LOG_STORE header field offsets (override at build time for other SoCs).
+ * SLOT_LOG_USE_HDR=1 decodes <api->log_hdr_ptr> instead of scanning the buffer as a
+ * NUL-terminated string. */
+#ifndef SLOT_LOG_SIZE_OFF
+#define SLOT_LOG_SIZE_OFF          0x18u
+#endif
+#ifndef SLOT_LOG_START_OFF
+#define SLOT_LOG_START_OFF         0x48u
+#endif
+#ifndef SLOT_LOG_LEN_OFF
+#define SLOT_LOG_LEN_OFF           0x4Cu
+#endif
+#ifndef SLOT_LOG_USE_HDR
+#define SLOT_LOG_USE_HDR           0
+#endif
+
+/* Optional A/B bootloader_control UI integration (misc@0x800 BCAB):
+ * dynamic retry count display, tools-page retry reset / active-slot switch.
+ * Disabled by default to keep legacy tiny builds under the 64 KiB SLTX cap;
+ * profile-driven builders enable it explicitly. */
+#ifndef SLOT_AB_UI
+#define SLOT_AB_UI                 0
+#endif
+
+/* Extra top inset for the EVT_BOOT_BANNER overlay (camera cutout clearance). */
+#ifndef SLOT_BANNER_TOP_PAD
+#define SLOT_BANNER_TOP_PAD        0u
+#endif
+
+/* Full RAM `fastboot boot` chain (mblock staging, AVB footer synthesis, bdev and
+ * AvbOps preload redirection). Only built for ARM64 profiles whose mirror passes
+ * a valid L1ApiExtV2; disabled by default to keep legacy builds under 64 KiB. */
+#ifndef SLOT_RAMBOOT
+#define SLOT_RAMBOOT               0
+#endif
+
 typedef struct {
     uint32_t  ext_magic;
     uint32_t  size;
     uintptr_t mblock_alloc;
     uintptr_t vmm_alloc_physical;
     uintptr_t avb_ops;
+    /* v3 RAM-boot fields (all zero when unsupported by the mirror) */
+    uintptr_t kernel_aspace;
+    uintptr_t vmm_free_region;
+    uintptr_t efi_mailbox_va;
+    uintptr_t uefi_launch;
+    uint32_t  stage_min;
+    uint32_t  stage_max;
+    uint32_t  bdev_read_off;
+    uint32_t  bdev_read_block_off;
+    uint32_t  mblock_align;
+    uint32_t  ramboot_flags;
 } L1ApiExtV2;
+
+#if defined(__aarch64__) && defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
+_Static_assert(sizeof(FastbootBootArgs) == 32u, "FastbootBootArgs must be 32 bytes on A64");
+_Static_assert(sizeof(L1ApiExtV2) == 88u, "L1ApiExtV2 must be 88 bytes on A64");
+#endif
 
 /* Optional UI/asset extension passed via event arg for EVT_FASTBOOT_LOGO / EVT_FASTBOOT_TICK */
 typedef struct {

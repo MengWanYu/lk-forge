@@ -48,35 +48,36 @@ from core.v24_patches import assert_profile_patch_parity, verify_profile_patch_p
 PROFILE_V24 = ROOT / "profiles" / "z8-v24-public.toml"
 
 # Pinned deterministic fbui_pro hashes (updated for v2.5.2 branded footer:
-# logo + LK-Forge wordmark + version + Designed-by row, amber tagline + Built-by row).
+# logo + LK-Forge wordmark + version + Designed-by row, amber tagline + Built-by row,
+# plus EVT_REMOTE_CMD remote toolkit and MT6991 parameterization).
 PINNED_VARIANTS = {
     "default": (
         {},
-        41316,
-        "b86953eeb4146acb42f9109f3d5f391c214aae8cb391a272023ed3fd29b5b462",
-        41348,
-        "530209d2bf041b134d2876449f46c9dacbbbae276a970a862fce0b40c35c1956",
+        42084,
+        "85d3910f4a224548569af751f7a4c3914465dd47f28246d745a2ffc806262b2b",
+        42116,
+        "40344a63ae564323884bc6010c83de94f5f29afc3bcfc5ce250845e743d8670b",
     ),
     "interactive_0": (
         {"interactive_ms": 0},
-        41316,
-        "5b33a9aeb243c5984d12920780662d12586874f259308ca57591c9446adb316c",
-        41348,
-        "384fbea95cab34293cd51ca94c34539f757d7acccc11143198e2c67faa5ef2ef",
+        42084,
+        "7eb8f067c58305de9a6f75adf1377e25e2f551f63f1382cf85e6126efaa2e1fc",
+        42116,
+        "55bdfa5939505342b209fe16bc389110376d41213c23804ca7a2fb1b60516c44",
     ),
     "lkb_default": (
         {"work_slot": "lk_b"},
-        41316,
-        "1f64d48149b91265945679f52fb10cd3b9490d3d230e1fbc0e60e89936ab6c25",
-        41348,
-        "5d611de460422d0585ce4ba42b8fed9bbc4da11b662659114feefa4f4b255dcb",
+        42084,
+        "412589b88b56434536d3ea60c84a914eca8d91382041300788e25b6f536593a2",
+        42116,
+        "a625459137ce737f400f500f18ee81248076a1f2f392f7e4801f2c366f0aa02f",
     ),
     "demo_dialog": (
         {"interactive_ms": 0, "force_demo_dialog": True},
-        41340,
-        "345c27b5246dd46080dca42810b19a0c5879f4b81069bf179655062d42a17104",
-        41372,
-        "633e8b3a49509cfe285c31751efb30714843028483a785d8d1329389614b052b",
+        42108,
+        "f2c1aa54b39612de930f48c7508f2f0de116a2dd5e1891c2931c1df64f6dbd3e",
+        42140,
+        "db56b1fb36274af6e09eadb06e4482cd5e03da174fdd1f714cc9faf044735f97",
     ),
 }
 

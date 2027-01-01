@@ -27,23 +27,29 @@ static inline int32_t amb_lerp_i32_q8(int32_t a, int32_t b, uint32_t q8) {
     return a - (int32_t)(((uint32_t)(-d) * q8 + 128u) >> 8);
 }
 
-static inline int32_t amb_main_pill_y(uint32_t i)  { return 528 + (int32_t)(i * 212u); }
-static inline int32_t amb_tools_pill_y(uint32_t i) { return 374 + (int32_t)(i * 204u); }
+static inline int32_t amb_main_pill_y(const AmbCtx *c, uint32_t i) {
+    return amb_vs(c, 528) + (int32_t)(i * (uint32_t)amb_vs(c, 212));
+}
+static inline int32_t amb_tools_pill_y(const AmbCtx *c, uint32_t i) {
+    return amb_vs(c, 374) + (int32_t)(i * (uint32_t)amb_vs(c, 204));
+}
 static inline uint32_t amb_cfg_card_of(uint32_t row) {
     return (row == 0u) ? 0u : ((row <= 4u) ? 1u : 2u);
 }
-static inline int32_t amb_cfg_row_y0(uint32_t row) {
-    if (row == 0u) return 332;
+static inline int32_t amb_cfg_row_y0(const AmbCtx *c, uint32_t row) {
+    if (row == 0u) return amb_vs(c, 332);
     uint32_t idx = row - 1u;
-    return (idx < 4u) ? (530 + (int32_t)(idx * 146u)) : (1214 + (int32_t)((idx - 4u) * 146u));
+    int32_t step = amb_vs(c, 146);
+    return (idx < 4u) ? (amb_vs(c, 530) + (int32_t)(idx * (uint32_t)step))
+                      : (amb_vs(c, 1214) + (int32_t)((idx - 4u) * (uint32_t)step));
 }
-static inline int32_t amb_cfg_pill_y(uint32_t row) {
-    return (row == 0u) ? 332 : (amb_cfg_row_y0(row) + 6);
+static inline int32_t amb_cfg_pill_y(const AmbCtx *c, uint32_t row) {
+    return (row == 0u) ? amb_vs(c, 332) : (amb_cfg_row_y0(c, row) + amb_vs(c, 6));
 }
-static inline int32_t amb_cfg_row_clear_h(uint32_t row) {
-    if (row == 0u) return 92;
+static inline int32_t amb_cfg_row_clear_h(const AmbCtx *c, uint32_t row) {
+    if (row == 0u) return amb_vs(c, 92);
     uint32_t idx = row - 1u;
-    return (idx < ((idx < 4u) ? 3u : 7u)) ? 148 : 146;
+    return amb_vs(c, (idx < ((idx < 4u) ? 3u : 7u)) ? 148 : 146);
 }
 
 static __attribute__((noinline)) void amb_draw_icon_box(const AmbCtx *c, int32_t x, int32_t y,
@@ -68,7 +74,8 @@ static __attribute__((noinline)) void amb_fill_list_spec(const AmbCtx *c, uint32
     sp->g_stroke = 0xFF60A6FFu;
     if (kind == AMB_ANIM_FOCUS_MAIN) {
         sp->x = 72; sp->rw = (int32_t)c->fb.w - 144;
-        sp->base_y = 518; sp->row_step = 212; sp->pill_dy = 10; sp->pill_h = 192; sp->pill_r = 30;
+        sp->base_y = amb_vs(c, 518); sp->row_step = amb_vs(c, 212);
+        sp->pill_dy = amb_vs(c, 10); sp->pill_h = amb_vs(c, 192); sp->pill_r = 30;
         sp->div_x = 270; sp->div_w = (int32_t)c->fb.w - 362;
         sp->inv_step_q16 = 79092u; sp->first_r = 0u; sp->last_r = 4u;
         if (is_crash) {
@@ -77,7 +84,8 @@ static __attribute__((noinline)) void amb_fill_list_spec(const AmbCtx *c, uint32
         }
     } else if (kind == AMB_ANIM_FOCUS_TOOLS) {
         sp->x = 72; sp->rw = (int32_t)c->fb.w - 144;
-        sp->base_y = 364; sp->row_step = 204; sp->pill_dy = 10; sp->pill_h = 184; sp->pill_r = 28;
+        sp->base_y = amb_vs(c, 364); sp->row_step = amb_vs(c, 204);
+        sp->pill_dy = amb_vs(c, 10); sp->pill_h = amb_vs(c, 184); sp->pill_r = 28;
         sp->div_x = 256; sp->div_w = (int32_t)c->fb.w - 348;
         sp->inv_step_q16 = 82193u; sp->first_r = 0u; sp->last_r = 5u;
     } else {
@@ -85,13 +93,16 @@ static __attribute__((noinline)) void amb_fill_list_spec(const AmbCtx *c, uint32
         sp->div_x = 192; sp->div_w = (int32_t)c->fb.w - 278;
         sp->inv_step_q16 = 114845u; sp->pill_r = 24;
         if (row == 0u) {
-            sp->base_y = 332; sp->row_step = 92; sp->pill_dy = 0; sp->pill_h = 92;
+            sp->base_y = amb_vs(c, 332); sp->row_step = amb_vs(c, 92);
+            sp->pill_dy = 0; sp->pill_h = amb_vs(c, 92);
             sp->first_r = 0u; sp->last_r = 0u;
         } else if (row <= 4u) {
-            sp->base_y = 530; sp->row_step = 146; sp->pill_dy = 6; sp->pill_h = 134;
+            sp->base_y = amb_vs(c, 530); sp->row_step = amb_vs(c, 146);
+            sp->pill_dy = amb_vs(c, 6); sp->pill_h = amb_vs(c, 134);
             sp->first_r = 1u; sp->last_r = 4u;
         } else {
-            sp->base_y = 1214; sp->row_step = 146; sp->pill_dy = 6; sp->pill_h = 134;
+            sp->base_y = amb_vs(c, 1214); sp->row_step = amb_vs(c, 146);
+            sp->pill_dy = amb_vs(c, 6); sp->pill_h = amb_vs(c, 134);
             sp->first_r = 5u; sp->last_r = 8u;
         }
     }
@@ -101,7 +112,7 @@ static __attribute__((noinline)) void amb_draw_list_row_fg(const AmbCtx *c, uint
                                                            uint32_t pflags, int is_crash,
                                                            uint32_t wt, uint32_t sw_q8, int use_sw) {
     if (kind == AMB_ANIM_FOCUS_MAIN) {
-        int32_t cy = 518 + (int32_t)(r * 212u) + 106;
+        int32_t cy = amb_main_pill_y(c, r) + amb_vs(c, 96);
         amb_draw_icon_box(c, 104, cy - 64, 128, 30, is_crash ? 0xFF211920u : 0xFF182030u, 44u, 96u, wt);
         amb_blit_sprite(c, AMB_SP_ANDROID_92 + r, 168, cy);
         amb_draw_text_vc(c, amb_main_label(r), 270, cy, AMB_FN_MENU_46B,
@@ -110,29 +121,44 @@ static __attribute__((noinline)) void amb_draw_list_row_fg(const AmbCtx *c, uint
         return;
     }
     if (kind == AMB_ANIM_FOCUS_TOOLS) {
-        int32_t cy = 364 + (int32_t)(r * 204u) + 102;
+        int32_t cy = amb_tools_pill_y(c, r) + amb_vs(c, 92);
         amb_draw_icon_box(c, 102, cy - 59, 118, 28, 0xFF182030u, 48u, 102u, wt);
         amb_blit_sprite(c, AMB_SP_LAYERS_84 + r, 161, cy);
         amb_draw_text_vc(c, amb_tools_label(r), 256, cy, AMB_FN_MENU_46B,
                          amb_lerp_rgb_q8(0xFFEAF0FAu, 0xFFFFFFFFu, wt));
+#if SLOT_AB_UI
+        if (r == 0u) amb_draw_tools_pill(c, cy, amb_ab_slot_b(c) ? "B \xE2\x86\x92 A" : "A \xE2\x86\x92 B");
+#else
         if (r == 0u) amb_draw_tools_pill(c, cy, "A \xE2\x86\x92 B");
+#endif
         else if (r == 1u || r == 2u) amb_draw_chevron(c, (int32_t)c->fb.w - 108, cy, 13,
                                                       amb_lerp_rgb_q8(0xFF6C7C98u, 0xFFFFFFFFu, wt));
         else if (r == 3u) amb_draw_tools_pill(c, cy, "\xE6\xB7\xB1\xE7\xA9\xBA\xE6\x9E\x81\xE5\x85\x89");
-        else if (r == 4u) amb_draw_tools_pill(c, cy, "7/7");
+        else if (r == 4u) {
+#if SLOT_AB_UI
+            char tr[12];
+            char *tp = amb_append_u32(tr, amb_ab_tries(c));
+            abl_buf_copy(tp, "/7");
+            amb_draw_tools_pill(c, cy, tr);
+#else
+            amb_draw_tools_pill(c, cy, "7/7");
+#endif
+        }
         else amb_draw_text_right(c, "ESC", (int32_t)c->fb.w - 104, cy, AMB_FN_MONO_22B, 0xFF606E86u);
         return;
     }
     if (r == 0u) {
-        amb_draw_icon_box(c, 90, 344, 68, 20, 0xFF182030u, 48u, 102u, wt);
-        amb_blit_sprite(c, AMB_SP_BACK_44, 124, 378);
+        int32_t cy = amb_vs(c, 378);
+        int32_t by = cy - 34;
+        amb_draw_icon_box(c, 90, by, 68, 20, 0xFF182030u, 48u, 102u, wt);
+        amb_blit_sprite(c, AMB_SP_BACK_44, 124, cy);
         amb_draw_text_vc(c, "\xE8\xBF\x94\xE5\x9B\x9E\xE5\xB7\xA5\xE5\x85\xB7\xE4\xB8\x8E\xE8\xAE\xBE\xE7\xBD\xAE",
-                         182, 378, AMB_FN_CFG_34B, amb_lerp_rgb_q8(0xFFE2EAF6u, 0xFFFFFFFFu, wt));
-        amb_draw_text_right(c, "ESC", (int32_t)c->fb.w - 94, 378, AMB_FN_MONO_22B, 0xFF6C7C98u);
+                         182, cy, AMB_FN_CFG_34B, amb_lerp_rgb_q8(0xFFE2EAF6u, 0xFFFFFFFFu, wt));
+        amb_draw_text_right(c, "ESC", (int32_t)c->fb.w - 94, cy, AMB_FN_MONO_22B, 0xFF6C7C98u);
         return;
     }
     uint32_t idx = r - 1u;
-    int32_t cy = amb_cfg_row_y0(r) + 73;
+    int32_t cy = amb_cfg_row_y0(c, r) + amb_vs(c, 73);
     int is_sel = (wt >= 128u) ? 1 : 0;
     amb_draw_icon_box(c, 90, cy - 39, 78, 20, 0xFF182030u, 48u, 102u, wt);
     amb_blit_sprite(c, amb_cfg_sprite(idx, is_sel), 129, cy);
@@ -283,8 +309,8 @@ static __attribute__((noinline)) void amb_render_cfg_switch_step(AmbCtx *c, AmbA
     uint32_t row = rt->to_idx;
     if (row == 0u || row >= AMB_CFG_ROW_COUNT) return;
     int32_t rw = (int32_t)c->fb.w - 132;
-    int32_t ry0 = amb_cfg_row_y0(row);
-    int32_t rh = amb_cfg_row_clear_h(row);
+    int32_t ry0 = amb_cfg_row_y0(c, row);
+    int32_t rh = amb_cfg_row_clear_h(c, row);
     uint32_t pflags = ui ? ui->policy_flags : 0u;
     uint32_t sel = ext ? ext->ui_sub_sel : row;
     int32_t on_q8_i = (p_q8 >= 256u) ? rt->to_y : amb_lerp_i32_q8(rt->from_y, rt->to_y, p_q8);
@@ -311,9 +337,9 @@ static __attribute__((noinline)) void amb_render_modal_in_step(AmbCtx *c, AmbAni
     int32_t dy_top = (int32_t)((36u * inv) >> 8);
     int32_t dy_bot = (int32_t)((16u * inv) >> 8);
     int32_t cx0 = ((int32_t)(c->fb.w >> 1) - 376) + dx;
-    int32_t cy0 = 920 + dy_top;
+    int32_t cy0 = amb_vs(c, 920) + dy_top;
     int32_t cw = 752 - 2 * dx;
-    int32_t ch = 520 - dy_top - dy_bot;
+    int32_t ch = amb_vs(c, 520) - dy_top - dy_bot;
 
     uint32_t sh = 0u;
     uint32_t *scratch = amb_ensure_scratch(c, rt, &sh);
@@ -335,9 +361,9 @@ static __attribute__((noinline)) void amb_render_modal_btn_step(AmbCtx *c, AmbAn
                                                                 uint32_t p_q8, int skip_flush) {
     int32_t mx0 = (int32_t)(c->fb.w >> 1) - 376;
     int32_t rx0 = mx0 + 48;
-    int32_t ry0 = 1090;
+    int32_t ry0 = amb_vs(c, 1090);
     int32_t rw = 656;
-    int32_t rh = 214;
+    int32_t rh = amb_vs(c, 214);
 
     int32_t pos_i = (p_q8 >= 256u) ? rt->to_y : amb_lerp_i32_q8(rt->from_y, rt->to_y, p_q8);
     if (pos_i < 0) pos_i = 0;
@@ -348,9 +374,10 @@ static __attribute__((noinline)) void amb_render_modal_btn_step(AmbCtx *c, AmbAn
     uint32_t *scratch = amb_ensure_scratch(c, rt, &sh);
     amb_strip_begin(c, scratch, sh, rx0, rw, ry0, ry0 + rh, 0);
 
-    uint32_t inv_h_q16 = amb_udiv32(255u << 16, 519u);
+    int32_t grad_y0 = amb_vs(c, 920);
+    uint32_t inv_h_q16 = amb_udiv32(255u << 16, (uint32_t)amb_vs(c, 519));
     for (int32_t py = ry0; py < ry0 + rh; py++) {
-        uint32_t gt = ((uint32_t)(py - 920) * inv_h_q16) >> 16;
+        uint32_t gt = ((uint32_t)(py - grad_y0) * inv_h_q16) >> 16;
         if (gt > 255u) gt = 255u;
         uint32_t col = amb_lerp_rgb(0xFF182134u, 0xFF0E131Eu, gt);
         volatile uint32_t *row = amb_row_ptr(c, py);
@@ -358,7 +385,7 @@ static __attribute__((noinline)) void amb_render_modal_btn_step(AmbCtx *c, AmbAn
         for (int32_t px = rx0; px < rx0 + rw; px++) row[px] = col;
     }
 
-    amb_draw_modal_btns_ex(c, mx0 + 52, 1094, 648, (uint32_t)pos_i, 255u);
+    amb_draw_modal_btns_ex(c, mx0 + 52, amb_vs(c, 1094), 648, (uint32_t)pos_i, 255u);
     amb_strip_end(c, scratch, rx0, rw, ry0, ry0 + rh);
     if (!skip_flush) {
         abl_flush_rect(c->api, (uint32_t)rx0, (uint32_t)ry0, (uint32_t)rw, (uint32_t)rh);
@@ -483,16 +510,16 @@ static __attribute__((noinline)) void amb_anim_start_focus(AmbCtx *c, const Slot
     int32_t old_y = 0, new_y = 0;
     if (kind == AMB_ANIM_FOCUS_MAIN) {
         cross = ((old_i == 0u && new_i == 4u) || (old_i == 4u && new_i == 0u)) ? 1u : 0u;
-        old_y = amb_main_pill_y(old_i);
-        new_y = amb_main_pill_y(new_i);
+        old_y = amb_main_pill_y(c, old_i);
+        new_y = amb_main_pill_y(c, new_i);
     } else if (kind == AMB_ANIM_FOCUS_TOOLS) {
         cross = ((old_i == 0u && new_i == 5u) || (old_i == 5u && new_i == 0u)) ? 1u : 0u;
-        old_y = amb_tools_pill_y(old_i);
-        new_y = amb_tools_pill_y(new_i);
+        old_y = amb_tools_pill_y(c, old_i);
+        new_y = amb_tools_pill_y(c, new_i);
     } else {
         cross = (amb_cfg_card_of(old_i) != amb_cfg_card_of(new_i)) ? 1u : 0u;
-        old_y = amb_cfg_pill_y(old_i);
-        new_y = amb_cfg_pill_y(new_i);
+        old_y = amb_cfg_pill_y(c, old_i);
+        new_y = amb_cfg_pill_y(c, new_i);
     }
     AmbAnimRt *rt = amb_get_rt(ext);
     int32_t fy = old_y;
@@ -561,23 +588,6 @@ static __attribute__((noinline)) int amb_anim_tick(AmbCtx *c, const SlotUiExt *e
  * frames directly without returning to LK's 30 ms poll sleep, polling keys every frame so
  * rapid clicks interrupt immediately. In single-tick emulators with a frozen clock, cur_t ==
  * prev_t exits immediately so external tick-driven callers advance frame by frame. */
-/* Module-facing key ABI is PER-ROUTE (both verified against their loaders):
- * - v64 Z8 (LK_FORGE_RW_EXT, core/v24_patches.py fast-path & fbui_pro event_loop):
- *     Vol-Up = key_pressed(1), Vol-Down = key_pressed(6); POWER is NOT a
- *     key_pressed code -- it is the monotonic pwr_seq counter at
- *     api->pwr_seq_ptr (a change == one press).
- * - ARMv7 Y7s mirror (core/arm32_mirror.py adapter_key_pressed): the loader
- *     NORMALIZES the key space to 1=Vol+, 2=Vol-, 3=Power (boolean helpers),
- *     so Vol-Down = key_pressed(2) there. */
-#if defined(LK_FORGE_RW_EXT)
-#define AMB_KEY_VOL_UP 1u
-#define AMB_KEY_VOL_DN 6u
-#else
-#define AMB_KEY_VOL_UP 1u
-#define AMB_KEY_VOL_DN 2u
-#endif
-#define amb_pwr_seq_now(api) abl_pwr_seq_now(api)
-
 static __attribute__((noinline)) int amb_anim_burst(AmbCtx *c, const SlotUiExt *ext,
                                                     const UiState *ui,
                                                     uint32_t *io_vu, uint32_t *io_vd, uint32_t *io_pw) {
@@ -588,19 +598,12 @@ static __attribute__((noinline)) int amb_anim_burst(AmbCtx *c, const SlotUiExt *
     if (cur_t == prev_t) return 0;
     for (uint32_t iter = 0u; iter < 32u && rt->kind != AMB_ANIM_NONE; iter++) {
         if (c->api->key_pressed) {
-            uint32_t nvu = c->api->key_pressed(AMB_KEY_VOL_UP) ? 1u : 0u;
-            uint32_t nvd = c->api->key_pressed(AMB_KEY_VOL_DN) ? 1u : 0u;
-#if defined(LK_FORGE_RW_EXT)
-            uint32_t npw = amb_pwr_seq_now(c->api);  /* counter: change == press */
-            if ((nvu && nvd) || (nvu && !*io_vu) || (nvd && !*io_vd) || (npw != *io_pw)) {
+            uint32_t nvu = slot_key_vol_up(c->api);
+            uint32_t nvd = slot_key_vol_down(c->api);
+            uint32_t npw = slot_key_power(c->api);
+            if ((nvu && nvd) || (nvu && !*io_vu) || (nvd && !*io_vd) || SLOT_KEY_PWR_EDGE(npw, *io_pw)) {
                 return 1;
             }
-#else
-            uint32_t npw = c->api->key_pressed(3u) ? 1u : 0u;
-            if ((nvu && nvd) || (nvu && !*io_vu) || (nvd && !*io_vd) || (npw && !*io_pw)) {
-                return 1;
-            }
-#endif
             *io_vu = nvu; *io_vd = nvd; *io_pw = npw;
         }
         uint32_t spins = 0u;

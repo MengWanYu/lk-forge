@@ -27,6 +27,7 @@ SLOT_SAFE_MIN_OFF = 0x300000   # Strictly beyond 2.77 MB LK mirror container
 SLOT_SAFE_MAX_END = 0x1000000  # 16 MiB lk_b partition limit
 POLICY_DEFAULT_OFF = 0x7F0000
 EXPDB_DEFAULT_RING_OFF = 0x7E00000
+EXPDB_DEFAULT_RING_SIZE = 0x200000
 
 
 def layout_from_profile(prof: dict | None = None) -> dict[str, int]:
@@ -48,6 +49,7 @@ def layout_from_profile(prof: dict | None = None) -> dict[str, int]:
     sltx_max_end = _u("sltx_max_end", part_size)
     policy_off = _u("policy_off", POLICY_DEFAULT_OFF)
     expdb_ring_off = _u("expdb_ring_off", EXPDB_DEFAULT_RING_OFF)
+    expdb_ring_size = _u("expdb_ring_size", EXPDB_DEFAULT_RING_SIZE)
 
     if sltx_max_end > part_size:
         raise ValueError(
@@ -61,6 +63,10 @@ def layout_from_profile(prof: dict | None = None) -> dict[str, int]:
         raise ValueError(
             f"[layout].policy_off (0x{policy_off:x}) + 32 exceeds partition_size (0x{part_size:x})"
         )
+    if expdb_ring_size <= 0 or expdb_ring_size % 64:
+        raise ValueError(
+            f"[layout].expdb_ring_size must be a positive multiple of 64, got 0x{expdb_ring_size:x}"
+        )
     return {
         "partition_size": part_size,
         "mirror_off": mirror_off,
@@ -68,6 +74,7 @@ def layout_from_profile(prof: dict | None = None) -> dict[str, int]:
         "sltx_max_end": sltx_max_end,
         "policy_off": policy_off,
         "expdb_ring_off": expdb_ring_off,
+        "expdb_ring_size": expdb_ring_size,
     }
 
 

@@ -9,6 +9,9 @@ For illustrated, in-depth release notes (screenshots, animations, real-hardware 
 
 ## [Unreleased]
 
+### Added
+- **OnePlus Ace 5 Ultra (MT6991) C-slot port**: 1272x2800 Aurora/Classic UI, dynamic A/B retry metadata, boot-banner cutout inset, and the complete C-slot RAM `fastboot boot` chain (`mblock` staging, deferred VA remap, automatic `AVB0`/`AVBf` footer synthesis, `bdev`/`AvbOps` redirection); hardware-verified with `fastboot boot boot_a.img` returning `C-SLOT:FBBOOT_OK`.
+
 ## [2.5.2] - 2027-01-01
 
 Illustrated notes: [EN](./changelog/v2.5.2.md) / [中文](./changelog/v2.5.2_zh-CN.md)

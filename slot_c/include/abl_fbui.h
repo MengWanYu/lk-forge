@@ -2,7 +2,9 @@
  * slot_c/include/abl_fbui.h -- Cross-architecture (ARMv7 + ARM64) ABL-style Fastboot UI.
  *
  * Pure PIC freestanding C (zero writable static/global state; all mutable UI state lives in
- * the frozen 64-byte UiState struct). Visually aligned with the v6 FBUI-Pro ABL layout:
+ * the frozen 64-byte UiState struct). Visually aligned with the v6 FBUI-Pro ABL layout
+ * (coordinates below are the 1080-wide base; SLOT_UI_VSCALE=1 scales fixed Y anchors
+ * proportionally on taller panels such as 1272x2800 while 2340/2388 stay identical):
  *   - Colored mode carousel banner (y=96..300, crisp 4 px rules, per-mode title scale)
  *   - Red "Product Info" header + 72 px rows (PRODUCT_NAME / state label / BOOTLOADER VERSION /
  *     BASEBAND VERSION / SERIAL NUMBER / SECURE BOOT / BATTERY VOLTAGE / DEVICE STATE)
@@ -19,6 +21,28 @@
 
 #include "lk_l1_api.h"
 #include "fbui_assets.h"
+
+/* Platform GraphicDevice field offsets and row-pitch alignment (legacy defaults).
+ * SLOT_GD_FRAME_OFF=-1 skips the GD frame word and relies on api->fbbase_ptr. */
+#ifndef SLOT_GD_FRAME_OFF
+#define SLOT_GD_FRAME_OFF  0x0C
+#endif
+#ifndef SLOT_GD_BPP_OFF
+#define SLOT_GD_BPP_OFF    0x2Cu
+#endif
+#ifndef SLOT_GD_W_OFF
+#define SLOT_GD_W_OFF      0x38u
+#endif
+#ifndef SLOT_GD_H_OFF
+#define SLOT_GD_H_OFF      0x3Cu
+#endif
+#ifndef SLOT_STRIDE_ALIGN_PX
+#define SLOT_STRIDE_ALIGN_PX 32u
+#endif
+#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
+_Static_assert((SLOT_STRIDE_ALIGN_PX & (SLOT_STRIDE_ALIGN_PX - 1u)) == 0u,
+               "SLOT_STRIDE_ALIGN_PX must be a power of two");
+#endif
 
 #define ABL_MODE_COUNT 5u
 #define ABL_CFG_COUNT  10u
@@ -109,7 +133,43 @@ typedef struct {
     uint32_t w;
     uint32_t h;
     uint32_t stride;
+    uint32_t vs_q8;     /* vertical layout scale (see abl_vscale_q8) */
 } AblFb;
+
+/* Vertical layout scaling. Legacy 1080x2340 / 1080x2388 panels keep q8 = 256 so
+ * every fixed Y anchor stays byte-identical. Taller panels (1272x2800 -> q8=300)
+ * scale fixed anchors/row pitches proportionally; width-driven and bottom-anchored
+ * geometry keeps adapting through AblFb.w / AblFb.h as before.
+ * Division by the constant 2388 compiles to a multiply-shift (no libgcc divide). */
+#ifndef SLOT_UI_VSCALE
+#define SLOT_UI_VSCALE 0   /* set to 1 for tall panels (e.g. 1272x2800) */
+#endif
+static inline uint32_t abl_vscale_q8(uint32_t fb_h) {
+#if SLOT_UI_VSCALE
+    return (fb_h <= 2388u) ? 256u : ((fb_h * 256u) / 2388u);
+#else
+    (void)fb_h;
+    return 256u;
+#endif
+}
+
+static inline int32_t abl_vs(const AblFb *f, int32_t y) {
+#if SLOT_UI_VSCALE
+    return (int32_t)(((uint32_t)y * f->vs_q8) >> 8);
+#else
+    (void)f;
+    return y;
+#endif
+}
+
+static inline int32_t abl_vsh(const AblFb *f, int32_t h) {
+#if SLOT_UI_VSCALE
+    return (int32_t)(((uint32_t)h * f->vs_q8) >> 8);
+#else
+    (void)f;
+    return h;
+#endif
+}
 
 /* LK `struct fastboot_var` (verified on both ARMv7 & ARM64 MTK LK) */
 typedef struct AblFastbootVar {
@@ -269,16 +329,18 @@ static int abl_resolve_fb(const L1ApiTable *api, AblFb *out) {
         uintptr_t gd = *(const uintptr_t *)api->gd_ptr;
         if (gd) {
             const uint32_t *gd_u32 = (const uint32_t *)gd;
-            /* GraphicDevice offsets verified on MT6768 ARMv7 & MT6895/MT6878 ARM64:
-             *   +0x0C: frameAdrs, +0x2C: gdfBytesPP, +0x38: winSizeX, +0x3C: winSizeY */
-            uint32_t bpp = gd_u32[0x2Cu / 4u];
-            uint32_t wx = gd_u32[0x38u / 4u];
-            uint32_t wy = gd_u32[0x3Cu / 4u];
+            /* Legacy MT6768/MT6896 offsets are the defaults; other SoCs override via
+             * SLOT_GD_* build defines. */
+            uint32_t bpp = gd_u32[SLOT_GD_BPP_OFF / 4u];
+            uint32_t wx = gd_u32[SLOT_GD_W_OFF / 4u];
+            uint32_t wy = gd_u32[SLOT_GD_H_OFF / 4u];
             if (wx >= 240u && wx <= 4096u && wy >= 240u && wy <= 4096u && (bpp == 4u || bpp == 0u)) {
                 w = wx;
                 h = wy;
             }
-            fb_va = (uintptr_t)gd_u32[0x0Cu / 4u];
+#if SLOT_GD_FRAME_OFF >= 0
+            fb_va = (uintptr_t)gd_u32[(uint32_t)SLOT_GD_FRAME_OFF / 4u];
+#endif
         }
     }
 
@@ -301,8 +363,9 @@ static int abl_resolve_fb(const L1ApiTable *api, AblFb *out) {
     out->fb = (volatile uint32_t *)fb_va;
     out->w = w;
     out->h = h;
-    /* MTK OVL hardware requires 32-pixel aligned row pitch (1080 -> 1088) */
-    out->stride = (w + 31u) & ~31u;
+    out->vs_q8 = abl_vscale_q8(h);
+    /* Legacy MTK OVL needs 32-pixel aligned pitch (1080 -> 1088); tight panels use 1. */
+    out->stride = (w + (SLOT_STRIDE_ALIGN_PX - 1u)) & ~(SLOT_STRIDE_ALIGN_PX - 1u);
     return 1;
 }
 
@@ -499,14 +562,16 @@ static void abl_draw_mode_banner(const AblFb *f, uint32_t sel) {
     const char *label = abl_mode_label(sel);
 
     /* Clear banner strip y=96..300 for fast partial redraw on key press */
-    abl_fill_rect(f, 0u, 96u, f->w, 204u, ABL_COL_BG);
+    uint32_t by0 = (uint32_t)abl_vs(f, 96);
+    uint32_t bh = (uint32_t)abl_vsh(f, 204);
+    abl_fill_rect(f, 0u, by0, f->w, bh, ABL_COL_BG);
 
     /* Crisp 4 px ABL top & bottom colored rules */
     uint32_t rule_w = (f->w > 48u) ? (f->w - 48u) : f->w;
-    abl_fill_rect(f, 24u, 110u, rule_w, 4u, color);
-    abl_fill_rect(f, 24u, 286u, rule_w, 4u, color);
+    abl_fill_rect(f, 24u, (uint32_t)abl_vs(f, 110), rule_w, 4u, color);
+    abl_fill_rect(f, 24u, (uint32_t)abl_vs(f, 286), rule_w, 4u, color);
 
-    abl_draw_ascii(f, 24u, 136u, scale, color, label);
+    abl_draw_ascii(f, 24u, (uint32_t)abl_vs(f, 136), scale, color, label);
 }
 
 /* case-insensitive bounded substring search (needle must be lowercase) */
@@ -559,16 +624,47 @@ static uint32_t abl_log_line_color(const char *s, uint32_t n) {
 }
 
 static int abl_resolve_log_window(const L1ApiTable *api, const char **out_buf, uint32_t *out_len) {
+    if (!api || !api->log_buf_ptr || !out_buf || !out_len) {
+        return 0;
+    }
     *out_buf = NULL;
     *out_len = 0u;
-    if (!api || !api->log_buf_ptr) {
-        return 0;
-    }
+    const char *base = NULL;
 #if defined(__aarch64__)
-    const char *buf = *(const char *const *)(uintptr_t)api->log_buf_ptr;
-    if (!buf) {
+    base = *(const char *const *)(uintptr_t)api->log_buf_ptr;
+#else
+    base = (const char *)(uintptr_t)api->log_buf_ptr;
+#endif
+    if (!base) {
         return 0;
     }
+#if SLOT_LOG_USE_HDR
+    if (!api->log_hdr_ptr) {
+        return 0;
+    }
+    const uint32_t *hdr = NULL;
+#if defined(__aarch64__)
+    hdr = *(const uint32_t *const *)(uintptr_t)api->log_hdr_ptr;
+#else
+    hdr = (const uint32_t *)(uintptr_t)api->log_hdr_ptr;
+#endif
+    if (!hdr) {
+        return 0;
+    }
+    uint32_t size = hdr[SLOT_LOG_SIZE_OFF / 4u];
+    uint32_t start = hdr[SLOT_LOG_START_OFF / 4u];
+    uint32_t len = hdr[SLOT_LOG_LEN_OFF / 4u];
+    if (len == 0u || start > size || len > (size - start)) {
+        return 0;
+    }
+    if (len > 8192u) {
+        start += (len - 8192u);
+        len = 8192u;
+    }
+    *out_buf = base + start;
+    *out_len = len;
+    return 1;
+#elif defined(__aarch64__)
     uint32_t max_len = 32768u;
     if (api->log_hdr_ptr) {
         const uint8_t *hdr = *(const uint8_t *const *)(uintptr_t)api->log_hdr_ptr;
@@ -576,9 +672,9 @@ static int abl_resolve_log_window(const L1ApiTable *api, const char **out_buf, u
             uint32_t off_lk = *(const volatile uint32_t *)(hdr + 0x48u);
             uint32_t sz_lk = *(const volatile uint32_t *)(hdr + 0x4Cu);
             if (off_lk < 0x400000u && sz_lk > 0u && sz_lk <= 0x400000u) {
-                buf += off_lk;
+                base += off_lk;
                 if (sz_lk > 65536u) {
-                    buf += (sz_lk - 65536u);
+                    base += (sz_lk - 65536u);
                     max_len = 65536u;
                 } else {
                     max_len = sz_lk;
@@ -586,18 +682,18 @@ static int abl_resolve_log_window(const L1ApiTable *api, const char **out_buf, u
             }
         }
     }
-    *out_buf = buf;
+    *out_buf = base;
     *out_len = max_len;
     return 1;
 #else
-    const char *buf = (const char *)(uintptr_t)api->log_buf_ptr;
-    if (!buf) {
-        return 0;
-    }
-    *out_buf = buf;
+    *out_buf = base;
     *out_len = 32768u;
     return 1;
 #endif
+}
+
+static inline int abl_log_region(const L1ApiTable *api, const char **out_buf, uint32_t *out_len) {
+    return abl_resolve_log_window(api, out_buf, out_len);
 }
 
 static void abl_draw_debug_log(const L1ApiTable *api, const AblFb *f) {
@@ -606,13 +702,13 @@ static void abl_draw_debug_log(const L1ApiTable *api, const AblFb *f) {
     }
     const char *buf = NULL;
     uint32_t max_len = 0u;
-    (void)abl_resolve_log_window(api, &buf, &max_len);
+    int have_log = abl_resolve_log_window(api, &buf, &max_len);
     uint32_t box_w = (f->w > 48u) ? (f->w - 48u) : f->w;
-    abl_fill_rect(f, 24u, 1124u, box_w, 2u, ABL_COL_RULE);
-    abl_draw_ascii(f, 24u, 1192u, 2u, ABL_COL_SLATE, "LK BOOT DEBUG LOG");
+    abl_fill_rect(f, 24u, (uint32_t)abl_vs(f, 1124), box_w, 2u, ABL_COL_RULE);
+    abl_draw_ascii(f, 24u, (uint32_t)abl_vs(f, 1192), 2u, ABL_COL_SLATE, "LK BOOT DEBUG LOG");
 
-    if (!buf || max_len == 0u) {
-        abl_draw_ascii(f, 24u, 1236u, 2u, ABL_COL_DIM, "(log_store unavailable)");
+    if (!have_log || !buf || max_len == 0u) {
+        abl_draw_ascii(f, 24u, (uint32_t)abl_vs(f, 1236), 2u, ABL_COL_DIM, "(log_store unavailable)");
         return;
     }
 
@@ -638,7 +734,7 @@ static void abl_draw_debug_log(const L1ApiTable *api, const AblFb *f) {
         }
     }
     if (total == 0u) {
-        abl_draw_ascii(f, 24u, 1236u, 2u, ABL_COL_DIM, "(log_store unavailable)");
+        abl_draw_ascii(f, 24u, (uint32_t)abl_vs(f, 1236), 2u, ABL_COL_DIM, "(log_store unavailable)");
         return;
     }
 
@@ -648,7 +744,8 @@ static void abl_draw_debug_log(const L1ApiTable *api, const AblFb *f) {
     if (max_cols > 64u) {
         max_cols = 64u;
     }
-    uint32_t y = 1236u;
+    uint32_t y = (uint32_t)abl_vs(f, 1236);
+    uint32_t ystep = (uint32_t)abl_vsh(f, 46);
     for (uint32_t k = 0u; k < shown; k++) {
         if (f->h < 272u || y + 32u > f->h - 240u) {
             break; /* stay strictly above the brand footer */
@@ -666,7 +763,7 @@ static void abl_draw_debug_log(const L1ApiTable *api, const AblFb *f) {
         }
         tmp[n] = '\0';
         abl_draw_ascii_n(f, 24u, y, 2u, abl_log_line_color(tmp, n), tmp, n);
-        y += 46u;
+        y += ystep;
     }
 }
 
@@ -701,7 +798,7 @@ static void abl_draw_boot_reason(const L1ApiTable *api, const AblFb *f) {
     }
     *p++ = ']';
     *p = '\0';
-    abl_draw_ascii(f, 24u, 1144u, 2u, alert ? ABL_COL_LOG_ERR : ABL_COL_SLATE, buf);
+    abl_draw_ascii(f, 24u, (uint32_t)abl_vs(f, 1144), 2u, alert ? ABL_COL_LOG_ERR : ABL_COL_SLATE, buf);
 }
 
 static void abl_draw_row(const AblFb *f, uint32_t y, const char *label, const char *val,
@@ -719,7 +816,7 @@ static void abl_draw_product_info(const L1ApiTable *api, const AblFb *f) {
     static const char lbl_dev_state[] = { 0x55, 0x4E, 0x4C, 0x4F, 0x43, 0x4B, 0x45, 0x44, 0x20, 0x2D, 0x20, 0x00 };
     static const char s_state_open[] = { 0x55, 0x4E, 0x4C, 0x4F, 0x43, 0x4B, 0x45, 0x44, 0x00 };
 
-    abl_draw_ascii(f, 24u, 476u, 3u, ABL_COL_RED, "Product Info");
+    abl_draw_ascii(f, 24u, (uint32_t)abl_vs(f, 476), 3u, ABL_COL_RED, "Product Info");
 
     const char *v_prod = abl_find_var(api, "product");
     const char *v_state = abl_find_var(api, k_dev_state_key);
@@ -730,14 +827,16 @@ static void abl_draw_product_info(const L1ApiTable *api, const AblFb *f) {
     const char *v_batt = abl_find_var(api, "battery-voltage");
     int is_open = (v_state && abl_streq(v_state, "yes")) ? 1 : 0;
 
-    abl_draw_row(f, 548u, "PRODUCT_NAME - ", v_prod ? v_prod : "N/A", ABL_COL_WHITE);
-    abl_draw_row(f, 620u, lbl_dev_state, v_state ? v_state : "no", ABL_COL_WHITE);
-    abl_draw_row(f, 692u, "BOOTLOADER VERSION - ", v_blver ? v_blver : "1.9", ABL_COL_WHITE);
-    abl_draw_row(f, 764u, "BASEBAND VERSION - ", v_bb ? v_bb : "unknown", ABL_COL_WHITE);
-    abl_draw_row(f, 836u, "SERIAL NUMBER - ", v_sn ? v_sn : "N/A", ABL_COL_WHITE);
-    abl_draw_row(f, 908u, "SECURE BOOT - ", v_sec ? v_sec : "N/A", ABL_COL_WHITE);
-    abl_draw_row(f, 980u, "BATTERY VOLTAGE - ", v_batt ? v_batt : "unknown", ABL_COL_SKY);
-    abl_draw_row(f, 1052u, "DEVICE STATE - ", is_open ? s_state_open : "locked",
+    uint32_t ry = (uint32_t)abl_vs(f, 548);
+    uint32_t rs = (uint32_t)abl_vsh(f, 72);
+    abl_draw_row(f, ry + 0u * rs, "PRODUCT_NAME - ", v_prod ? v_prod : "N/A", ABL_COL_WHITE);
+    abl_draw_row(f, ry + 1u * rs, lbl_dev_state, v_state ? v_state : "no", ABL_COL_WHITE);
+    abl_draw_row(f, ry + 2u * rs, "BOOTLOADER VERSION - ", v_blver ? v_blver : "1.9", ABL_COL_WHITE);
+    abl_draw_row(f, ry + 3u * rs, "BASEBAND VERSION - ", v_bb ? v_bb : "unknown", ABL_COL_WHITE);
+    abl_draw_row(f, ry + 4u * rs, "SERIAL NUMBER - ", v_sn ? v_sn : "N/A", ABL_COL_WHITE);
+    abl_draw_row(f, ry + 5u * rs, "SECURE BOOT - ", v_sec ? v_sec : "N/A", ABL_COL_WHITE);
+    abl_draw_row(f, ry + 6u * rs, "BATTERY VOLTAGE - ", v_batt ? v_batt : "unknown", ABL_COL_SKY);
+    abl_draw_row(f, ry + 7u * rs, "DEVICE STATE - ", is_open ? s_state_open : "locked",
                  is_open ? ABL_COL_RED : ABL_COL_OKGREEN);
 }
 
@@ -746,12 +845,11 @@ static void abl_draw_brand_footer(const AblFb *f) {
         return;
     }
     uint32_t top = f->h - 230u;
-
     /* Row A: 88x88 chip-hammer logo + LK-Forge wordmark + version + Designed-by */
     abl_draw_1bpp(f, 24u, top, FBUI_LOGO_W, FBUI_LOGO_H, ABL_COL_CYAN, FBUI_LOGO_1BPP);
     uint32_t wm_y = top + (FBUI_LOGO_H - FBUI_WORD_H) / 2u;
     abl_draw_1bpp(f, 24u + FBUI_LOGO_W + 18u, wm_y,
-                  FBUI_WORD_W, FBUI_WORD_H, ABL_COL_CYAN, FBUI_WORD_1BPP);
+                 FBUI_WORD_W, FBUI_WORD_H, ABL_COL_CYAN, FBUI_WORD_1BPP);
     uint32_t vx = 24u + FBUI_LOGO_W + 18u + FBUI_WORD_W + 12u;
     uint32_t vy = wm_y + FBUI_WORD_H - 34u;
     abl_draw_ascii(f, vx, vy, 2u, ABL_COL_CYAN, ABL_VERSION_LINE);
@@ -775,14 +873,15 @@ static void abl_draw_confirm_dialog(const AblFb *f, uint32_t sel, uint32_t choic
     }
     uint32_t color = abl_mode_color(sel);
     const char *label = abl_mode_label(sel);
-    uint32_t dx = 96u;
-    uint32_t dw = 888u;
-    uint32_t dy = 820u;
-    uint32_t dh = 580u;
+    /* 888 px wide card centered on the panel (96 px at 1080), height scaled by screen height. */
+    uint32_t dw = (f->w > 888u) ? 888u : ((f->w > 48u) ? (f->w - 48u) : f->w);
+    uint32_t dx = (f->w > dw) ? ((f->w - dw) >> 1) : 24u;
     if (dx + dw > f->w) {
         dx = 24u;
         dw = (f->w > 48u) ? (f->w - 48u) : f->w;
     }
+    uint32_t dy = (uint32_t)abl_vs(f, 820);
+    uint32_t dh = (uint32_t)abl_vsh(f, 580);
     if (dy + dh > f->h) {
         dy = (f->h > dh) ? (f->h - dh) : 0u;
     }
@@ -791,19 +890,24 @@ static void abl_draw_confirm_dialog(const AblFb *f, uint32_t sel, uint32_t choic
     abl_fill_rect(f, dx, dy, dw, dh, color);
     abl_fill_rect(f, dx + 2u, dy + 2u, dw - 4u, dh - 4u, ABL_COL_CARD);
 
-    abl_draw_ascii(f, dx + 52u, dy + 44u, 2u, ABL_COL_MUTED, "CONFIRM ACTION");
-    abl_draw_ascii(f, dx + 52u, dy + 92u, 4u, color, label);
+    abl_draw_ascii(f, dx + 52u, dy + (uint32_t)abl_vsh(f, 44), 2u, ABL_COL_MUTED, "CONFIRM ACTION");
+    abl_draw_ascii(f, dx + 52u, dy + (uint32_t)abl_vsh(f, 92), 4u, color, label);
 
     uint32_t bw = (dw > 104u) ? (dw - 104u) : dw;
-    abl_fill_rect(f, dx + 52u, dy + 204u, bw, 104u, (choice == 0u) ? color : ABL_COL_BTN);
-    abl_draw_ascii(f, dx + 100u, dy + 232u, 3u, (choice == 0u) ? ABL_COL_BG : ABL_COL_WHITE,
+    abl_fill_rect(f, dx + 52u, dy + (uint32_t)abl_vsh(f, 204), bw, 104u,
+                  (choice == 0u) ? color : ABL_COL_BTN);
+    abl_draw_ascii(f, dx + 100u, dy + (uint32_t)abl_vsh(f, 232), 3u,
+                   (choice == 0u) ? ABL_COL_BG : ABL_COL_WHITE,
                    (choice == 0u) ? ">  YES, EXECUTE" : "   YES, EXECUTE");
 
-    abl_fill_rect(f, dx + 52u, dy + 338u, bw, 104u, (choice == 1u) ? color : ABL_COL_BTN);
-    abl_draw_ascii(f, dx + 100u, dy + 366u, 3u, (choice == 1u) ? ABL_COL_BG : ABL_COL_WHITE,
+    abl_fill_rect(f, dx + 52u, dy + (uint32_t)abl_vsh(f, 338), bw, 104u,
+                  (choice == 1u) ? color : ABL_COL_BTN);
+    abl_draw_ascii(f, dx + 100u, dy + (uint32_t)abl_vsh(f, 366), 3u,
+                   (choice == 1u) ? ABL_COL_BG : ABL_COL_WHITE,
                    (choice == 1u) ? ">  NO, CANCEL" : "   NO, CANCEL");
 
-    abl_draw_ascii(f, dx + 52u, dy + 502u, 2u, ABL_COL_MUTED, "VOL +/-: Move       POWER: Confirm");
+    abl_draw_ascii(f, dx + 52u, dy + (uint32_t)abl_vsh(f, 502), 2u, ABL_COL_MUTED,
+                   "VOL +/-: Move       POWER: Confirm");
 }
 
 static void abl_draw_config_row(const AblFb *f, const UiState *ui, uint32_t i) {
@@ -814,14 +918,15 @@ static void abl_draw_config_row(const AblFb *f, const UiState *ui, uint32_t i) {
     uint32_t pflags = ui ? ui->policy_flags : 0u;
     uint32_t panel_w = (f->w > 48u) ? (f->w - 48u) : f->w;
     uint32_t val_x = (f->w > 196u) ? (f->w - 176u) : 24u;
-    uint32_t ry = 550u + i * 68u;
+    uint32_t rh = (uint32_t)abl_vsh(f, 58);
+    uint32_t ry = (uint32_t)abl_vs(f, 550) + i * (uint32_t)abl_vsh(f, 68);
     int is_sel = (i == sel_row) ? 1 : 0;
 
-    abl_fill_rect(f, 24u, ry, panel_w, 58u, is_sel ? ABL_COL_CARD : ABL_COL_BG);
+    abl_fill_rect(f, 24u, ry, panel_w, rh, is_sel ? ABL_COL_CARD : ABL_COL_BG);
     if (is_sel) {
-        abl_fill_rect(f, 24u, ry, 6u, 58u, ABL_COL_AMBER);
+        abl_fill_rect(f, 24u, ry, 6u, rh, ABL_COL_AMBER);
     }
-    uint32_t ty = ry + 7u;
+    uint32_t ty = ry + (uint32_t)abl_vsh(f, 7);
     abl_draw_ascii(f, 44u, ty, 3u, is_sel ? ABL_COL_AMBER : ABL_COL_DIM, is_sel ? "> " : "  ");
     uint32_t lbl_col = is_sel ? ABL_COL_WHITE : ABL_COL_SLATE;
     if (i == ABL_CFG_ROW_MODERN) {
@@ -844,21 +949,23 @@ static void abl_draw_config_panel(const AblFb *f, const UiState *ui) {
     uint32_t panel_w = (f->w > 48u) ? (f->w - 48u) : f->w;
 
     /* Clear lower workspace between hint and brand footer */
-    uint32_t clear_h = (f->h > 720u) ? (f->h - 720u) : 860u;
-    abl_fill_rect(f, 0u, 464u, f->w, clear_h, ABL_COL_BG);
+    uint32_t cy0 = (uint32_t)abl_vs(f, 464);
+    uint32_t clear_top = (uint32_t)abl_vs(f, 720);
+    uint32_t clear_h = (f->h > clear_top) ? (f->h - clear_top) : (uint32_t)abl_vsh(f, 860);
+    abl_fill_rect(f, 0u, cy0, f->w, clear_h, ABL_COL_BG);
 
-    abl_draw_ascii(f, 24u, 476u, 3u, ABL_COL_AMBER, "Boot Config");
-    abl_fill_rect(f, 24u, 532u, panel_w, 2u, ABL_COL_RULE);
+    abl_draw_ascii(f, 24u, (uint32_t)abl_vs(f, 476), 3u, ABL_COL_AMBER, "Boot Config");
+    abl_fill_rect(f, 24u, (uint32_t)abl_vs(f, 532), panel_w, 2u, ABL_COL_RULE);
 
     for (uint32_t i = 0u; i < ABL_CFG_COUNT; i++) {
         abl_draw_config_row(f, ui, i);
     }
 
-    abl_fill_rect(f, 24u, 1244u, panel_w, 2u, ABL_COL_RULE);
-    abl_draw_ascii(f, 24u, 1264u, 2u, ABL_COL_MUTED,
+    abl_fill_rect(f, 24u, (uint32_t)abl_vs(f, 1244), panel_w, 2u, ABL_COL_RULE);
+    abl_draw_ascii(f, 24u, (uint32_t)abl_vs(f, 1264), 2u, ABL_COL_MUTED,
                    "VOL+/-: Move   PWR: Toggle   VOL+&VOL-: Back");
     if (ui && (ui->drawn & ABL_DRAWN_NO_MODERN) != 0u) {
-        abl_draw_ascii(f, 24u, 1312u, 2u, ABL_COL_ORANGE,
+        abl_draw_ascii(f, 24u, (uint32_t)abl_vs(f, 1312), 2u, ABL_COL_ORANGE,
                        "Modern UI unavailable (AMBA v2 missing; bit10 cleared)");
     }
 }
@@ -871,8 +978,9 @@ static void abl_draw_full_screen(const L1ApiTable *api, const AblFb *f, const Ui
     abl_draw_mode_banner(f, ui ? ui->sel : 0u);
 
     /* 3. ABL two-line white hint */
-    abl_draw_ascii(f, 24u, 336u, 3u, ABL_COL_WHITE, "Press volume key to select, and press power");
-    abl_draw_ascii(f, 24u, 384u, 3u, ABL_COL_WHITE, "key to select");
+    abl_draw_ascii(f, 24u, (uint32_t)abl_vs(f, 336), 3u, ABL_COL_WHITE,
+                   "Press volume key to select, and press power");
+    abl_draw_ascii(f, 24u, (uint32_t)abl_vs(f, 384), 3u, ABL_COL_WHITE, "key to select");
 
     /* 4. Lower panel: in-place Boot Config (dlg_open == 2) or Product Info + Boot Reason + DebugLog */
     if (ui && ui->dlg_open == 2u) {
@@ -1093,8 +1201,8 @@ static void abl_execute_mode(const L1ApiTable *api, const AblFb *f, uint32_t sel
         if (sel == 0u) {
             abl_draw_handoff_screen(api, f, LK_HANDOFF_CONTINUE, 0u, 2u);
         } else {
-            abl_fill_rect(f, 0u, 96u, f->w, 204u, ABL_COL_BG);
-            abl_draw_ascii(f, 24u, 166u, 5u, ABL_COL_CYAN, "Executing...");
+            abl_fill_rect(f, 0u, (uint32_t)abl_vs(f, 96), f->w, (uint32_t)abl_vsh(f, 204), ABL_COL_BG);
+            abl_draw_ascii(f, 24u, (uint32_t)abl_vs(f, 166), 5u, ABL_COL_CYAN, "Executing...");
             abl_flush(api, f);
         }
     }
@@ -1104,20 +1212,20 @@ static void abl_execute_mode(const L1ApiTable *api, const AblFb *f, uint32_t sel
     switch (sel) {
         case 0u: /* START -> Normal Android boot (issue one-shot boot_ticket for smart_fbgate) */
             (void)abl_issue_boot_ticket(api);
-            if (api->set_nonrst2) api->set_nonrst2(0u);
-            if (api->mtk_halt) api->mtk_halt(1u, 0u);
+            if (api->set_nonrst2) api->set_nonrst2(SLOT_BOOTMODE_NORMAL);
+            if (api->mtk_halt) api->mtk_halt(SLOT_HALT_RESET_ACTION, SLOT_HALT_RESET_REASON);
             break;
         case 1u: /* Restart bootloader -> Re-enter forged LK fastboot */
-            if (api->set_nonrst2) api->set_nonrst2(1u);
-            if (api->mtk_halt) api->mtk_halt(1u, 0u);
+            if (api->set_nonrst2) api->set_nonrst2(SLOT_BOOTMODE_BOOTLOADER);
+            if (api->mtk_halt) api->mtk_halt(SLOT_HALT_RESET_ACTION, SLOT_HALT_RESET_REASON);
             break;
         case 2u: /* Recovery mode (issue one-shot boot_ticket for smart_fbgate) */
             (void)abl_issue_boot_ticket(api);
-            if (api->set_nonrst2) api->set_nonrst2(2u);
-            if (api->mtk_halt) api->mtk_halt(1u, 0u);
+            if (api->set_nonrst2) api->set_nonrst2(SLOT_BOOTMODE_RECOVERY);
+            if (api->mtk_halt) api->mtk_halt(SLOT_HALT_RESET_ACTION, SLOT_HALT_RESET_REASON);
             break;
         case 3u: /* Power off */
-            if (api->mtk_halt) api->mtk_halt(0u, 0u);
+            if (api->mtk_halt) api->mtk_halt(SLOT_HALT_POWEROFF_ACTION, SLOT_HALT_POWEROFF_REASON);
             break;
         default:
             break;
@@ -1225,13 +1333,9 @@ static uint32_t abl_on_fastboot_logo(const L1ApiTable *api) {
     ui->dlg_choice = 1u; /* safe default: NO, CANCEL */
     ui->drawn = 1u;
     if (api->key_pressed) {
-        ui->last_vol_up = api->key_pressed(ABL_KEY_VOL_UP) ? 1u : 0u;
-        ui->last_vol_dn = api->key_pressed(ABL_KEY_VOL_DN) ? 1u : 0u;
-#if defined(LK_FORGE_RW_EXT)
-        ui->last_pwr_seq = abl_pwr_seq_now(api);  /* snapshot counter (Python parity) */
-#else
-        ui->last_pwr_seq = api->key_pressed(3u) ? 1u : 0u;  /* Y7s adapter boolean */
-#endif
+        ui->last_vol_up = slot_key_vol_up(api);
+        ui->last_vol_dn = slot_key_vol_down(api);
+        ui->last_pwr_seq = slot_key_power(api);
     }
 
     AblFb f;
@@ -1536,25 +1640,16 @@ static uint32_t abl_on_fastboot_tick(const L1ApiTable *api) {
     if (!api->key_pressed) {
         return 0u;
     }
-    uint32_t vu = api->key_pressed(ABL_KEY_VOL_UP) ? 1u : 0u;
-    uint32_t vd = api->key_pressed(ABL_KEY_VOL_DN) ? 1u : 0u;
-#if defined(LK_FORGE_RW_EXT)
-    uint32_t pw = abl_pwr_seq_now(api);  /* monotonic counter: change == press */
-#else
-    uint32_t pw = api->key_pressed(3u) ? 1u : 0u;  /* Y7s adapter boolean */
-#endif
+    uint32_t vu = slot_key_vol_up(api);
+    uint32_t vd = slot_key_vol_down(api);
+    uint32_t pw = slot_key_power(api);
     uint32_t handled = 0u;
 
     if (ui) {
-#if defined(LK_FORGE_RW_EXT)
-        int pw_edge = (pw != ui->last_pwr_seq) ? 1 : 0;
-        int any_key = (vu || vd || pw_edge) ? 1 : 0;
-#else
-        int any_key = (vu || vd || pw) ? 1 : 0;
-        int pw_edge = (pw && !ui->last_pwr_seq) ? 1 : 0;
-#endif
         int vu_edge = (vu && !ui->last_vol_up) ? 1 : 0;
         int vd_edge = (vd && !ui->last_vol_dn) ? 1 : 0;
+        int pw_edge = SLOT_KEY_PWR_EDGE(pw, ui->last_pwr_seq);
+        int any_key = SLOT_KEY_ANY(vu, vd, pw, pw_edge) ? 1 : 0;
 
         int aod_disabled = ((ui->policy_flags & POLICY_FLAG_AOD_DISABLE) != 0u) ? 1 : 0;
 
@@ -1701,11 +1796,7 @@ static uint32_t abl_on_fastboot_tick(const L1ApiTable *api) {
         if (ui) {
             int vu_edge = (vu && !ui->last_vol_up) ? 1 : 0;
             int vd_edge = (vd && !ui->last_vol_dn) ? 1 : 0;
-#if defined(LK_FORGE_RW_EXT)
-            int pw_edge = (pw != ui->last_pwr_seq) ? 1 : 0;
-#else
-            int pw_edge = (pw && !ui->last_pwr_seq) ? 1 : 0;
-#endif
+            int pw_edge = SLOT_KEY_PWR_EDGE(pw, ui->last_pwr_seq);
 
             AblFb f;
             int has_fb = abl_resolve_fb(api, &f);

@@ -54,7 +54,7 @@ When the slot detects an `ANDROID!` (8-byte magic) boot image, it performs three
    - Once the slot returns `1`, the mirror tail-jumps to stock `cmd_continue`, running the native `vendor_boot`, DTBO, bootconfig, cmdline, and `boot_linux_fdt` pipeline with zero flash writes.
 
 > [!NOTE]
-> `handle_fastboot_boot()` in `slot_c/src/slot_universal.c` is a minimal reference skeleton (`api->memalign` + copy only) and does **not** include the full `mblock` / `AvbOps` / `bdev->read` / auto-AVB footer implementation described above.
+> **C-slot implementation (MT6991 route)**: `slot_c/include/slot_ramboot.h` implements the full chain described above (`mblock_alloc` + `vmm_alloc_physical` staging, deferred mapping, auto-AVB footer, `bdev->read` and `AvbOps->get_preloaded_partition` redirection), with platform primitives passed from the MT6991 mirror via `L1ApiExtV2` on `EVT_FASTBOOT_BOOT`. MT6991 has no UEFI firmware yet, so `.efi` payloads fail closed. Legacy ARMv7/Y7s builds keep the minimal `api->memalign` copy path and do not enable this chain.
 
 ---
 
@@ -101,5 +101,6 @@ fastboot boot /path/to/app.efi
   - `python verify/emu_fbboot.py`: verifies `"boot"` registration, fail-closed checks, and `dputc_cb` preservation.
   - `python verify/emu_fbboot_avb.py`: runs 8 test cases (single 32 B shim heap allocation, `mblock_alloc` + `vmm_alloc_physical` staging, `AvbOps->get_preloaded_partition` hit/miss controls, UAF guard, OOM fail-closed, bare-image `AVB0`/`AVBf` synthesis with `stage_size` bound, existing `AVBf` preservation, and oversized bare-image guard).
 - **Hardware verification**: Verified end-to-end on the reference iQOO Z8 for both AVB-signed stock boot images and unsigned bare `boot.img` images, with zero flash writes to `boot_a`.
+- **C-slot route on hardware (MT6991)**: On the OnePlus Ace 5 Ultra (PLC110 / MT6991), the complete chain in `slot_c/include/slot_ramboot.h` was verified with `fastboot boot boot_a.img` (64 MiB image): the device returned `C-SLOT:FBBOOT_OK` and continued the stock boot flow. Only the work slot `lk_a` was written; `boot_a`/`boot_b` were untouched.
 
 For slot policy rules and device setup, see [**Getting Started & Device Porting**](./PORTING.md).

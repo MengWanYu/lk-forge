@@ -5,7 +5,8 @@
 Runs the mandatory self-contained offline checks (zero external disk dependency,
 zero device) plus 1 optional end-to-end pure-stock build + Unicorn lifecycle
 check (EMU_V24) when a local stock base image is configured via .env.local or
-LK_FORGE_STOCK_IMG.
+LK_FORGE_STOCK_IMG. MT6991 checks that need a local baseline print `SKIP:` and
+exit 0; the gate reports them as SKIP (not PASS) when the baseline is absent.
 
 Selection (all additive; a bare `python verify/run_all.py` still runs everything):
   --list              print all check names (with tags / heavy markers) and exit
@@ -55,12 +56,17 @@ CHECKS: list[tuple[str, list[str], frozenset[str], bool]] = [
     ("EMU_WRITE_GUARD", [PY, str(ROOT / "verify" / "emu_write_guard.py")], frozenset(), True),
     ("EMU_ARM32_Y7S", [PY, str(ROOT / "verify" / "emu_arm32_y7s.py")], frozenset({"y7s", "armv7"}), True),
     ("LK32_CTL_TEST", [PY, str(ROOT / "scripts" / "lk32_ctl.py"), "--self-test"], frozenset({"y7s", "armv7"}), False),
+    ("EMU_FBUI_REMOTE", [PY, str(ROOT / "verify" / "emu_fbui_remote.py")], frozenset({"mt6991", "arm64"}), True),
+    ("EMU_MT6991_LOADER", [PY, str(ROOT / "verify" / "emu_mt6991_loader.py")], frozenset({"mt6991", "arm64"}), True),
+    ("EMU_MT6991_FETCH", [PY, str(ROOT / "verify" / "emu_mt6991_fetch.py")], frozenset({"mt6991", "arm64"}), True),
+    ("EMU_MT6991_SLOT_C", [PY, str(ROOT / "verify" / "emu_mt6991_slot_c.py")], frozenset({"mt6991", "arm64"}), True),
 ]
 
 # Device aliases -> tag set (core checks with no tags always run for any device)
 DEVICE_TAGS: dict[str, frozenset[str]] = {
     "z8": frozenset({"z8", "arm64"}),
     "y7s": frozenset({"y7s", "armv7"}),
+    "mt6991": frozenset({"mt6991", "arm64"}),
 }
 
 ALL_NAMES = [c[0] for c in CHECKS] + ["EMU_V24"]
@@ -106,8 +112,16 @@ def _run_cmd(name: str, cmd: list[str], env: dict[str, str]) -> tuple[int, str, 
     return p.returncode, out, dt
 
 
+def _is_skipped_output(code: int, out: str) -> bool:
+    if code != 0:
+        return False
+    return any(line.strip().startswith("SKIP:") for line in out.splitlines())
+
+
 def _print_result(name: str, idx: int, total: int, code: int, out: str, dt: float) -> bool:
     status = "PASS" if code == 0 else "FAIL"
+    if _is_skipped_output(code, out):
+        status = "SKIP"
     print(f"\n[{idx}/{total}] {name}  ({dt:.1f}s)  => {status}")
     for line in out.splitlines():
         print("  " + line)
@@ -226,9 +240,11 @@ def main() -> int:
 
     print("\n" + "=" * 72)
     failed = [n for n, (c, _o, _d) in results.items() if c != 0]
+    skipped = [n for n, (c, o, _d) in results.items() if _is_skipped_output(c, o)]
+    skip_names = skipped + (["EMU_V24"] if v24_skipped else [])
     ran = len(results) + (1 if v24_skipped else 0)
-    passed = len(results) - len(failed)
-    skip_note = f", 1 SKIP (EMU_V24)" if v24_skipped else ""
+    passed = len(results) - len(failed) - len(skipped)
+    skip_note = f", {len(skip_names)} SKIP ({', '.join(skip_names)})" if skip_names else ""
     wall = sum(d for (_c, _o, d) in results.values())
     print(f"RESULT: {passed}/{ran} PASS, {len(failed)} FAIL{skip_note}  (checks sum {wall:.1f}s)")
     if failed:

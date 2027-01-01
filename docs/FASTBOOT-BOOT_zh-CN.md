@@ -54,7 +54,7 @@ Android boot v3/v4 涉及 `vendor_boot`、DTBO、bootconfig 与 AVB 校验；如
    - 槽区返回 `1` 后，镜区直接尾跳原厂 `cmd_continue`，原汁原味地走完原厂 `vendor_boot`、DTBO、bootconfig、命令行与 `boot_linux_fdt` 流程，闪存中的 `boot_a` / `boot_b` 一字节都不会被改写。
 
 > [!NOTE]
-> `slot_c/src/slot_universal.c` 中的 `handle_fastboot_boot()` 是供二次开发参考的最小骨架（仅校验魔数并通过 `api->memalign` 拷贝），**不包含**上述完整的 `mblock` / `AvbOps` / `bdev->read` / 自动 AVB 尾重定向逻辑。
+> **C 槽实现（MT6991 路线）**：`slot_c/include/slot_ramboot.h` 已按上述方案实现完整 RAM 引导链（`mblock_alloc` + `vmm_alloc_physical` 暂存、延迟映射、自动 AVB 尾、`bdev->read` 与 `AvbOps->get_preloaded_partition` 重定向），由 MT6991 镜区在 `EVT_FASTBOOT_BOOT` 中通过 `L1ApiExtV2` 传入平台函数。MT6991 尚无 UEFI 固件，因此 `fastboot boot` 对 `.efi` 载荷 fail-closed。旧 ARMv7/Y7s 构建不启用该链，仍保留 `api->memalign` 的最简拷贝路径。
 
 ---
 
@@ -101,5 +101,6 @@ fastboot boot /path/to/app.efi
   - `python verify/emu_fbboot.py`：验证 `"boot"` 命令注册、非法参数失败闭合，以及转发过程不破坏 `dputc_cb`。
   - `python verify/emu_fbboot_avb.py`：验证 8 组端到端用例（仅 1 次 32 B 垫片堆分配、`mblock_alloc` + `vmm_alloc_physical` 暂存、`AvbOps->get_preloaded_partition` 命中与负控制、UAF 防护、OOM 失败闭合、裸镜像自动合成 `AVB0`/`AVBf` 与 `stage_size` 上界、已有 `AVBf` 逐字节保留、超大裸镜像保护）。
 - **真机表现**：在参考机型 iQOO Z8 上，原厂带 AVB 尾的镜像与无签名裸 `boot.img` 均可通过 `fastboot boot` 正常引导进系统，且实测 `boot_a` 分区零刷写。
+- **C 槽路线真机表现（MT6991）**：在一加 Ace 5 Ultra（PLC110 / MT6991）上，`slot_c/include/slot_ramboot.h` 的完整 RAM 引导链已通过 `fastboot boot boot_a.img`（64 MiB 镜像）实测：设备端返回 `C-SLOT:FBBOOT_OK` 后继续原厂启动流程；全程只写工作槽 `lk_a`，不改写 `boot_a`/`boot_b`。
 
 槽位策略与设备移植步骤请参阅 [**上手与新机型移植手册**](./PORTING_zh-CN.md)。

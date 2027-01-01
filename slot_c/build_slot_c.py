@@ -172,7 +172,7 @@ def profile_defines(profile_path: Path, arch: str) -> tuple[list[str], dict[str,
 # Disable with LK_FORGE_SLOT_C_CACHE=0.
 # ---------------------------------------------------------------------------
 CACHE_DIR = REPO / "out" / "cache" / "slot_c"
-_CACHE_FLAGS_VERSION = "v2"  # v2: --icf=all (armv7 budget)
+_CACHE_FLAGS_VERSION = "v2"  # v2: --icf=all + profile defines in cache key
 
 
 def _cache_enabled() -> bool:
@@ -192,6 +192,10 @@ def _cache_key(arch: str, src: Path, work_part: str, policy_off: int,
                extra_defines: list[str] | None = None) -> str:
     h = hashlib.sha256()
     h.update(f"{arch}|{_CACHE_FLAGS_VERSION}|{work_part}|{policy_off:#x}|{expdb_ring_off:#x}".encode())
+    # Style/profile defines select different bodies (e.g. SLOT_FORCE_CLASSIC).
+    for define in sorted(extra_defines or []):
+        h.update(define.encode())
+        h.update(b"\x00")
     h.update(src.read_bytes())
     for p in sorted((ROOT / "include").rglob("*.h")):
         h.update(p.name.encode())
@@ -336,7 +340,18 @@ def compile_arch(
         f"-DPOLICY_DEFAULT_OFF=0x{policy_off:X}u",
         f"-DSLOT_EXPDB_RING_OFF=0x{expdb_ring_off:X}u",
     ]
-    define_flags.extend(extra_defines or [])
+    for extra in extra_defines or []:
+        if not isinstance(extra, str) or not extra:
+            raise ValueError(f"invalid extra define: {extra!r}")
+        body = extra[2:] if extra.startswith("-D") else extra
+        name = body.split("=", 1)[0]
+        if (
+            not name
+            or not (name[0].isalpha() or name[0] == "_")
+            or not all(ch.isalnum() or ch == "_" for ch in name)
+        ):
+            raise ValueError(f"invalid extra define name: {extra!r}")
+        define_flags.append(f"-D{body}")
 
     # String-valued macros go through a generated header + -include: the MSYS2
     # cygwin clang re-tokenizes argv and mangles quoted -D values (path-like
@@ -421,7 +436,7 @@ def compile_arch(
 
 def _make_bcab(tries_a: int = 1, tries_b: int = 0, *, corrupt_crc: bool = False) -> bytes:
     bcab = bytearray(32)
-    bcab[4:8] = b"\x00BCA"
+    bcab[4:8] = b"BCAB"
     bcab[0x0C] = (tries_a << 4) | 7
     bcab[0x0E] = (tries_b << 4) | 6
     crc = zlib.crc32(bcab[:28]) & 0xFFFFFFFF
