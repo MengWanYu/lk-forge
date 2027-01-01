@@ -38,7 +38,8 @@ from typing import Any, Mapping
 from keystone import KS_ARCH_ARM64, KS_MODE_LITTLE_ENDIAN, Ks
 
 from core.layout import SlotLayout
-from core.slot_policy import DEFAULT_WORK_SLOT, normalize_slot
+from core.policy import CAP_WRITE_GUARD
+from core.slot_policy import DEFAULT_FALLBACK_SLOT, DEFAULT_WORK_SLOT, normalize_slot
 from core.v24_patches import build_boot_slot_ui, _enc_bl
 from core.fetch_patches import strict_hex_parser_src
 
@@ -89,7 +90,10 @@ GETVAR_HANDLER_BIN = 0xB7AC      # stock getvar command handler (starts with pac
 GETVAR_BODY_BIN = 0xB7B0         # stock getvar `sub sp,sp,#0x60` (hooked to BTI C + branch)
 GETVAR_BODY_RESUME_BIN = 0xB7B4  # stock getvar body after the relocated prologue
 GETVAR_ENTRY_BIN = 0x1B30        # callback entry: generic partition-size:<name> fallback
-MEMCMP_BIN = 0x87594
+GUARD_HOOK_BIN = 0xD04C          # share writable-check stub 0xD048: mov w0,#1 -> b guard
+GUARD_ENTRY_BIN = 0x1C10         # Policy-aware write guard entry
+STRNCMP_BIN = 0x87594
+MEMCMP_BIN = STRNCMP_BIN
 LOGO_CALL_BIN = 0x6413C          # bl mt_disp_show_fastboot_logo(0x54)
 LOGO_ORIG_BIN = 0x9F690
 DPUT_HOOK_BIN = 0x86354          # bl 0xD6E08 inside printf putc wrapper 0x86338
@@ -1083,15 +1087,123 @@ s_hex_fmt: .asciz "%llx"
     return bytes(enc)
 
 
+def build_mt6991_write_guard(
+    prof: Mapping[str, Any],
+    *,
+    alias: int = ALIAS,
+    entry_bin: int = GUARD_ENTRY_BIN,
+    work_slot: str = DEFAULT_WORK_SLOT,
+    fallback_slot: str = DEFAULT_FALLBACK_SLOT,
+    policy_off: int = 0xBF0000,
+    crc32_bin: int = CRC32_BIN,
+) -> bytes:
+    """Assemble the POLICY-aware MT6991 write guard entry.
+
+    The stock writable-check stub at bin@0xD048 returns w0=1 for every partition
+    and is called by both cmd_flash and cmd_erase. We hook its `mov w0,#1` at
+    0xD04C with a branch to this entry; callers treat w0=0 as "not writable" and
+    emit the stock fail message.
+
+    Protected partitions: prefix "preloader" (POLICY bit 9) and the declared
+    fallback slot (POLICY bit 8). POLICY is read from work_slot at policy_off;
+    any open/read/magic/CRC failure fails closed (w0=0). Other partitions are
+    allowed immediately.
+    """
+    work_slot = normalize_slot(work_slot)
+    fallback_slot = normalize_slot(fallback_slot)
+    if work_slot == fallback_slot:
+        raise ValueError(f"work_slot and fallback_slot must differ (both {work_slot!r})")
+    s = _sym_va_map(prof, alias)
+    bio_open = s["bio_open_label"]
+    bio_read = s["bio_read"]
+    bio_close = s["bio_close"]
+    src = f"""
+mt6991_guard_entry:
+    stp x29, x30, [sp, #-0x50]!
+    mov x29, sp
+    stp x19, x20, [sp, #0x10]
+    stp x21, x22, [sp, #0x20]
+    mov x19, x0
+    adr x1, s_g_pre
+    mov w2, #9
+    bl #{alias + STRNCMP_BIN}
+    mov w21, #9
+    cbz w0, g_chk
+    mov x0, x19
+    adr x1, s_g_fb
+    mov w2, #{len(fallback_slot) + 1}
+    bl #{alias + STRNCMP_BIN}
+    mov w21, #8
+    cbnz w0, g_allow
+g_chk:
+    adr x0, s_g_work
+    bl #{bio_open}
+    cbz x0, g_block
+    mov x20, x0
+    add x1, sp, #0x30
+    movz x2, #{(policy_off & 0xFFFF)}
+    movk x2, #{(policy_off >> 16) & 0xFFFF}, lsl #16
+    mov w3, #32
+    bl #{bio_read}
+    mov x22, x0
+    mov x0, x20
+    bl #{bio_close}
+    cmp x22, #32
+    b.ne g_block
+    ldr x8, [sp, #0x30]
+    movz x9, #0x4C50
+    movk x9, #0x5943, lsl #16
+    movk x9, #1, lsl #32
+    cmp x8, x9
+    b.ne g_block
+    add x0, sp, #0x30
+    mov w1, #28
+    bl #{alias + crc32_bin}
+    ldr w8, [sp, #0x4C]
+    cmp w0, w8
+    b.ne g_block
+    ldr w8, [sp, #0x38]
+    lsr w8, w8, w21
+    tbz w8, #0, g_allow
+g_block:
+    mov w0, #0
+    b g_done
+g_allow:
+    mov w0, #1
+g_done:
+    ldp x21, x22, [sp, #0x20]
+    ldp x19, x20, [sp, #0x10]
+    ldp x29, x30, [sp], #0x50
+    .word 0xD50323BF                     // autiasp (entry runs after stock paciasp)
+    ret
+    .balign 4
+s_g_pre:  .asciz "preloader"
+s_g_fb:   .asciz "{fallback_slot}"
+s_g_work: .asciz "{work_slot}"
+"""
+    enc, _cnt = _KS.asm(src, alias + entry_bin)
+    if enc is None:
+        raise RuntimeError("failed to assemble mt6991 write guard")
+    return bytes(enc)
+
+
 def emit_mt6991_minimal_patches(
     prof: Mapping[str, Any],
     layout: SlotLayout,
     *,
     work_slot: str = DEFAULT_WORK_SLOT,
+    fallback_slot: str = DEFAULT_FALLBACK_SLOT,
     stock: bytes | None = None,
+    enable_write_guard: bool | None = None,
 ) -> list[dict[str, str]]:
     """Return profile-style [[patch]] dicts for closed-loop A/B + fastboot tick trampoline."""
     work_slot = normalize_slot(work_slot)
+    fallback_slot = normalize_slot(fallback_slot)
+    wg = (
+        bool((prof.get("features") or {}).get("write_guard", True))
+        if enable_write_guard is None
+        else bool(enable_write_guard)
+    )
     s = _sym_va_map(prof)
 
     loader, _logo_off, _tick_off = build_boot_slot_ui(
@@ -1116,7 +1228,9 @@ def emit_mt6991_minimal_patches(
         max_len=CRC32_BIN - CAVE_BIN,
     )
     crc = build_crc32_blob(ALIAS + CRC32_BIN)
-    api = build_mt6991_api_table(prof, layout)
+    api = build_mt6991_api_table(
+        prof, layout, cap_flags=CAP_WRITE_GUARD if wg else 0
+    )
     tick_dispatch = build_mt6991_tick_dispatch(prof)
     ticker_start = build_mt6991_ticker_start(prof)
     ticker_thread = build_mt6991_ticker_thread(prof)
@@ -1130,6 +1244,16 @@ def emit_mt6991_minimal_patches(
     fetch = build_mt6991_fetch_entry(prof)
     fetch_publish = build_mt6991_fetch_publish_entry(prof)
     getvar = build_mt6991_getvar_entry(prof)
+    guard = (
+        build_mt6991_write_guard(
+            prof,
+            work_slot=work_slot,
+            fallback_slot=fallback_slot,
+            policy_off=layout.policy_off,
+        )
+        if wg
+        else b""
+    )
 
     # Layout sanity: entries are packed in address order inside the 0xD9458..0xDA000 cave.
     assert CAVE_BIN + len(loader) <= GATE_ENTRY_BIN, (hex(CAVE_BIN + len(loader)), hex(GATE_ENTRY_BIN))
@@ -1153,8 +1277,11 @@ def emit_mt6991_minimal_patches(
     assert POST_OKAY_DELAY_BIN + len(post_okay) <= GETVAR_ENTRY_BIN, (
         hex(POST_OKAY_DELAY_BIN + len(post_okay)), hex(GETVAR_ENTRY_BIN)
     )
-    assert GETVAR_ENTRY_BIN + len(getvar) <= 0x2000, (
-        hex(GETVAR_ENTRY_BIN + len(getvar)), hex(0x2000)
+    assert GETVAR_ENTRY_BIN + len(getvar) <= GUARD_ENTRY_BIN, (
+        hex(GETVAR_ENTRY_BIN + len(getvar)), hex(GUARD_ENTRY_BIN)
+    )
+    assert GUARD_ENTRY_BIN + len(guard) <= 0x2000, (
+        hex(GUARD_ENTRY_BIN + len(guard)), hex(0x2000)
     )
     assert GATE_ENTRY_BIN + len(gate) <= FBBOOT_REG_BIN, (
         hex(GATE_ENTRY_BIN + len(gate)), hex(FBBOOT_REG_BIN)
@@ -1189,6 +1316,8 @@ def emit_mt6991_minimal_patches(
     fetch_publish_write = _enc_bl(FETCH_PUBLISH_HOOK_BIN, FETCH_PUBLISH_ENTRY_BIN)
     getvar_expect = bytes.fromhex("3f2303d5ff8301d1")  # paciasp; sub sp,sp,#0x60
     getvar_write = bytes.fromhex("5f2403d5") + _enc_b(GETVAR_BODY_BIN, GETVAR_ENTRY_BIN)
+    guard_expect = bytes.fromhex("20008052")  # mov w0,#1
+    guard_write = _enc_b(GUARD_HOOK_BIN, GUARD_ENTRY_BIN)
 
     if stock is not None:
         for name, off, blob in (
@@ -1211,6 +1340,7 @@ def emit_mt6991_minimal_patches(
             ("fetch_entry", FETCH_ENTRY_BIN, fetch),
             ("fetch_publish_entry", FETCH_PUBLISH_ENTRY_BIN, fetch_publish),
             ("getvar_entry", GETVAR_ENTRY_BIN, getvar),
+            ("guard_entry", GUARD_ENTRY_BIN, guard),
         ):
             seg = stock[0x200 + off : 0x200 + off + len(blob)]
             if seg != bytes(len(blob)):
@@ -1237,6 +1367,8 @@ def emit_mt6991_minimal_patches(
             raise ValueError("stock bl continue_state at 0xBAD4 does not match expect_bytes")
         if stock[0x200 + GETVAR_HANDLER_BIN : 0x200 + GETVAR_HANDLER_BIN + 8] != getvar_expect:
             raise ValueError("stock getvar handler prologue at 0xB7AC does not match paciasp/sub")
+        if wg and stock[0x200 + GUARD_HOOK_BIN : 0x200 + GUARD_HOOK_BIN + 4] != guard_expect:
+            raise ValueError("stock writable-check stub at 0xD04C does not match mov w0,#1")
 
     def cave_patch(name: str, off: int, blob: bytes, note: str) -> dict[str, str]:
         return {
@@ -1430,7 +1562,32 @@ def emit_mt6991_minimal_patches(
             getvar,
             f"{len(getvar)} B generic partition-size:<name> getvar via bio_open/bio_close",
         ),
-    ]
+    ] + (
+        [
+            {
+                "name": "mt6991_guard_write_hook",
+                "container": "lk",
+                "body_off": hex(GUARD_HOOK_BIN),
+                "file": hex(GUARD_HOOK_BIN + 0x200),
+                "expect_bytes": guard_expect.hex(),
+                "write_bytes": guard_write.hex(),
+                "note": "shared writable-check stub 0xD048: mov w0,#1 -> b write guard",
+                "feature": "write_guard",
+            },
+            {
+                "name": "mt6991_guard_body",
+                "container": "lk",
+                "body_off": hex(GUARD_ENTRY_BIN),
+                "file": hex(GUARD_ENTRY_BIN + 0x200),
+                "expect_bytes": "00" * len(guard),
+                "write_bytes": guard.hex(),
+                "note": f"{len(guard)} B POLICY-aware write guard (preloader/lk_b, fail-closed)",
+                "feature": "write_guard",
+            },
+        ]
+        if wg
+        else []
+    )
 
 
 __all__ = [
@@ -1449,6 +1606,8 @@ __all__ = [
     "GETVAR_HANDLER_BIN",
     "GETVAR_ENTRY_BIN",
     "GETVAR_BODY_RESUME_BIN",
+    "GUARD_HOOK_BIN",
+    "GUARD_ENTRY_BIN",
     "TICK_INTERVAL_MS",
     "LOGO_ENTRY_BIN",
     "VINIT_CALL_BIN",
@@ -1470,6 +1629,7 @@ __all__ = [
     "build_mt6991_fetch_entry",
     "build_mt6991_fetch_publish_entry",
     "build_mt6991_getvar_entry",
+    "build_mt6991_write_guard",
     "GATE_HOOK_BIN",
     "GATE_ENTRY_BIN",
     "TICKET_HOOK_BIN",
