@@ -34,6 +34,7 @@ from unicorn.arm64_const import (  # noqa: E402
 )
 
 from core.layout import layout_from_profile  # noqa: E402
+from core.fbui_ambient import build_ambient_asset_blob  # noqa: E402
 from core.policy import (  # noqa: E402
     FLAG_DEBUG_LOG,
     FLAG_SLOT_EXEC,
@@ -49,8 +50,9 @@ SCREEN_W = 1272
 SCREEN_H = 1400          # >= 1400 so the Classic debug-log panel is entered
 
 
-def _run_variant(code: bytes, *, style: str, layout) -> None:
+def _run_variant(code: bytes, *, style: str, layout, asset_blob: bytes = b"") -> None:
     policy_off = layout.policy_off
+    asset_off = layout.asset_off
     expdb_ring_off = layout.expdb_ring_off
     expdb_ring_size = layout.expdb_ring_size
     max_pages = expdb_ring_size // 64
@@ -64,6 +66,7 @@ def _run_variant(code: bytes, *, style: str, layout) -> None:
     SENTINEL = BASE + 0x98000
     FB = 0x20000000
     LOG_BASE = 0x30000000
+    ALLOC_BASE = 0x40000000
 
     INFO_STUB = STUB_BASE + 0x00
     KEY_STUB = STUB_BASE + 0x10
@@ -92,6 +95,7 @@ def _run_variant(code: bytes, *, style: str, layout) -> None:
     mu.mem_map(BASE, 0x100000)
     mu.mem_map(FB, fb_map)
     mu.mem_map(LOG_BASE, 0x2000)
+    mu.mem_map(ALLOC_BASE, 0x400000)
     mu.mem_write(BASE, code)
 
     ret = struct.pack("<I", 0xD65F03C0)
@@ -155,7 +159,8 @@ def _run_variant(code: bytes, *, style: str, layout) -> None:
         "next_h": 0x100,
         "keys": {},
         "vol_down": 0,
-        "alloc_ptr": BASE + 0xA0000,
+        "alloc_ptr": ALLOC_BASE,
+        "asset_ok": True,
         "policy_raw": encode_policy(
             flags=FLAG_SLOT_EXEC | FLAG_UI_CLASSIC | FLAG_DEBUG_LOG,
             active_slot=0,
@@ -190,6 +195,13 @@ def _run_variant(code: bytes, *, style: str, layout) -> None:
             blob = b""
             if label == "expdb":
                 blob = bytes(range(64))[:64]
+            elif (
+                label in ("lk_a", "lk_b", "lk")
+                and asset_blob
+                and state.get("asset_ok", True)
+                and asset_off <= off < asset_off + len(asset_blob)
+            ):
+                blob = asset_blob[off - asset_off:][:n]
             elif label in ("lk_a", "lk_b", "lk") and off == policy_off:
                 blob = bytes(state["policy_raw"])[:n]
             if blob:
@@ -299,6 +311,64 @@ def _run_variant(code: bytes, *, style: str, layout) -> None:
     assert call(7, 0x100 + max_pages - 1) == 1 and len(state["infos"]) == 1
     assert call(7, 0x100 + max_pages) == 0 and not state["infos"]
 
+    if style == "ambient" and asset_blob:
+        # Aurora path: a valid SlotUiExt at UiState+SLOT_UI_EXT_OFF + the AMBA pack
+        # on lk_a@asset_off must be accepted by the C slot's asset loader.
+        part_addr = DATA + 0x400
+        model_addr = DATA + 0x420
+        soc_addr = DATA + 0x460
+        mu.mem_write(part_addr, b"lk_a\x00")
+        mu.mem_write(model_addr, b"OnePlus Ace 5 Ultra (PLC110)\x00")
+        mu.mem_write(soc_addr, b"MT6991\x00")
+        ext_addr = UI_STATE + 0x40
+        ext = bytearray(0x48)
+        struct.pack_into("<I", ext, 0x00, 0x3345584C)
+        struct.pack_into("<I", ext, 0x04, 0x48)
+        struct.pack_into("<Q", ext, 0x08, part_addr)
+        struct.pack_into("<I", ext, 0x10, asset_off)
+        struct.pack_into("<Q", ext, 0x18, 0)
+        struct.pack_into("<I", ext, 0x20, 0)
+        struct.pack_into("<I", ext, 0x24, 0)
+        struct.pack_into("<Q", ext, 0x28, model_addr)
+        struct.pack_into("<Q", ext, 0x30, soc_addr)
+        mu.mem_write(ext_addr, bytes(ext))
+        ui = bytearray(64)
+        struct.pack_into("<I", ui, 0x00, 1)
+        struct.pack_into("<I", ui, 0x34, FLAG_SLOT_EXEC)
+        mu.mem_write(UI_STATE, bytes(ui))
+        state["keys"] = {}
+        state["vol_down"] = 0
+        mu.mem_write(pwrseq, struct.pack("<I", 0))
+        rc = call(2, ext_addr)
+        assert rc == 1 and "SLTX-C:AMB_LOGO_OK" in state["infos"], (rc, state["infos"])
+        asset_state = struct.unpack("<I", mu.mem_read(ext_addr + 0x24, 4))[0]
+        asset_cache = struct.unpack("<Q", mu.mem_read(ext_addr + 0x18, 8))[0]
+        assert asset_state == 1 and asset_cache != 0, (asset_state, hex(asset_cache))
+        print(
+            f"[PASS] MT6991 C slot ({style}): SlotUiExt + AMBA load -> Aurora logo "
+            f"(asset_state={asset_state}, {len(asset_blob)} B pack)"
+        )
+
+        # Negative control: missing AMBA pack must fall back to the Classic logo.
+        state["asset_ok"] = False
+        ext2 = bytearray(ext)
+        ext2[0x18:0x20] = bytes(8)
+        ext2[0x20:0x24] = bytes(4)
+        ext2[0x24:0x28] = bytes(4)
+        mu.mem_write(ext_addr, bytes(ext2))
+        ui = bytearray(64)
+        struct.pack_into("<I", ui, 0x00, 1)
+        struct.pack_into("<I", ui, 0x34, FLAG_SLOT_EXEC)
+        mu.mem_write(UI_STATE, bytes(ui))
+        rc = call(2, ext_addr)
+        assert rc == 1 and "SLTX-C:LOGO_OK" in state["infos"], (rc, state["infos"])
+        drawn = struct.unpack("<I", mu.mem_read(UI_STATE + 0x1C, 4))[0]
+        assert (drawn & 0xF) == 1, hex(drawn)
+        print(
+            f"[PASS] MT6991 C slot ({style}): missing AMBA -> Classic fallback "
+            f"(drawn={drawn & 0xF})"
+        )
+
     print(
         f"[PASS] MT6991 C slot ({style}): GD/stride, keys, policy 0x{policy_off:X}, "
         f"expdb {max_pages} pages, log-header decode"
@@ -314,9 +384,10 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     prof = load_profile(a.profile)
     layout = layout_from_profile(prof)
+    asset_blob = build_ambient_asset_blob()
     for style in ("ambient", "pro"):
         code = build_slot_c_body(prof, style=style, work_slot="lk_a")
-        _run_variant(code, style=style, layout=layout)
+        _run_variant(code, style=style, layout=layout, asset_blob=asset_blob)
     print("MT6991 SLOT_C EMU: PASS (ambient + pro)")
     return 0
 

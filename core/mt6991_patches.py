@@ -28,7 +28,9 @@ redirects to notify_enter_fastboot (fail-closed);
 (b) reboot-fastboot/recovery set_nonrst2(2) dispatches EVT_ISSUE_TICKET;
 (c) the fastboot 'boot' command is registered and forwards EVT_FASTBOOT_BOOT
 with (dl_base, dl_size), then tails to the stock continue handler;
-(d) the gate allow path dispatches EVT_BOOT_BANNER(4) with the stock boot_mode;
+(d) the gate allow path dispatches EVT_BOOT_BANNER(4) via SlotUiExt.ui_sub_sel
+    (stock boot_mode | one-shot-ticket flag in bit8); the VINIT/LOGO hooks also
+    route through wrappers that initialize SlotUiExt and pass it in x4;
 (e) download/flash/erase wrappers emit EVT_USB_STATUS(8), and the normal download
 usb_read call site is chunked for throttled progress events.
 
@@ -43,6 +45,7 @@ from keystone import KS_ARCH_ARM64, KS_MODE_LITTLE_ENDIAN, Ks
 
 from core.layout import SlotLayout
 from core.policy import CAP_WRITE_GUARD
+from core.slot_c_build import slot_c_ui_ext_off_from_profile
 from core.slot_policy import DEFAULT_FALLBACK_SLOT, DEFAULT_WORK_SLOT, normalize_slot
 from core.v24_patches import build_boot_slot_ui, _enc_bl
 from core.fetch_patches import strict_hex_parser_src
@@ -78,6 +81,13 @@ TICKET_ENTRY_BIN = 0xD9F1C
 CRC32_BIN = 0xD9F74
 FETCH_PUBLISH_ENTRY_BIN = 0xD9FBC
 TICK_INTERVAL_MS = 50
+
+# SlotUiExt initialization + event wrappers: the free tail of the verified
+# 0x1788..0x2000 text cave (after usb_read_progress, which ends at 0x1E0C).
+VINIT_WRAP_BIN = 0x1E10
+LOGO_EXT_WRAP_BIN = 0x1E40
+UI_EXT_INIT_BIN = 0x1E70
+SLOT_UI_EXT_CAVE_END = 0x2000
 
 VINIT_CALL_BIN = 0x3930
 VINIT_ORIG_BIN = 0x46890
@@ -252,12 +262,15 @@ def build_mt6991_tick_dispatch(
     *,
     alias: int = ALIAS,
     api_tbl_bin: int = API_TBL_BIN,
+    ui_ext_off: int | None = None,
 ) -> bytes:
     """USB-independent fastboot tick body: WDT pet + PMIC key edge + EVT_FASTBOOT_TICK."""
     s = _sym_va_map(prof, alias)
     ui_state = s["ui_state"]
     key_pressed = s["key_pressed"]
     pwr_seq = s["pwr_seq_ptr"]
+    if ui_ext_off is None:
+        ui_ext_off = slot_c_ui_ext_off_from_profile(prof)
     src = f"""
 mt6991_tick_dispatch:
     stp x29, x30, [sp, #-0x40]!
@@ -292,6 +305,7 @@ td_pwr_done:
     adrp x2, #{(alias + api_tbl_bin) & ~0xFFF}
     add  x2, x2, #{api_tbl_bin & 0xFFF}
     mov  w3, #3
+    add  x4, x20, #{ui_ext_off}
     blr  x9
 td_done:
     ldr  x22, [sp, #0x20]
@@ -578,6 +592,7 @@ mt6991_gate_entry:
     str x23, [sp, #0x30]
     mov x19, x0                          // preserve notify object
     mov x20, x1                          // preserve notify arg
+    str wzr, [sp, #0x58]                 // ticket-used flag for EVT_BOOT_BANNER
 
     // AEE/WDT panic catch: stock get_boot_reason() (bin@0x1A4F8) reads this
     // global; ram_console is the stock valid+0 / wdt_status+4 / exp_type+0xC
@@ -648,6 +663,8 @@ gate_boot_reason_ok:
     bl #{bio_close}
     cmp x23, #32
     b.ne gate_fb_restore
+    mov w8, #1
+    str w8, [sp, #0x58]                  // one-shot ticket was consumed
     b gate_allow
 
 gate_check_auto:
@@ -669,6 +686,7 @@ gate_fb_restore:
     b #{alias + NOTIFY_FB_BIN}
 
 gate_allow:
+    ldr w0, [sp, #0x58]                  // ticket-used -> SlotUiExt.ui_sub_sel bit8
     bl #{alias + banner_bin}             // EVT_BOOT_BANNER(4) before notify_boot_linux
     mov x0, x19
     mov x1, x20
@@ -717,7 +735,7 @@ mt6991_ticket_entry:
     adrp x2, #{(alias + api_tbl_bin) & ~0xFFF}
     add  x2, x2, #{api_tbl_bin & 0xFFF}
     mov  w3, #6                          // EVT_ISSUE_TICKET
-    mov  w4, w19                         // arg = reboot mode (2)
+    mov  x4, xzr                         // arg = NULL -> default work partition name
     blr  x9
 ticket_done:
     ldr x19, [sp, #0x10]
@@ -1827,8 +1845,9 @@ def build_mt6991_banner_dispatch(
     alias: int = ALIAS,
     entry_bin: int = BANNER_DISPATCH_BIN,
     api_tbl_bin: int = API_TBL_BIN,
+    ui_ext_off: int | None = None,
 ) -> bytes:
-    """Dispatch EVT_BOOT_BANNER(4) with the stock boot_mode global as x4.
+    """Dispatch EVT_BOOT_BANNER(4) via SlotUiExt.ui_sub_sel = boot_mode | ticket<<8.
 
     boot_mode lives at boot_reason_ptr+4 (matches stock getter bin@0x1A50C).
     No-op when UI_STATE.loaded != 1 or the resident slot entry is absent.
@@ -1837,13 +1856,19 @@ def build_mt6991_banner_dispatch(
     ui_state = s["ui_state"]
     boot_mode = s["boot_reason_ptr"] + 4
     api_tbl = alias + api_tbl_bin
+    if ui_ext_off is None:
+        ui_ext_off = slot_c_ui_ext_off_from_profile(prof)
     src = f"""
 mt6991_boot_banner_dispatch:
     stp x29, x30, [sp, #-0x30]!
     mov x29, sp
+    str w0, [sp, #0x10]                  // ticket-used flag from gate_allow
     adrp x9, #{boot_mode & ~0xFFF}
     add x9, x9, #{boot_mode & 0xFFF}
-    ldr w4, [x9]
+    ldr w11, [x9]                        // stock boot_mode
+    ldr w0, [sp, #0x10]
+    and w0, w0, #1
+    orr w11, w11, w0, lsl #8
     adrp x9, #{ui_state & ~0xFFF}
     add x9, x9, #{ui_state & 0xFFF}
     ldr w8, [x9, #0x00]
@@ -1854,10 +1879,17 @@ mt6991_boot_banner_dispatch:
     ldr x0, [x9, #0x20]
     cbz x0, bd_ret
     ldr w1, [x9, #0x30]
+    add x9, x9, #{ui_ext_off}
+    str w11, [x9, #0x3C]                 // SlotUiExt.ui_sub_sel
+    mov x4, x9                           // x4 = SlotUiExt*
     adrp x2, #{api_tbl & ~0xFFF}
     add x2, x2, #{api_tbl & 0xFFF}
     mov w3, #4
     blr x10
+    adrp x9, #{ui_state & ~0xFFF}
+    add x9, x9, #{ui_state & 0xFFF}
+    add x9, x9, #{ui_ext_off}
+    str wzr, [x9, #0x3C]                 // leave ui_sub_sel = 0 (Y7s convention)
 bd_ret:
     ldp x29, x30, [sp], #0x30
     ret
@@ -1967,6 +1999,119 @@ urp_out:
     return bytes(enc)
 
 
+def _asm_byte_label(label: str, text: str) -> str:
+    data = text.encode("utf-8") + b"\x00"
+    return f"{label}: .byte " + ", ".join(f"0x{b:02x}" for b in data)
+
+
+def build_mt6991_slot_ui_cave(
+    prof: Mapping[str, Any],
+    layout: SlotLayout,
+    *,
+    work_slot: str = DEFAULT_WORK_SLOT,
+    alias: int = ALIAS,
+) -> bytes:
+    """Build the SlotUiExt (LXE3) init routine plus VINIT/LOGO wrappers.
+
+    The blob occupies the free tail (0x1E10..0x2000) of the verified text cave
+    shared with the ticker/tick code.  The VINIT hook enters the new wrapper,
+    which initializes SlotUiExt at UiState + [slot_c].ui_ext_off and then jumps
+    to the shared slot loader.  The LOGO hook enters the logo wrapper, which
+    passes the SlotUiExt pointer in x4 and tails to the existing logo entry.
+    """
+    work_slot = normalize_slot(work_slot)
+    s = _sym_va_map(prof, alias)
+    ui_state = s["ui_state"]
+    ui_ext_off = slot_c_ui_ext_off_from_profile(prof)
+    dev = prof.get("device") or {}
+    soc = prof.get("soc") or {}
+    model = str(dev.get("model") or "LK Device")
+    soc_name = str(soc.get("name") or dev.get("soc") or "MT6991")
+    src_vinit = f"""
+mt6991_vinit_wrap:
+    stp x29, x30, [sp, #-0x10]!
+    bl #{alias + UI_EXT_INIT_BIN}
+    ldp x29, x30, [sp], #0x10
+    b #{alias + CAVE_BIN}
+"""
+    src_logo = f"""
+mt6991_logo_ext_wrap:
+    adrp x9, #{ui_state & ~0xFFF}
+    add  x9, x9, #{ui_state & 0xFFF}
+    add  x4, x9, #{ui_ext_off}
+    b #{alias + LOGO_ENTRY_BIN}
+"""
+    src_init = f"""
+mt6991_slot_ui_ext_init:
+    adrp x9, #{ui_state & ~0xFFF}
+    add  x9, x9, #{ui_state & 0xFFF}
+    add  x9, x9, #{ui_ext_off}
+    ldr  w10, [x9, #0x00]
+    movz w11, #0x584C
+    movk w11, #0x3345, lsl #16
+    cmp  w10, w11
+    b.ne suie_write
+    ldr  w10, [x9, #0x04]
+    cmp  w10, #0x48
+    b.eq suie_ret
+suie_write:
+    movz w11, #0x584C
+    movk w11, #0x3345, lsl #16
+    str  w11, [x9, #0x00]
+    mov  w11, #0x48
+    str  w11, [x9, #0x04]
+    adr  x11, suie_part
+    str  x11, [x9, #0x08]
+    movz w11, #{(layout.asset_off & 0xFFFF)}
+    movk w11, #{((layout.asset_off >> 16) & 0xFFFF)}, lsl #16
+    str  w11, [x9, #0x10]
+    str  xzr, [x9, #0x18]
+    str  wzr, [x9, #0x20]
+    str  wzr, [x9, #0x24]
+    adr  x11, suie_model
+    str  x11, [x9, #0x28]
+    adr  x11, suie_soc
+    str  x11, [x9, #0x30]
+    str  wzr, [x9, #0x38]
+    str  wzr, [x9, #0x3C]
+    str  wzr, [x9, #0x40]
+suie_ret:
+    ret
+    .balign 4
+{_asm_byte_label("suie_part", work_slot)}
+{_asm_byte_label("suie_model", model)}
+{_asm_byte_label("suie_soc", soc_name)}
+"""
+    enc, _ = _KS.asm(src_vinit, alias + VINIT_WRAP_BIN)
+    if enc is None:
+        raise RuntimeError("failed to assemble mt6991 vinit wrapper")
+    vinit_wrap = bytes(enc)
+    enc, _ = _KS.asm(src_logo, alias + LOGO_EXT_WRAP_BIN)
+    if enc is None:
+        raise RuntimeError("failed to assemble mt6991 logo wrapper")
+    logo_wrap = bytes(enc)
+    enc, _ = _KS.asm(src_init, alias + UI_EXT_INIT_BIN)
+    if enc is None:
+        raise RuntimeError("failed to assemble mt6991 SlotUiExt init")
+    ui_init = bytes(enc)
+    if len(vinit_wrap) > LOGO_EXT_WRAP_BIN - VINIT_WRAP_BIN:
+        raise RuntimeError("mt6991 vinit wrapper overlaps logo wrapper")
+    if len(logo_wrap) > UI_EXT_INIT_BIN - LOGO_EXT_WRAP_BIN:
+        raise RuntimeError("mt6991 logo wrapper overlaps SlotUiExt init")
+    if UI_EXT_INIT_BIN + len(ui_init) > SLOT_UI_EXT_CAVE_END:
+        raise RuntimeError(
+            f"mt6991 SlotUiExt init ends at 0x{UI_EXT_INIT_BIN + len(ui_init):X} past 0x{SLOT_UI_EXT_CAVE_END:X}"
+        )
+    total = UI_EXT_INIT_BIN + len(ui_init) - VINIT_WRAP_BIN
+    blob = bytearray(total)
+    blob[0:len(vinit_wrap)] = vinit_wrap
+    off = LOGO_EXT_WRAP_BIN - VINIT_WRAP_BIN
+    blob[off:off + len(logo_wrap)] = logo_wrap
+    off = UI_EXT_INIT_BIN - VINIT_WRAP_BIN
+    blob[off:off + len(ui_init)] = ui_init
+    return bytes(blob)
+
+
 def emit_mt6991_minimal_patches(
     prof: Mapping[str, Any],
     layout: SlotLayout,
@@ -2007,6 +2152,7 @@ def emit_mt6991_minimal_patches(
         page_walk=True,
         max_len=CRC32_BIN - CAVE_BIN,
     )
+    slot_ui_cave = build_mt6991_slot_ui_cave(prof, layout, work_slot=work_slot)
     crc = build_crc32_blob(ALIAS + CRC32_BIN)
     api = build_mt6991_api_table(
         prof, layout, cap_flags=CAP_WRITE_GUARD if wg else 0
@@ -2094,6 +2240,12 @@ def emit_mt6991_minimal_patches(
     assert USB_READ_PROGRESS_BIN + len(usb_progress) <= 0x2000, (
         hex(USB_READ_PROGRESS_BIN + len(usb_progress)), hex(0x2000)
     )
+    assert USB_READ_PROGRESS_BIN + len(usb_progress) <= VINIT_WRAP_BIN, (
+        hex(USB_READ_PROGRESS_BIN + len(usb_progress)), hex(VINIT_WRAP_BIN)
+    )
+    assert VINIT_WRAP_BIN + len(slot_ui_cave) <= SLOT_UI_EXT_CAVE_END, (
+        hex(VINIT_WRAP_BIN + len(slot_ui_cave)), hex(SLOT_UI_EXT_CAVE_END)
+    )
     assert GATE_ENTRY_BIN + len(gate) <= FETCH_ENTRY_BIN, (
         hex(GATE_ENTRY_BIN + len(gate)), hex(FETCH_ENTRY_BIN)
     )
@@ -2106,13 +2258,13 @@ def emit_mt6991_minimal_patches(
     assert FETCH_PUBLISH_ENTRY_BIN + len(fetch_publish) <= 0xDA000, hex(FETCH_PUBLISH_ENTRY_BIN + len(fetch_publish))
 
     hook_expect = _enc_bl(VINIT_CALL_BIN, VINIT_ORIG_BIN)
-    hook_write = _enc_bl(VINIT_CALL_BIN, CAVE_BIN)
+    hook_write = _enc_bl(VINIT_CALL_BIN, VINIT_WRAP_BIN)
     ticker_expect = _enc_bl(USB_INIT_PHY_CALL_BIN, USB_INIT_PHY_ORIG_BIN)
     ticker_write = _enc_bl(USB_INIT_PHY_CALL_BIN, TICKER_START_BIN)
     post_okay_expect = _enc_bl(0xBAD4, FASTBOOT_CONTINUE_STATE_BIN)
     post_okay_write = _enc_bl(0xBAD4, POST_OKAY_DELAY_BIN)
     logo_expect = _enc_bl(LOGO_CALL_BIN, LOGO_ORIG_BIN)
-    logo_write = _enc_bl(LOGO_CALL_BIN, LOGO_ENTRY_BIN)
+    logo_write = _enc_bl(LOGO_CALL_BIN, LOGO_EXT_WRAP_BIN)
     dput_expect = _enc_bl(DPUT_HOOK_BIN, DPUT_ORIG_BIN)
     dput_write = _enc_bl(DPUT_HOOK_BIN, DPUT_ENTRY_BIN)
     gate_expect = _enc_bl(GATE_HOOK_BIN, NOTIFY_LINUX_BIN)
@@ -2167,6 +2319,7 @@ def emit_mt6991_minimal_patches(
             ("usb_download_wrap", USB_DOWNLOAD_WRAP_BIN, usb_download),
             ("banner_dispatch", BANNER_DISPATCH_BIN, banner),
             ("usb_read_progress", USB_READ_PROGRESS_BIN, usb_progress),
+            ("slot_ui_ext_cave", VINIT_WRAP_BIN, slot_ui_cave),
         ):
             seg = stock[0x200 + off : 0x200 + off + len(blob)]
             if seg != bytes(len(blob)):
@@ -2467,6 +2620,12 @@ def emit_mt6991_minimal_patches(
             USB_READ_PROGRESS_BIN,
             usb_progress,
             f"{len(usb_progress)} B chunked usb_read progress wrapper (2 MiB, 150 ms throttle)",
+        ),
+        cave_patch(
+            "mt6991_slot_ui_ext_cave",
+            VINIT_WRAP_BIN,
+            slot_ui_cave,
+            f"{len(slot_ui_cave)} B SlotUiExt init + VINIT/LOGO wrappers",
         ),
         cave_patch(
             "mt6991_boot_banner_dispatch",

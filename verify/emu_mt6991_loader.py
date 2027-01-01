@@ -31,7 +31,12 @@ Fastboot tick wait wrapper (bin@0xE534 event_wait call -> tick entry):
 Fastboot logo trampoline (bin@0x6413C -> logo entry):
  14. loaded=1, slot returns 1 -> EVT_FASTBOOT_LOGO (w3=2), stock logo skipped
  15. loaded=1, slot returns 0 -> stock logo called with original w0=0x54
- 16. loaded=2 -> no slot call, stock logo called with original w0=0x54
+16. loaded=2 -> no slot call, stock logo called with original w0=0x54
+
+SlotUiExt init + VINIT/LOGO wrappers (bin@0x1E10..):
+  - VINIT hook -> wrapper -> init -> shared loader; LOGO hook -> wrapper (x4=ext) -> logo entry
+  - init fills LXE3 magic/size, lk_a, asset_off, model/SoC strings, and is idempotent
+  - tick/logo/banner slot calls carry x4 = UiState + [slot_c].ui_ext_off
 
 dputc dispatcher (bin@0x86354 bl 0xD6E08 -> dputc entry):
  17. loaded!=1 -> stock console write replayed, callback untouched/not called
@@ -71,6 +76,7 @@ from core.bdevmap import bdev_layout_from_profile
 from core.fbui_pro import build_fbui_pro_module
 from core.fastbootcfg import fastboot_stage_layout_from_profile
 from core.fbui_pro_parts.symbols import FbuiProSymbols
+from core.slot_c_build import slot_c_ui_ext_off_from_profile
 from core.mt6991_patches import (
     emit_mt6991_minimal_patches,
     ALIAS,
@@ -91,6 +97,11 @@ from core.mt6991_patches import (
     THREAD_RESUME_BIN,
     EVENT_INIT_BIN,
     LOGO_ENTRY_BIN,
+    LOGO_EXT_WRAP_BIN,
+    VINIT_WRAP_BIN,
+    UI_EXT_INIT_BIN,
+    VINIT_CALL_BIN,
+    LOGO_CALL_BIN,
     DPUT_ENTRY_BIN,
     DPUT_ORIG_BIN,
     GATE_ENTRY_BIN,
@@ -152,6 +163,7 @@ except Exception as exc:  # pragma: no cover
 PROFILE = ROOT / "profiles/devices/oneplus/ace-5-ultra/fw/plc110-16.0.8.300.toml"
 BASE_ENV = ("LK_FORGE_MT6991_BASE",)
 DEFAULT_BASE = ROOT / "out/mt6991/base/lk_acc5u_universal.img"
+_UI_EXT_OFF = slot_c_ui_ext_off_from_profile(load_profile(PROFILE))
 
 STUB_DRV_VIDEO_INIT = 0x46890
 STUB_BIO_OPEN = 0x84318
@@ -366,7 +378,7 @@ def run_case(
     uc.reg_write(UC_ARM64_REG_SP, sp)
     uc.reg_write(UC_ARM64_REG_X30, SENTINEL)
     try:
-        uc.emu_start(ALIAS + CAVE_BIN, 0, timeout=0, count=2000000)
+        uc.emu_start(ALIAS + VINIT_WRAP_BIN, 0, timeout=0, count=2000000)
     except Exception as exc:
         raise RuntimeError(f"unicorn error at PC=0x{uc.reg_read(UC_ARM64_REG_PC):X}: {exc}")
     ui = bytes(uc.mem_read(ALIAS + UI_STATE_BIN, 0x40))
@@ -492,7 +504,8 @@ def run_ticker_thread_case(forged: bytes, *, loaded: int, ticks: int = 2, paused
         if address == ARENA_VA:
             st["slot"] += 1
             st["slot_args"].append((uc.reg_read(UC_ARM64_REG_X0), uc.reg_read(UC_ARM64_REG_X1) & 0xFFFFFFFF,
-                                     uc.reg_read(UC_ARM64_REG_X2), uc.reg_read(UC_ARM64_REG_X3) & 0xFFFFFFFF))
+                                     uc.reg_read(UC_ARM64_REG_X2), uc.reg_read(UC_ARM64_REG_X3) & 0xFFFFFFFF,
+                                     uc.reg_read(UC_ARM64_REG_X4)))
             return
         if address == ALIAS + WDT_PET_BIN:
             st["wdt_pet"] += 1
@@ -545,6 +558,7 @@ def run_logo_case(forged: bytes, *, loaded: int, slot_ret: int, slot_base: int =
                 uc.reg_read(UC_ARM64_REG_X1) & 0xFFFFFFFF,
                 uc.reg_read(UC_ARM64_REG_X2),
                 uc.reg_read(UC_ARM64_REG_X3) & 0xFFFFFFFF,
+                uc.reg_read(UC_ARM64_REG_X4),
             ))
             return
         if address == ALIAS + STUB_LOGO_ORIG:
@@ -562,7 +576,7 @@ def run_logo_case(forged: bytes, *, loaded: int, slot_ret: int, slot_base: int =
                          UC_ARM64_REG_X22, UC_ARM64_REG_X23, UC_ARM64_REG_X24), REG_GUARD):
         uc.reg_write(reg, val)
     try:
-        uc.emu_start(ALIAS + LOGO_ENTRY_BIN, 0, timeout=0, count=100000)
+        uc.emu_start(ALIAS + LOGO_EXT_WRAP_BIN, 0, timeout=0, count=100000)
     except Exception as exc:
         raise RuntimeError(f"logo unicorn error at PC=0x{uc.reg_read(UC_ARM64_REG_PC):X}: {exc}")
     ui_out = bytes(uc.mem_read(ALIAS + UI_STATE_BIN, 0x40))
@@ -581,6 +595,79 @@ def run_logo_case(forged: bytes, *, loaded: int, slot_ret: int, slot_base: int =
             struct.unpack_from("<I", ui_out, 0x30)[0],
         ),
     }
+
+
+def run_slot_ui_ext_case(forged: bytes):
+    """Run the SlotUiExt init routine and check field/string/idempotence behavior."""
+    uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    uc.mem_map(ALIAS, MAP_SIZE)
+    uc.mem_write(ALIAS, forged[0x200:0x200 + MAP_SIZE])
+    uc.mem_map(STACK_VA, STACK_SIZE)
+    uc.mem_map(SENTINEL, 0x1000)
+    uc.mem_write(SENTINEL, bytes.fromhex("000020d4"))
+    base = ALIAS + UI_STATE_BIN + _UI_EXT_OFF
+    uc.mem_write(base, bytes(0x48))
+    st = {"returned": False}
+
+    def hook(uc, address, size, _ud):
+        if address == SENTINEL:
+            st["returned"] = True
+            uc.emu_stop()
+
+    uc.hook_add(UC_HOOK_CODE, hook)
+
+    def run_once() -> bool:
+        st["returned"] = False
+        uc.reg_write(UC_ARM64_REG_SP, STACK_VA + STACK_SIZE - 0x1000)
+        uc.reg_write(UC_ARM64_REG_X30, SENTINEL)
+        uc.emu_start(ALIAS + UI_EXT_INIT_BIN, 0, timeout=0, count=10000)
+        return st["returned"]
+
+    def rd32(raw: bytes, off: int) -> int:
+        return struct.unpack_from("<I", raw, off)[0]
+
+    def rd64(raw: bytes, off: int) -> int:
+        return struct.unpack_from("<Q", raw, off)[0]
+
+    def cstr(ptr: int) -> str:
+        return bytes(uc.mem_read(ptr, 64)).split(b"\x00", 1)[0].decode("utf-8", "replace")
+
+    first = run_once()
+    raw = bytes(uc.mem_read(base, 0x48))
+    info = {
+        "returned": first,
+        "magic": rd32(raw, 0x00),
+        "size": rd32(raw, 0x04),
+        "part": cstr(rd64(raw, 0x08)),
+        "asset_off": rd32(raw, 0x10),
+        "cache": rd64(raw, 0x18),
+        "cache_len": rd32(raw, 0x20),
+        "asset_state": rd32(raw, 0x24),
+        "model": cstr(rd64(raw, 0x28)),
+        "soc": cstr(rd64(raw, 0x30)),
+        "ui_screen": rd32(raw, 0x38),
+        "ui_sub_sel": rd32(raw, 0x3C),
+        "ui_flags": rd32(raw, 0x40),
+    }
+    # A second call must be idempotent and preserve runtime asset state / menu fields.
+    uc.mem_write(base + 0x18, struct.pack("<Q", 0x12345678))
+    uc.mem_write(base + 0x20, struct.pack("<I", 0x55))
+    uc.mem_write(base + 0x24, struct.pack("<I", 1))
+    uc.mem_write(base + 0x38, struct.pack("<I", 3))
+    uc.mem_write(base + 0x3C, struct.pack("<I", 4))
+    uc.mem_write(base + 0x40, struct.pack("<I", 0xFF))
+    second = run_once()
+    raw2 = bytes(uc.mem_read(base, 0x48))
+    info["returned"] = first and second
+    info["idem_ok"] = (
+        rd64(raw2, 0x18) == 0x12345678
+        and rd32(raw2, 0x20) == 0x55
+        and rd32(raw2, 0x24) == 1
+        and rd32(raw2, 0x38) == 3
+        and rd32(raw2, 0x3C) == 4
+        and rd32(raw2, 0x40) == 0xFF
+    )
+    return info
 
 
 def run_dputc_case(
@@ -713,8 +800,10 @@ def run_gate_case(
         struct.pack_into("<Q", ui, 0x28, GATE_SLOT_STUB_VA)
         struct.pack_into("<I", ui, 0x30, 0x1234)
     uc.mem_write(ALIAS + UI_STATE_BIN, bytes(ui))
+    uc.mem_write(ALIAS + UI_STATE_BIN + _UI_EXT_OFF, bytes(0x48))
     st = {"open": 0, "read": 0, "write": 0, "close": 0, "writes": [],
-          "notify_linux": [], "notify_fb": [], "slot_calls": [], "returned": False}
+          "notify_linux": [], "notify_fb": [], "slot_calls": [], "sub_sels": [],
+          "returned": False}
 
     def hook(uc, address, size, _ud):
         if address == SENTINEL:
@@ -722,13 +811,15 @@ def run_gate_case(
             uc.emu_stop()
             return
         if address == GATE_SLOT_STUB_VA:
+            x4 = uc.reg_read(UC_ARM64_REG_X4)
             st["slot_calls"].append((
                 uc.reg_read(UC_ARM64_REG_X0),
                 uc.reg_read(UC_ARM64_REG_X1) & 0xFFFFFFFF,
                 uc.reg_read(UC_ARM64_REG_X2),
                 uc.reg_read(UC_ARM64_REG_X3) & 0xFFFFFFFF,
-                uc.reg_read(UC_ARM64_REG_X4) & 0xFFFFFFFF,
+                x4,
             ))
+            st["sub_sels"].append(struct.unpack_from("<I", uc.mem_read(x4 + 0x3C, 4))[0])
             uc.reg_write(UC_ARM64_REG_X0, 1)
             uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
             return
@@ -792,7 +883,8 @@ def run_gate_case(
         raise RuntimeError(f"gate unicorn error at PC=0x{uc.reg_read(UC_ARM64_REG_PC):X}: {exc}")
     regs = [uc.reg_read(r) for r in (UC_ARM64_REG_X19, UC_ARM64_REG_X20, UC_ARM64_REG_X21,
                                      UC_ARM64_REG_X22, UC_ARM64_REG_X23)]
-    return {**st, "regs_ok": regs == guards}
+    ext_sub = struct.unpack_from("<I", uc.mem_read(ALIAS + UI_STATE_BIN + _UI_EXT_OFF + 0x3C, 4))[0]
+    return {**st, "regs_ok": regs == guards, "ext_sub_after": ext_sub}
 
 
 def run_ticket_case(forged: bytes, *, loaded: int):
@@ -1467,6 +1559,41 @@ def main() -> int:
     print(f"  [{'PASS' if passed else 'FAIL'}] TTBR1 invalid entry: {detail}")
     ok = ok and passed
 
+    # ---- SlotUiExt init + VINIT/LOGO wrappers -----------------------------------
+    ext = run_slot_ui_ext_case(forged)
+    passed = (
+        ext["returned"] and ext["magic"] == 0x3345584C and ext["size"] == 0x48
+        and ext["part"] == "lk_a"
+        and ext["model"] == "OnePlus Ace 5 Ultra (PLC110)"
+        and ext["soc"] == "MT6991"
+        and ext["asset_off"] == layout.asset_off
+        and ext["cache"] == 0 and ext["cache_len"] == 0 and ext["asset_state"] == 0
+        and ext["ui_screen"] == 0 and ext["ui_sub_sel"] == 0 and ext["ui_flags"] == 0
+        and ext["idem_ok"]
+    )
+    detail = (
+        f"magic=0x{ext['magic']:08X} size=0x{ext['size']:X} part={ext['part']} "
+        f"model={ext['model']!r} soc={ext['soc']} asset_off=0x{ext['asset_off']:X} "
+        f"idem={ext['idem_ok']} returned={ext['returned']}"
+    )
+    print(f"  [{'PASS' if passed else 'FAIL'}] SlotUiExt init + idempotence: {detail}")
+    ok = ok and passed
+
+    md_ext = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+    vhook = next(iter(md_ext.disasm(
+        forged[0x200 + VINIT_CALL_BIN:0x200 + VINIT_CALL_BIN + 4], VINIT_CALL_BIN)))
+    vw = list(md_ext.disasm(
+        forged[0x200 + VINIT_WRAP_BIN:0x200 + VINIT_WRAP_BIN + 32], VINIT_WRAP_BIN))
+    bl_init = next((i for i in vw if i.mnemonic == "bl"), None)
+    br_loader = next((i for i in vw if i.mnemonic == "b"), None)
+    passed = (
+        vhook.mnemonic == "bl" and int(vhook.op_str.lstrip("#"), 16) == VINIT_WRAP_BIN
+        and bl_init is not None and int(bl_init.op_str.lstrip("#"), 16) == UI_EXT_INIT_BIN
+        and br_loader is not None and int(br_loader.op_str.lstrip("#"), 16) == CAVE_BIN
+    )
+    print(f"  [{'PASS' if passed else 'FAIL'}] VINIT SlotUiExt wrapper: hook->{vhook.op_str} bl->{bl_init.op_str if bl_init else None} b->{br_loader.op_str if br_loader else None}")
+    ok = ok and passed
+
     # ---- USB-independent ticker thread -------------------------------------------
     md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
     snaps, started = run_ticker_start_case(forged)
@@ -1490,7 +1617,10 @@ def main() -> int:
     ok = ok and passed
 
     r = run_ticker_thread_case(forged, loaded=1, ticks=2)
-    want_tick_args = (ARENA_VA, len(_small_body(0)), ALIAS + API_TBL_BIN, 3)
+    want_tick_args = (
+        ARENA_VA, len(_small_body(0)), ALIAS + API_TBL_BIN, 3,
+        ALIAS + UI_STATE_BIN + _UI_EXT_OFF,
+    )
     passed = (
         r["wait"] == 3 and r["wait_args"] == [(exp_ev_va, 50)] * 3
         and r["slot"] == 2 and all(a == want_tick_args for a in r["slot_args"])
@@ -1536,7 +1666,10 @@ def main() -> int:
     ok = ok and passed
 
     # ---- Fastboot logo trampoline ------------------------------------------------ ------------------------------------------------
-    want_logo_args = (ARENA_VA, len(_small_body(1)), ALIAS + API_TBL_BIN, 2)
+    want_logo_args = (
+        ARENA_VA, len(_small_body(1)), ALIAS + API_TBL_BIN, 2,
+        ALIAS + UI_STATE_BIN + _UI_EXT_OFF,
+    )
 
     # 14) loaded=1, slot returns 1 -> skip stock logo.
     r = run_logo_case(forged, loaded=1, slot_ret=1)
@@ -1583,7 +1716,7 @@ def main() -> int:
 
     # 17) logo hook byte check.
     lhook = next(iter(md.disasm(forged[0x200 + 0x6413C:0x200 + 0x64140], 0x6413C)))
-    passed = lhook.mnemonic == "bl" and int(lhook.op_str.lstrip("#"), 16) == LOGO_ENTRY_BIN
+    passed = lhook.mnemonic == "bl" and int(lhook.op_str.lstrip("#"), 16) == LOGO_EXT_WRAP_BIN
     print(f"  [{'PASS' if passed else 'FAIL'}] logo hook site: {lhook.mnemonic} {lhook.op_str}")
     ok = ok and passed
 
@@ -1786,9 +1919,13 @@ def main() -> int:
 
     # 29c) EVT_BOOT_BANNER(4) dispatch on gate allow; not on fastboot path.
     g = run_gate_case(forged, policy=auto_pol, ui_loaded=1, boot_mode=2)
-    want_banner = (0xFFFF0000A0000000, 0x1234, ALIAS + API_TBL_BIN, 4, 2)
+    want_banner = (
+        0xFFFF0000A0000000, 0x1234, ALIAS + API_TBL_BIN, 4,
+        ALIAS + UI_STATE_BIN + _UI_EXT_OFF,
+    )
     passed = (
         g["returned"] and g["slot_calls"] == [want_banner]
+        and g["sub_sels"] == [2] and g["ext_sub_after"] == 0
         and g["notify_linux"] == [(0x1234, 0x5678)] and g["notify_fb"] == []
     )
     print(f"  [{'PASS' if passed else 'FAIL'}] gate boot banner allow: calls={g['slot_calls']}")
@@ -1802,6 +1939,20 @@ def main() -> int:
     print(f"  [{'PASS' if passed else 'FAIL'}] gate boot banner skipped on fastboot: calls={g['slot_calls']}")
     ok = ok and passed
 
+    g = run_gate_case(
+        forged,
+        policy=encode_policy(flags=DEFAULT_POLICY_FLAGS, active_slot=0, boot_ticket=1),
+        ui_loaded=1, boot_mode=2,
+    )
+    passed = (
+        g["returned"] and g["slot_calls"] == [want_banner]
+        and g["sub_sels"] == [2 | 0x100] and g["ext_sub_after"] == 0
+        and g["write"] == 1 and g["notify_linux"] == [(0x1234, 0x5678)]
+        and g["notify_fb"] == [] and g["regs_ok"]
+    )
+    print(f"  [{'PASS' if passed else 'FAIL'}] gate ticket banner flag: sub_sels={g['sub_sels']} after={g['ext_sub_after']}")
+    ok = ok and passed
+
     # 30) gate hook site.
     ghook = next(iter(md.disasm(forged[0x200 + GATE_HOOK_BIN:0x200 + GATE_HOOK_BIN + 4], GATE_HOOK_BIN)))
     passed = ghook.mnemonic == "bl" and int(ghook.op_str.lstrip("#"), 16) == GATE_ENTRY_BIN
@@ -1811,7 +1962,7 @@ def main() -> int:
     # ---- reboot ticket dispatcher ------------------------------------------------
     # 31) loaded=1 -> set_nonrst2(2) replayed + EVT_ISSUE_TICKET slot call.
     t = run_ticket_case(forged, loaded=1)
-    want_ticket = (ARENA_VA, 4, ALIAS + API_TBL_BIN, 6, 2)
+    want_ticket = (ARENA_VA, 4, ALIAS + API_TBL_BIN, 6, 0)
     passed = (
         t["returned"] and t["nonrst"] == [2] and t["slot"] == [want_ticket] and t["x19_ok"]
     )
