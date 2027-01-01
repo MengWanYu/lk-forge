@@ -153,6 +153,8 @@ STUB_LOGO_ORIG = 0x9F690
 STUB_SET_NONRST2 = 0x46B10
 STUB_KEY_PRESSED = 0x2997C
 PWR_SEQ_BIN = 0x1BA2A4
+BOOT_REASON_BIN = 0x1DC6D0   # stock get_boot_reason() global (profile boot_reason_ptr)
+RC_BASE_BIN = 0x203338       # ram_console {valid+0, wdt_status+4, exp_type+0xC}
 STUB_BIO_OPEN_LABEL = 0x84318
 STUB_BIO_READ = 0x843AC
 STUB_BIO_WRITE = 0x84434
@@ -658,11 +660,27 @@ def _read_cstr(uc, addr: int, max_len: int = 64) -> str:
     return out.decode("latin1")
 
 
-def run_gate_case(forged: bytes, *, policy: bytes | None, write_fail: bool = False, open_fail: bool = False):
+def run_gate_case(
+    forged: bytes,
+    *,
+    policy: bytes | None,
+    write_fail: bool = False,
+    open_fail: bool = False,
+    boot_reason: int = 0,
+    rc_valid: int = 0,
+    wdt_status: int = 0,
+    exp_type: int = 0,
+):
     """Emulate the pre-notify gate at 0xD9840 with stubbed bio/crc/notify functions."""
     uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     uc.mem_map(ALIAS, MAP_SIZE)
     uc.mem_write(ALIAS, forged[0x200:0x200 + MAP_SIZE])
+    uc.mem_write(ALIAS + BOOT_REASON_BIN, struct.pack("<I", boot_reason))
+    rc = bytearray(0x10)
+    rc[0] = rc_valid & 0xFF
+    struct.pack_into("<I", rc, 0x04, wdt_status)
+    struct.pack_into("<I", rc, 0x0C, exp_type)
+    uc.mem_write(ALIAS + RC_BASE_BIN, bytes(rc))
     uc.mem_map(STACK_VA, STACK_SIZE)
     uc.mem_map(SENTINEL, 0x1000)
     uc.mem_write(SENTINEL, bytes.fromhex("000020d4"))
@@ -1516,6 +1534,43 @@ def main() -> int:
     passed = g["returned"] and g["notify_linux"] == [] and len(g["notify_fb"]) == 1 and g["regs_ok"]
     print(f"  [{'PASS' if passed else 'FAIL'}] gate open failure -> fastboot: fb={bool(g['notify_fb'])}")
     ok = ok and passed
+
+    # 29a) AEE/WDT panic capture: boot_reason==4 + ram_console evidence forces fastboot
+    # before any POLICY read, even when AUTO_BOOT is enabled.
+    g = run_gate_case(forged, policy=auto_pol, boot_reason=4, rc_valid=1, exp_type=0x1234)
+    passed = (
+        g["returned"] and g["notify_linux"] == [] and len(g["notify_fb"]) == 1
+        and g["open"] == 0 and g["read"] == 0 and g["write"] == 0 and g["regs_ok"]
+    )
+    detail = f"fb={bool(g['notify_fb'])} open={g['open']} read={g['read']} regs_ok={g['regs_ok']}"
+    print(f"  [{'PASS' if passed else 'FAIL'}] gate AEE panic exp_type -> fastboot: {detail}")
+    ok = ok and passed
+
+    g = run_gate_case(forged, policy=auto_pol, boot_reason=4, rc_valid=1, wdt_status=0x5A)
+    passed = (
+        g["returned"] and g["notify_linux"] == [] and len(g["notify_fb"]) == 1
+        and g["open"] == 0 and g["regs_ok"]
+    )
+    detail = f"fb={bool(g['notify_fb'])} open={g['open']} regs_ok={g['regs_ok']}"
+    print(f"  [{'PASS' if passed else 'FAIL'}] gate AEE panic wdt_status -> fastboot: {detail}")
+    ok = ok and passed
+
+    # 29b) reason 4 with no ram_console evidence (normal software reboot) is not a panic.
+    for label, kwargs in (
+        ("rc invalid", {"rc_valid": 0, "exp_type": 0x1234}),
+        ("rc clean", {"rc_valid": 1, "exp_type": 0, "wdt_status": 0}),
+        ("reason != 4", {"boot_reason": 3, "rc_valid": 1, "exp_type": 0x1234}),
+    ):
+        g = run_gate_case(forged, policy=auto_pol, boot_reason=kwargs.get("boot_reason", 4),
+                          rc_valid=kwargs["rc_valid"], wdt_status=kwargs.get("wdt_status", 0),
+                          exp_type=kwargs.get("exp_type", 0))
+        passed = (
+            g["returned"] and g["notify_linux"] == [(0x1234, 0x5678)] and g["notify_fb"] == []
+            and g["open"] == 1 and g["regs_ok"]
+        )
+        detail = f"allow={bool(g['notify_linux'])} fb={bool(g['notify_fb'])} open={g['open']} regs_ok={g['regs_ok']}"
+        print(f"  [{'PASS' if passed else 'FAIL'}] gate reason 4 non-panic ({label}): {detail}")
+        ok = ok and passed
 
     # 30) gate hook site.
     ghook = next(iter(md.disasm(forged[0x200 + GATE_HOOK_BIN:0x200 + GATE_HOOK_BIN + 4], GATE_HOOK_BIN)))
