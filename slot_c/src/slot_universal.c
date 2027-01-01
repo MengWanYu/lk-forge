@@ -177,11 +177,24 @@ static void fail_reason(const L1ApiTable *api, const char *reason) {
     }
 }
 
-static uint32_t handle_early_init(const L1ApiTable *api) {
+static uint32_t handle_early_init(const L1ApiTable *api, uintptr_t base) {
+#if !defined(LK_FORGE_RW_EXT)
+    (void)base; /* armv7 route: ext comes from the mirror's r4, not from base */
+#endif
     UiState *ui = (UiState *)api->ui_state;
     if (ui) {
         ui->drawn = 0u;
     }
+#if defined(LK_FORGE_RW_EXT)
+    /* Re-init the RW ext EVERY boot. Warm reboots preserve RAM: a stale-but-
+     * valid-looking LXE3 block from the previous boot would otherwise make the
+     * module trust heap pointers (asset cache / LUT) that belong to a previous
+     * heap layout -> wild reads on the first draw (real-device expdb: data
+     * fault at amb_add_radial_glow+0x138, FAR=stale-LUT). EARLY_INIT is the
+     * boot-scoped anchor: the L0 loader dispatches it exactly once per boot,
+     * BEFORE any logo/banner/tick. */
+    slot_rw_ext_init((SlotUiExt *)(base + LK_SLOT_RW_SCRATCH_OFF));
+#endif
     if (api->info) {
         api->info("SLTX-C:EARLY_INIT");
     }
@@ -488,7 +501,7 @@ uint32_t slot_entry(void *base, uint32_t len, const L1ApiTable *api,
             }
             return 1u;
         case EVT_EARLY_INIT:
-            return handle_early_init(api);
+            return handle_early_init(api, (uintptr_t)base);
         case EVT_FASTBOOT_LOGO:
             return handle_fastboot_logo(api, (uintptr_t)base, arg);
         case EVT_FASTBOOT_TICK:

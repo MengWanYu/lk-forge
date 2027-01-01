@@ -360,7 +360,8 @@ class V24Emu:
             uc.reg_write(UC_ARM64_REG_X0, 0)
             _poison(uc); uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_LR))
 
-    def call_at(self, call_bin: int, x0_val: int = 0, *, count_insns: bool = False) -> None:
+    def call_at(self, call_bin: int, x0_val: int = 0, *, count_insns: bool = False,
+                count: int = 30_000_000) -> None:
         self.reset_counters()
         self.mu.reg_write(UC_ARM64_REG_SP, SP_TOP)
         self.mu.reg_write(UC_ARM64_REG_LR, RET_VA)
@@ -368,7 +369,7 @@ class V24Emu:
         stop_va = ALIAS + call_bin + 4
         cnt_hook = self.mu.hook_add(UC_HOOK_CODE, self._on_count) if count_insns else None
         try:
-            self.mu.emu_start(ALIAS + call_bin, stop_va, count=30_000_000)
+            self.mu.emu_start(ALIAS + call_bin, stop_va, count=count)
             if not self.fault and self.mu.reg_read(UC_ARM64_REG_PC) != stop_va:
                 self.fault = f"insn_cap at 0x{self.mu.reg_read(UC_ARM64_REG_PC):X}"
         except UcError as exc:
@@ -704,6 +705,30 @@ def main() -> int:
     e10.keys[6] = 1; e10.call_at(0x07E4C, 150)   # real tick: Vol-Dn edge (device code 6)
     e10.keys[6] = 0; e10.call_at(0x07E4C, 150)
     sel1 = e10.ui_state_head()[1]
+    # E12b: warm-reboot regression -- poison the RW ext with a STALE-but-valid
+    #     LXE3 block (magic + size intact, garbage heap pointers, state=1), like
+    #     RAM that survives a warm reset. EARLY_INIT must rebuild it before any
+    #     draw trusts it (real-device expdb: stale LUT -> glow data fault).
+    e10b = V24Emu(img, encode_policy(FLAG_SLOT_EXEC), sltx_c, amba_pkg=build_ambient_asset_blob())
+    stale = bytearray(72)
+    struct.pack_into("<I", stale, 0x00, 0x3345584C)  # stale LXE3 magic survives reset
+    struct.pack_into("<I", stale, 0x04, 72)
+    struct.pack_into("<Q", stale, 0x18, 0xECBBFE0000DEADBE)  # stale cache ptr (unmapped)
+    struct.pack_into("<I", stale, 0x20, 511 * 1024)           # stale cache len
+    struct.pack_into("<I", stale, 0x24, 1)                    # stale "loaded" state
+    e10b.mu.mem_write(ARENA_VA + SLOT_ARENA_RW_OFF, bytes(stale))
+    e10b.call_at(0x02608, count=100_000_000)   # loader mount -> EVT_EARLY_INIT -> ext rebuilt
+    e10b.call_at(0x07B48, 0, count=400_000_000)  # logo: assets reload + full draw, must not touch stale ptrs
+    st2 = e10b.ui_state_head()
+    ext2 = struct.unpack_from("<I", e10b.mu.mem_read(ARENA_VA + SLOT_ARENA_RW_OFF, 4))[0]
+    cache2 = struct.unpack_from("<Q", e10b.mu.mem_read(ARENA_VA + SLOT_ARENA_RW_OFF + 0x18, 8))[0]
+    state2 = struct.unpack_from("<I", e10b.mu.mem_read(ARENA_VA + SLOT_ARENA_RW_OFF + 0x24, 4))[0]
+    check(
+        "E12b warm-reboot stale ext rebuilt by EARLY_INIT",
+        e10b.fault is None and ext2 == 0x3345584C and state2 == 1
+        and CHEAP_VA <= cache2 < CHEAP_VA + CHEAP_LEN and st2[0] == 1,
+        f"ext=0x{ext2:X} state={state2} cache=0x{cache2:X} loaded={st2[0]} fault={e10b.fault}",
+    )
     check(
         "E12 C11 module through REAL L0 (poisoned x4)",
         e10.fault is None and e10_st[0] == 1 and drawn == 2 and ext_magic == 0x3345584C
