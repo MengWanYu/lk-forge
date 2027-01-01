@@ -119,7 +119,7 @@ _Static_assert((SLOT_STRIDE_ALIGN_PX & (SLOT_STRIDE_ALIGN_PX - 1u)) == 0u,
  * emitted bytes stay deterministic and per-device distinguishable).
  * ------------------------------------------------------------------------- */
 #ifndef ABL_VERSION_LINE
-#define ABL_VERSION_LINE "v2.5.2 - 2027-01-01"
+#define ABL_VERSION_LINE "v2.6.0 - 2027-01-02"
 #endif
 #ifndef ABL_BUILT_BY
 #define ABL_BUILT_BY "Built by MengWanYu."

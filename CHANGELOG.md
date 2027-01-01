@@ -7,10 +7,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 For illustrated, in-depth release notes (screenshots, animations, real-hardware captures), see the [`changelog/`](./changelog/README.md) folder.
 
-## [Unreleased]
+## [2.6.0] - 2027-01-02
+
+Illustrated notes: [EN](./changelog/v2.6.0.md) / [中文](./changelog/v2.6.0_zh-CN.md)
 
 ### Added
-- **OnePlus Ace 5 Ultra (MT6991) C-slot port**: 1272x2800 Aurora/Classic UI, dynamic A/B retry metadata, boot-banner cutout inset, and the complete C-slot RAM `fastboot boot` chain (`mblock` staging, deferred VA remap, automatic `AVB0`/`AVBf` footer synthesis, `bdev`/`AvbOps` redirection); hardware-verified with `fastboot boot boot_a.img` returning `C-SLOT:FBBOOT_OK`.
+- **iQOO Z8 C11 mainline switch & 60 FPS animations**: switched Z8 `slot_ctl install-fbui --style ambient` default to the single-source C11 `slot_c/` product (60 FPS micro-animations, Push/Pop transitions, A/B slot switch & retry reset UI, full `fb_boot.h` staging + UEFI launch, live `PL_LOG_STORE` debug console; [#4](https://github.com/MengWanYu/lk-forge/pull/4)).
+- **OnePlus Ace 5 Ultra (MT6991) C-slot port**: 1272x2800 Aurora/Classic UI, dynamic A/B retry metadata, boot-banner cutout inset, and the complete C-slot RAM `fastboot boot` chain (`mblock` staging, deferred VA remap, automatic `AVB0`/`AVBf` footer synthesis, `bdev`/`AvbOps` redirection); hardware-verified with `fastboot boot boot_a.img` returning `C-SLOT:FBBOOT_OK` ([#5](https://github.com/MengWanYu/lk-forge/pull/5)).
+- **Versioned branded footers & per-device maintainer**: `core/buildinfo.py` deterministic version/date stamping + `[device] maintainer` field across Classic ABL, Ambient signature, and M3 standalone ABL.
+- **Real-L0 ABI parity & warm-reboot regression gates**: `verify/test_l0_abi_parity.py`, `EMU_V24` E12/E12b (poisoned `x4` + stale warm-reboot `SlotUiExt`), and `LK_FORGE_RW_EXT` self-hosted RW-window `SlotUiExt` rebuilt on every `EVT_EARLY_INIT`.
+
+### Changed
+- **Modularized `slot_c/include/ambient_fbui.h`**: split into 5 focused sub-headers under `slot_c/include/ambient/` with 0-byte binary delta on ARM64 & ARMv7; parameterized `fb_boot.h` SoC offsets (`LK_SYM_BDEV_READ_OFF`, `LK_SYM_MBLOCK_ALIGN`).
 
 ## [2.5.2] - 2027-01-01
 

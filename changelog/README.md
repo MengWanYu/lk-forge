@@ -10,6 +10,7 @@ Every LK-Forge release gets a dedicated, illustrated Markdown file here — rich
 
 | Version | Date | Notes | Highlights |
 |---|---|---|---|
+| [v2.6.0](./v2.6.0.md) | 2027-01-02 | [EN](./v2.6.0.md) / [中文](./v2.6.0_zh-CN.md) | Z8 C11 mainline + 60 FPS UI, OnePlus Ace 5 Ultra (MT6991) port, real-L0 ABI gates, modular `slot_c/` |
 | [v2.5.2](./v2.5.2.md) | 2027-01-01 | [EN](./v2.5.2.md) / [中文](./v2.5.2_zh-CN.md) | run_all gate filters, parallel execution, slot_c compile cache |
 | [v2.5.1](./v2.5.1.md) | 2027-01-01 | [EN](./v2.5.1.md) / [中文](./v2.5.1_zh-CN.md) | Docs parity (ARMv7 status, 9-event model), minimal CI on PRs, repo hygiene |
 | [v2.5.0](./v2.5.0.md) | 2026-12-31 | [EN](./v2.5.0.md) / [中文](./v2.5.0_zh-CN.md) | ARMv7 vivo Y7s (MT6768) support, 60 FPS Aurora micro-animations, capability matrix, community templates |

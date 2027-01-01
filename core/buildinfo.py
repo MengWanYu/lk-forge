@@ -14,8 +14,8 @@ from __future__ import annotations
 
 import os
 
-LK_FORGE_VERSION = "2.5.2"
-LK_FORGE_BUILD_DATE = "2027-01-01"
+LK_FORGE_VERSION = "2.6.0"
+LK_FORGE_BUILD_DATE = "2027-01-02"
 
 DEFAULT_MAINTAINER = "MengWanYu"
 

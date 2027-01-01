@@ -64,7 +64,7 @@
 /* Versioned signature tail (single source of truth: core/buildinfo.py + profile
  * [device] maintainer; build_slot_c.py injects this as a -D override). */
 #ifndef AMB_SIG_TAIL
-#define AMB_SIG_TAIL " \xc2\xb7 v2.5.2 \xc2\xb7 2027-01-01 \xc2\xb7 Built by MengWanYu."
+#define AMB_SIG_TAIL " \xc2\xb7 v2.6.0 \xc2\xb7 2027-01-02 \xc2\xb7 Built by MengWanYu."
 #endif
 
 /* Pack/unpack helper macros for SlotUiExt.ui_flags */
