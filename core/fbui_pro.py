@@ -63,6 +63,7 @@ from core.fbui_pro_parts import (
     FbuiProSymbols,
     SymbolConfigError,
     db_blob as _db_blob,
+    clamp_footer_built_by,
     emit_early_events,
     emit_entry_and_event_loop,
     emit_fb_boot,
@@ -73,6 +74,7 @@ from core.fbui_pro_parts import (
     mov64 as _mov64,
     resolve_fbui_symbols,
 )
+from core.buildinfo import DEFAULT_MAINTAINER, version_line_ascii
 from core.slot_policy import DEFAULT_WORK_SLOT, normalize_slot
 
 _KS = Ks(KS_ARCH_ARM64, KS_MODE_LITTLE_ENDIAN)
@@ -101,6 +103,9 @@ def build_fbui_pro_module(
     force_demo_dialog: bool = False,
     work_slot: str = DEFAULT_WORK_SLOT,
     symbols: FbuiProSymbols | Mapping[str, int] | None = None,
+    *,
+    maintainer: str = DEFAULT_MAINTAINER,
+    version_line: str | None = None,
 ) -> bytes:
     """Assemble the full PIC 8x16 ABL fbui + first-screen logo overlay + ticket handler.
 
@@ -121,6 +126,9 @@ def build_fbui_pro_module(
     """
     work_slot = normalize_slot(work_slot)
     syms = resolve_fbui_symbols(symbols)
+    maintainer = maintainer.strip() or DEFAULT_MAINTAINER
+    vline = (version_line or "").strip() or version_line_ascii()
+    built_by = clamp_footer_built_by(f"Built by {maintainer}.")
 
     # Stack frame layout (0x340 bytes):
     #   +0x00..+0x5F  saved x29..x30, x19..x28
@@ -150,9 +158,9 @@ def build_fbui_pro_module(
             emit_uefi_launch(syms),
             emit_fb_boot(syms, work_slot),
             emit_early_events(),
-            emit_menu_ui(),
+            emit_menu_ui(built_by=built_by, version_line=vline),
             emit_gfx_primitives(),
-            emit_rodata(work_slot),
+            emit_rodata(work_slot, built_by=built_by, version_line=vline),
         )
     )
     enc, _cnt = _KS.asm(src, 0)

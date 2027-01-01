@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from core.buildinfo import DEFAULT_MAINTAINER
 from core.fbui_ambient import (
     AMBIENT_ASSET_OFF,
     DEFAULT_DEVICE_MODEL,
@@ -100,15 +101,18 @@ def _load_merged_device_info(profile: Path, overlay: Path | None = None) -> dict
     model = DEFAULT_DEVICE_MODEL
     soc = DEFAULT_DEVICE_SOC
     asset_off = AMBIENT_ASSET_OFF
+    maintainer = ""
     dev = prof.get("device") or {}
     if isinstance(dev, dict):
         if dev.get("model"):
             model = str(dev["model"]).strip()
         if dev.get("soc"):
             soc = str(dev["soc"]).strip()
-        if "ambient_asset_off" in dev and dev["ambient_asset_off"] is not None:
+        if dev.get("ambient_asset_off") and dev["ambient_asset_off"] is not None:
             asset_off = validate_ambient_asset_off(int(dev["ambient_asset_off"]))
-    return {"model": model, "soc": soc, "ambient_asset_off": asset_off}
+        if dev.get("maintainer"):
+            maintainer = str(dev["maintainer"]).strip()
+    return {"model": model, "soc": soc, "ambient_asset_off": asset_off, "maintainer": maintainer}
 
 
 def default_fetch_tool() -> Path:
@@ -271,6 +275,7 @@ def build_ambient_install_plan(
     device_model: str = DEFAULT_DEVICE_MODEL,
     device_soc: str = DEFAULT_DEVICE_SOC,
     asset_off: int = AMBIENT_ASSET_OFF,
+    maintainer: str = DEFAULT_MAINTAINER,
 ) -> list[tuple[str, int, bytes]]:
     """Build ordered (label, offset, stg1_payload) writes for Ambient v9.2 (AMBA@asset_off + SLTX@0x700000).
 
@@ -294,6 +299,7 @@ def build_ambient_install_plan(
         device_model=device_model,
         device_soc=device_soc,
         asset_off=asset_off,
+        maintainer=maintainer,
     )
     pkg = pack_slot_module(body)
     plan.append((f"SLTX module ({len(pkg)} B)", SLTX_DEFAULT_OFF, build_slotwrite_payload(syms, SLTX_DEFAULT_OFF, pkg, part=work_slot)))
@@ -399,8 +405,9 @@ def main(argv: list[str] | None = None) -> int:
         pkg = pack_slot_module(build_info_module(a.message))
         pl = build_slotwrite_payload(syms, SLTX_DEFAULT_OFF, pkg, part=work_slot)
     elif a.cmd == "install-fbui":
+        dev_info = _load_merged_device_info(profile, overlay)
+        maintainer = str(dev_info["maintainer"]) or DEFAULT_MAINTAINER
         if a.style == "ambient":
-            dev_info = _load_merged_device_info(profile, overlay)
             plan = build_ambient_install_plan(
                 syms,
                 work_slot=work_slot,
@@ -408,6 +415,7 @@ def main(argv: list[str] | None = None) -> int:
                 device_model=str(dev_info["model"]),
                 device_soc=str(dev_info["soc"]),
                 asset_off=int(dev_info["ambient_asset_off"]),
+                maintainer=maintainer,
             )
             for label, off, step_pl in plan:
                 print(f"[slot_ctl] install-fbui(ambient) {label} -> {work_slot}@0x{off:X} ({len(step_pl)} B)")
@@ -417,9 +425,14 @@ def main(argv: list[str] | None = None) -> int:
                     return rc
             return 0
         if a.style == "pro":
-            body = build_fbui_pro_module(interactive_ms=max(0, a.wait_ms), work_slot=work_slot, symbols=syms)
+            body = build_fbui_pro_module(
+                interactive_ms=max(0, a.wait_ms),
+                work_slot=work_slot,
+                symbols=syms,
+                maintainer=maintainer,
+            )
         elif a.style == "abl":
-            body = build_fbui_abl_module()
+            body = build_fbui_abl_module(maintainer=maintainer)
         else:
             body = build_fbui_min_module()
         pkg = pack_slot_module(body)

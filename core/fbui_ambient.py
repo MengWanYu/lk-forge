@@ -44,12 +44,14 @@ from core.fbui_ambient_parts import (
 )
 from core.fbui_pro_parts import (
     FbuiProSymbols,
+    clamp_footer_built_by,
     emit_fb_boot,
     emit_gfx_primitives,
     emit_menu_ui,
     emit_uefi_launch,
     resolve_fbui_symbols,
 )
+from core.buildinfo import DEFAULT_MAINTAINER, version_line_ascii, version_line_utf8
 from core.slot_policy import DEFAULT_WORK_SLOT, normalize_slot
 from core.slotfmt import SLTX_MAX_BODY
 
@@ -67,15 +69,20 @@ def build_fbui_ambient_module(
     device_model: str = DEFAULT_DEVICE_MODEL,
     device_soc: str = DEFAULT_DEVICE_SOC,
     asset_off: int = AMBIENT_ASSET_OFF,
+    maintainer: str = DEFAULT_MAINTAINER,
 ) -> bytes:
     """Assemble the unified Ambient + Classic fallback PIC ARM64 SLTX module."""
     work_slot = normalize_slot(work_slot)
     asset_off = validate_ambient_asset_off(asset_off)
     syms = resolve_fbui_symbols(symbols)
+    built_by = clamp_footer_built_by(f"Built by {maintainer.strip() or DEFAULT_MAINTAINER}.")
     rodata_asm = emit_ambient_rodata(
         work_slot,
         device_model=device_model,
         device_soc=device_soc,
+        built_by=built_by,
+        version_line=version_line_utf8(),
+        version_line_ascii=version_line_ascii(),
     )
 
     src = "".join(
@@ -92,7 +99,7 @@ def build_fbui_ambient_module(
             emit_fb_boot(syms, work_slot),
             emit_ambient_screens(),
             emit_ambient_gfx(),
-            emit_menu_ui(),
+            emit_menu_ui(built_by=built_by, version_line=version_line_ascii()),
             emit_gfx_primitives(),
             rodata_asm,
         )

@@ -47,35 +47,36 @@ from core.v24_patches import assert_profile_patch_parity, verify_profile_patch_p
 
 PROFILE_V24 = ROOT / "profiles" / "z8-v24-public.toml"
 
-# Pinned deterministic fbui_pro hashes (updated for EVT_USB_STATUS bottom USB/flash status bar + AOD wake/freeze).
+# Pinned deterministic fbui_pro hashes (updated for v2.5.2 branded footer:
+# logo + LK-Forge wordmark + version + Designed-by row, amber tagline + Built-by row).
 PINNED_VARIANTS = {
     "default": (
         {},
-        41260,
-        "30d75c74fa3d321eb1c9961866a54a431a10fe3ea1262f389d8b04bb940bee8f",
-        41292,
-        "f9e3da48e981e6c72bfedaf6acf93f33406492ec2cc8d9bd15a800e53f2c2f2e",
+        41316,
+        "b86953eeb4146acb42f9109f3d5f391c214aae8cb391a272023ed3fd29b5b462",
+        41348,
+        "530209d2bf041b134d2876449f46c9dacbbbae276a970a862fce0b40c35c1956",
     ),
     "interactive_0": (
         {"interactive_ms": 0},
-        41260,
-        "3d5e8c5866a081bccaaf2c5b9546c41d129351febd65aadf94ab771af6907077",
-        41292,
-        "5d59496c038a6d7d5771cc98c936a647326bf88aa656052ffffbd1f2a7246b93",
+        41316,
+        "5b33a9aeb243c5984d12920780662d12586874f259308ca57591c9446adb316c",
+        41348,
+        "384fbea95cab34293cd51ca94c34539f757d7acccc11143198e2c67faa5ef2ef",
     ),
     "lkb_default": (
         {"work_slot": "lk_b"},
-        41260,
-        "1a14f2d6cf08c24c5e29d530fbbb1d9a28b9499178c41cf757a91afad0e29a87",
-        41292,
-        "7455834afacf9d7e9a715312ed043316b76a552a2084a707cd025cbbcf095c17",
+        41316,
+        "1f64d48149b91265945679f52fb10cd3b9490d3d230e1fbc0e60e89936ab6c25",
+        41348,
+        "5d611de460422d0585ce4ba42b8fed9bbc4da11b662659114feefa4f4b255dcb",
     ),
     "demo_dialog": (
         {"interactive_ms": 0, "force_demo_dialog": True},
-        41284,
-        "4d5db86d4439685ecae6d4ea78053cccef00e5ad999dfa5fdd7ea0fefa901f63",
-        41316,
-        "104a0314916ece3de1bb26bc0f0da64b5b3d0ca5e6faf403bdf62387e90dc011",
+        41340,
+        "345c27b5246dd46080dca42810b19a0c5879f4b81069bf179655062d42a17104",
+        41372,
+        "633e8b3a49509cfe285c31751efb30714843028483a785d8d1329389614b052b",
     ),
 }
 
