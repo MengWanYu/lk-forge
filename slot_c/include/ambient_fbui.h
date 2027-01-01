@@ -1,6 +1,8 @@
 /*
  * slot_c/include/ambient_fbui.h -- Cross-architecture (ARMv7 + ARM64) Deep Space Aurora v9.2 UI.
  *
+ * Layout Y anchors use amb_vs() (identity on 1080x2340/2388, scaled with SLOT_UI_VSCALE=1
+ * on taller panels such as 1272x2800).
  * Pure freestanding PIC C11 (zero writable .data/.bss, zero .data.rel.ro pointers, zero libgcc
  * integer divides, strict-alignment-safe for ARMv7 SCTLR.A = 1).
  *
@@ -142,6 +144,16 @@ typedef struct {
     int32_t            off_y0;
     int32_t            off_y1;
 } AmbCtx;
+
+/* Scale a fixed Y anchor/pitch by the panel's vertical layout factor. */
+static inline int32_t amb_vs(const AmbCtx *c, int32_t y) {
+#if SLOT_UI_VSCALE
+    return (int32_t)(((uint32_t)y * c->fb.vs_q8) >> 8);
+#else
+    (void)c;
+    return y;
+#endif
+}
 
 /* ---- Strict-alignment-safe little-endian readers & software divides (no libgcc) ---- */
 static inline uint16_t amb_le16(const uint8_t *p) {
@@ -1605,20 +1617,20 @@ static __attribute__((noinline)) void amb_draw_main_screen(const AmbCtx *c, cons
     amb_draw_topbar(c, ui, 1, is_debug, is_crash);
 
     /* 4. Hero Device Model & SoC specs */
-    amb_blit_sprite(c, AMB_SP_PHONE3D_96, 100, 232);
+    amb_blit_sprite(c, AMB_SP_PHONE3D_96, 100, amb_vs(c, 232));
     amb_draw_text_vc(c, "\xE8\xAE\xBE\xE5\xA4\x87\xE5\x9E\x8B\xE5\x8F\xB7", /* 设备型号 */
-                     168, 199, AMB_FN_LABEL_29, 0xFFE8EEF8u);
-    amb_draw_text_vc(c, amb_resolve_model(c), 168, 256, AMB_FN_HERO_58B, 0xFFF8FAFFu);
+                     168, amb_vs(c, 199), AMB_FN_LABEL_29, 0xFFE8EEF8u);
+    amb_draw_text_vc(c, amb_resolve_model(c), 168, amb_vs(c, 256), AMB_FN_HERO_58B, 0xFFF8FAFFu);
 
-    amb_blit_sprite(c, AMB_SP_CHIP3D_96, 100, 378);
+    amb_blit_sprite(c, AMB_SP_CHIP3D_96, 100, amb_vs(c, 378));
     amb_draw_text_vc(c, "\xE8\x8A\xAF\xE7\x89\x87\xE4\xBB\xA3\xE5\x8F\xB7", /* 芯片代号 */
-                     168, 345, AMB_FN_LABEL_29, 0xFFE8EEF8u);
-    amb_draw_text_vc(c, amb_resolve_soc(c), 168, 402, AMB_FN_HERO_58B, 0xFFF8FAFFu);
+                     168, amb_vs(c, 345), AMB_FN_LABEL_29, 0xFFE8EEF8u);
+    amb_draw_text_vc(c, amb_resolve_soc(c), 168, amb_vs(c, 402), AMB_FN_HERO_58B, 0xFFF8FAFFu);
 
-    amb_draw_retry_dots(c, (int32_t)c->fb.w - 56, 424, 7u, is_crash);
+    amb_draw_retry_dots(c, (int32_t)c->fb.w - 56, amb_vs(c, 424), 7u, is_crash);
 
     /* 5. Pixel-locked 5-item Menu Sheet [52, 496, W-52, 1600] */
-    amb_box_rrect(c, 52, 496, (int32_t)c->fb.w - 104, 1104, 44,
+    amb_box_rrect(c, 52, amb_vs(c, 496), (int32_t)c->fb.w - 104, amb_vs(c, 1104), 44,
                   is_crash ? 0xFF141015u : 0xFF0F141Fu, 255u,
                   is_crash ? 0xFF42242Cu : 0xFF222E44u, 255u, 2);
 
@@ -1627,13 +1639,23 @@ static __attribute__((noinline)) void amb_draw_main_screen(const AmbCtx *c, cons
         amb_draw_main_row(c, i, sel, is_crash, 0);
     }
 
-    /* 6. Conditional Debug Console or Crash Summary Card (adaptive height for 2340 & 2388 panels) */
-    int32_t card_y1 = ((int32_t)c->fb.h <= 2350) ? ((int32_t)c->fb.h - 172) : 2204;
-    int32_t step = ((int32_t)c->fb.h <= 2350) ? 46 : 52;
+    /* 6. Conditional Debug Console or Crash Summary Card (2340/2388 legacy, scaled above) */
+    int32_t card_y1;
+    int32_t step;
+    if ((int32_t)c->fb.h <= 2350) {
+        card_y1 = (int32_t)c->fb.h - 172;
+        step = 46;
+    } else if ((int32_t)c->fb.h <= 2388) {
+        card_y1 = 2204;
+        step = 52;
+    } else {
+        card_y1 = amb_vs(c, 2204);
+        step = amb_vs(c, 52);
+    }
     if (is_crash) {
-        amb_draw_crash_card(c, 52, 1646, (int32_t)c->fb.w - 52, card_y1);
+        amb_draw_crash_card(c, 52, amb_vs(c, 1646), (int32_t)c->fb.w - 52, card_y1);
     } else if (is_debug) {
-        amb_draw_debug_console(c, 52, 1646, (int32_t)c->fb.w - 52, card_y1, step);
+        amb_draw_debug_console(c, 52, amb_vs(c, 1646), (int32_t)c->fb.w - 52, card_y1, step);
     }
 
     /* 7. Bottom hardware key hints & signature */
@@ -1677,7 +1699,7 @@ static __attribute__((noinline)) void amb_draw_tools_screen(const AmbCtx *c, con
     amb_draw_text_vc(c, "\xE5\xB7\xA5\xE5\x85\xB7\xE4\xB8\x8E\xE8\xAE\xBE\xE7\xBD\xAE",
                      54, 244, AMB_FN_TITLE_56B, 0xFFF8FAFFu);
 
-    amb_sheet_rrect(c, 342, 1268, 44);
+    amb_sheet_rrect(c, amb_vs(c, 342), amb_vs(c, 1268), 44);
 
     for (uint32_t i = 0u; i < 6u; i++) {
         amb_draw_tools_row(c, i, sel, 0);
@@ -1762,17 +1784,17 @@ static __attribute__((noinline)) void amb_draw_config_screen(const AmbCtx *c, co
                          bl_open ? 0xFFF8D278u : 0xFFC4DEFCu);
 
     /* Card 0: Back bar */
-    amb_sheet_rrect(c, 312, 132, 36);
+    amb_sheet_rrect(c, amb_vs(c, 312), amb_vs(c, 132), 36);
 
     /* Section 1 & Card 1 */
     amb_draw_text_vc(c, "\xE5\x90\xAF\xE5\x8A\xA8\xE4\xB8\x8E\xE4\xBF\x9D\xE6\x8A\xA4",
-                     74, 488, AMB_FN_PILL_23B, 0xFF7C92B2u);
-    amb_sheet_rrect(c, 516, 612, 36);
+                     74, amb_vs(c, 488), AMB_FN_PILL_23B, 0xFF7C92B2u);
+    amb_sheet_rrect(c, amb_vs(c, 516), amb_vs(c, 612), 36);
 
     /* Section 2 & Card 2 (4 display items: Lock Badge, Brand Lockup, Mode Banner, Burn-in Saver) */
     amb_draw_text_vc(c, "\xE9\xA6\x96\xE5\xB1\x8F\xE6\x98\xBE\xE7\xA4\xBA",
-                     74, 1172, AMB_FN_PILL_23B, 0xFF7C92B2u);
-    amb_sheet_rrect(c, 1200, 612, 36);
+                     74, amb_vs(c, 1172), AMB_FN_PILL_23B, 0xFF7C92B2u);
+    amb_sheet_rrect(c, amb_vs(c, 1200), amb_vs(c, 612), 36);
 
     uint32_t pflags = ui ? ui->policy_flags : 0u;
     for (uint32_t r = 0u; r < AMB_CFG_ROW_COUNT; r++) {
@@ -1796,8 +1818,8 @@ static __attribute__((noinline)) void amb_draw_crash_screen(const AmbCtx *c, con
     amb_draw_text_vc(c, "\xE6\x9F\xA5\xE7\x9C\x8B\xE5\xB4\xA9\xE6\xBA\x83\xE7\x8E\xB0\xE5\x9C\xBA",
                      54, 244, AMB_FN_TITLE_56B, 0xFFF8FAFFu);
 
-    amb_draw_crash_card(c, 52, 342, (int32_t)c->fb.w - 52, 920);
-    amb_draw_debug_console(c, 52, 964, (int32_t)c->fb.w - 52, 1560, 52);
+    amb_draw_crash_card(c, 52, amb_vs(c, 342), (int32_t)c->fb.w - 52, amb_vs(c, 920));
+    amb_draw_debug_console(c, 52, amb_vs(c, 964), (int32_t)c->fb.w - 52, amb_vs(c, 1560), amb_vs(c, 52));
 
     amb_draw_text_center(c, "\xE6\x8C\x89\xE7\x94\xB5\xE6\xBA\x90\xE9\x94\xAE\xE6\x88\x96\xE5\x8F\x8C\xE9\x9F\xB3\xE9\x87\x8F\xE9\x94\xAE\xE8\xBF\x94\xE5\x9B\x9E\xE5\xB7\xA5\xE5\x85\xB7\xE8\x8F\x9C\xE5\x8D\x95",
                          (int32_t)(c->fb.w >> 1), (int32_t)c->fb.h - 126, AMB_FN_DESC_22, 0xFFB0868Cu);
@@ -1834,7 +1856,7 @@ static __attribute__((noinline)) void amb_draw_modal_btns_ex(const AmbCtx *c, in
 
 static inline void amb_draw_modal_btns(const AmbCtx *c, uint32_t choice) {
     int32_t cx = (int32_t)(c->fb.w >> 1);
-    amb_draw_modal_btns_ex(c, cx - 324, 1094, 648, choice ? 256u : 0u, 255u);
+    amb_draw_modal_btns_ex(c, cx - 324, amb_vs(c, 1094), 648, choice ? 256u : 0u, 255u);
 }
 
 static __attribute__((noinline)) void amb_draw_modal_card_step(const AmbCtx *c, uint32_t act,
@@ -1845,9 +1867,9 @@ static __attribute__((noinline)) void amb_draw_modal_card_step(const AmbCtx *c, 
     int32_t dy_top = (int32_t)((36u * inv) >> 8);
     int32_t dy_bot = (int32_t)((16u * inv) >> 8);
     int32_t cx0 = (cx - 376) + dx;
-    int32_t cy0 = 920 + dy_top;
+    int32_t cy0 = amb_vs(c, 920) + dy_top;
     int32_t cw = 752 - 2 * dx;
-    int32_t ch = 520 - dy_top - dy_bot;
+    int32_t ch = amb_vs(c, 520) - dy_top - dy_bot;
     int32_t dy_shift = (dy_top - dy_bot) >> 1;
     uint32_t ca = (p_q8 >= 256u) ? 255u : p_q8;
 
@@ -1855,12 +1877,12 @@ static __attribute__((noinline)) void amb_draw_modal_card_step(const AmbCtx *c, 
     amb_stroke_rrect_a(c, cx0, cy0, cw, ch, 42, 0xFF94B8F0u,
                        (p_q8 >= 256u) ? 88u : ((88u * ca + 128u) >> 8), 2);
     const char *title = (act < 4u) ? amb_main_label(act) : amb_tools_label(4u);
-    amb_draw_text_center_a(c, title, cx, 1016 + dy_shift, AMB_FN_MENU_46B, 0xFFF8FAFFu, ca);
-    amb_draw_modal_btns_ex(c, cx0 + 52, 1094 + dy_shift, cw - 104, choice ? 256u : 0u, ca);
+    amb_draw_text_center_a(c, title, cx, amb_vs(c, 1016) + dy_shift, AMB_FN_MENU_46B, 0xFFF8FAFFu, ca);
+    amb_draw_modal_btns_ex(c, cx0 + 52, amb_vs(c, 1094) + dy_shift, cw - 104, choice ? 256u : 0u, ca);
     if (p_q8 >= 256u) {
         amb_draw_key_hint(c, "\xE9\x9F\xB3\xE9\x87\x8F\xE9\x94\xAE\xE9\x80\x89\xE6\x8B\xA9",
                           "\xE7\x94\xB5\xE6\xBA\x90\xE9\x94\xAE\xE7\xA1\xAE\xE8\xAE\xA4",
-                          cx, 1376, 0);
+                          cx, amb_vs(c, 1376), 0);
     }
 }
 
@@ -2373,23 +2395,29 @@ static inline int32_t amb_lerp_i32_q8(int32_t a, int32_t b, uint32_t q8) {
     return a - (int32_t)(((uint32_t)(-d) * q8 + 128u) >> 8);
 }
 
-static inline int32_t amb_main_pill_y(uint32_t i)  { return 528 + (int32_t)(i * 212u); }
-static inline int32_t amb_tools_pill_y(uint32_t i) { return 374 + (int32_t)(i * 204u); }
+static inline int32_t amb_main_pill_y(const AmbCtx *c, uint32_t i) {
+    return amb_vs(c, 528) + (int32_t)(i * (uint32_t)amb_vs(c, 212));
+}
+static inline int32_t amb_tools_pill_y(const AmbCtx *c, uint32_t i) {
+    return amb_vs(c, 374) + (int32_t)(i * (uint32_t)amb_vs(c, 204));
+}
 static inline uint32_t amb_cfg_card_of(uint32_t row) {
     return (row == 0u) ? 0u : ((row <= 4u) ? 1u : 2u);
 }
-static inline int32_t amb_cfg_row_y0(uint32_t row) {
-    if (row == 0u) return 332;
+static inline int32_t amb_cfg_row_y0(const AmbCtx *c, uint32_t row) {
+    if (row == 0u) return amb_vs(c, 332);
     uint32_t idx = row - 1u;
-    return (idx < 4u) ? (530 + (int32_t)(idx * 146u)) : (1214 + (int32_t)((idx - 4u) * 146u));
+    int32_t step = amb_vs(c, 146);
+    return (idx < 4u) ? (amb_vs(c, 530) + (int32_t)(idx * (uint32_t)step))
+                      : (amb_vs(c, 1214) + (int32_t)((idx - 4u) * (uint32_t)step));
 }
-static inline int32_t amb_cfg_pill_y(uint32_t row) {
-    return (row == 0u) ? 332 : (amb_cfg_row_y0(row) + 6);
+static inline int32_t amb_cfg_pill_y(const AmbCtx *c, uint32_t row) {
+    return (row == 0u) ? amb_vs(c, 332) : (amb_cfg_row_y0(c, row) + amb_vs(c, 6));
 }
-static inline int32_t amb_cfg_row_clear_h(uint32_t row) {
-    if (row == 0u) return 92;
+static inline int32_t amb_cfg_row_clear_h(const AmbCtx *c, uint32_t row) {
+    if (row == 0u) return amb_vs(c, 92);
     uint32_t idx = row - 1u;
-    return (idx < ((idx < 4u) ? 3u : 7u)) ? 148 : 146;
+    return amb_vs(c, (idx < ((idx < 4u) ? 3u : 7u)) ? 148 : 146);
 }
 
 static __attribute__((noinline)) void amb_draw_icon_box(const AmbCtx *c, int32_t x, int32_t y,
@@ -2414,7 +2442,8 @@ static __attribute__((noinline)) void amb_fill_list_spec(const AmbCtx *c, uint32
     sp->g_stroke = 0xFF60A6FFu;
     if (kind == AMB_ANIM_FOCUS_MAIN) {
         sp->x = 72; sp->rw = (int32_t)c->fb.w - 144;
-        sp->base_y = 518; sp->row_step = 212; sp->pill_dy = 10; sp->pill_h = 192; sp->pill_r = 30;
+        sp->base_y = amb_vs(c, 518); sp->row_step = amb_vs(c, 212);
+        sp->pill_dy = amb_vs(c, 10); sp->pill_h = amb_vs(c, 192); sp->pill_r = 30;
         sp->div_x = 270; sp->div_w = (int32_t)c->fb.w - 362;
         sp->inv_step_q16 = 79092u; sp->first_r = 0u; sp->last_r = 4u;
         if (is_crash) {
@@ -2423,7 +2452,8 @@ static __attribute__((noinline)) void amb_fill_list_spec(const AmbCtx *c, uint32
         }
     } else if (kind == AMB_ANIM_FOCUS_TOOLS) {
         sp->x = 72; sp->rw = (int32_t)c->fb.w - 144;
-        sp->base_y = 364; sp->row_step = 204; sp->pill_dy = 10; sp->pill_h = 184; sp->pill_r = 28;
+        sp->base_y = amb_vs(c, 364); sp->row_step = amb_vs(c, 204);
+        sp->pill_dy = amb_vs(c, 10); sp->pill_h = amb_vs(c, 184); sp->pill_r = 28;
         sp->div_x = 256; sp->div_w = (int32_t)c->fb.w - 348;
         sp->inv_step_q16 = 82193u; sp->first_r = 0u; sp->last_r = 5u;
     } else {
@@ -2431,13 +2461,16 @@ static __attribute__((noinline)) void amb_fill_list_spec(const AmbCtx *c, uint32
         sp->div_x = 192; sp->div_w = (int32_t)c->fb.w - 278;
         sp->inv_step_q16 = 114845u; sp->pill_r = 24;
         if (row == 0u) {
-            sp->base_y = 332; sp->row_step = 92; sp->pill_dy = 0; sp->pill_h = 92;
+            sp->base_y = amb_vs(c, 332); sp->row_step = amb_vs(c, 92);
+            sp->pill_dy = 0; sp->pill_h = amb_vs(c, 92);
             sp->first_r = 0u; sp->last_r = 0u;
         } else if (row <= 4u) {
-            sp->base_y = 530; sp->row_step = 146; sp->pill_dy = 6; sp->pill_h = 134;
+            sp->base_y = amb_vs(c, 530); sp->row_step = amb_vs(c, 146);
+            sp->pill_dy = amb_vs(c, 6); sp->pill_h = amb_vs(c, 134);
             sp->first_r = 1u; sp->last_r = 4u;
         } else {
-            sp->base_y = 1214; sp->row_step = 146; sp->pill_dy = 6; sp->pill_h = 134;
+            sp->base_y = amb_vs(c, 1214); sp->row_step = amb_vs(c, 146);
+            sp->pill_dy = amb_vs(c, 6); sp->pill_h = amb_vs(c, 134);
             sp->first_r = 5u; sp->last_r = 8u;
         }
     }
@@ -2447,7 +2480,7 @@ static __attribute__((noinline)) void amb_draw_list_row_fg(const AmbCtx *c, uint
                                                            uint32_t pflags, int is_crash,
                                                            uint32_t wt, uint32_t sw_q8, int use_sw) {
     if (kind == AMB_ANIM_FOCUS_MAIN) {
-        int32_t cy = 518 + (int32_t)(r * 212u) + 106;
+        int32_t cy = amb_main_pill_y(c, r) + amb_vs(c, 96);
         amb_draw_icon_box(c, 104, cy - 64, 128, 30, is_crash ? 0xFF211920u : 0xFF182030u, 44u, 96u, wt);
         amb_blit_sprite(c, AMB_SP_ANDROID_92 + r, 168, cy);
         amb_draw_text_vc(c, amb_main_label(r), 270, cy, AMB_FN_MENU_46B,
@@ -2456,7 +2489,7 @@ static __attribute__((noinline)) void amb_draw_list_row_fg(const AmbCtx *c, uint
         return;
     }
     if (kind == AMB_ANIM_FOCUS_TOOLS) {
-        int32_t cy = 364 + (int32_t)(r * 204u) + 102;
+        int32_t cy = amb_tools_pill_y(c, r) + amb_vs(c, 92);
         amb_draw_icon_box(c, 102, cy - 59, 118, 28, 0xFF182030u, 48u, 102u, wt);
         amb_blit_sprite(c, AMB_SP_LAYERS_84 + r, 161, cy);
         amb_draw_text_vc(c, amb_tools_label(r), 256, cy, AMB_FN_MENU_46B,
@@ -2478,7 +2511,7 @@ static __attribute__((noinline)) void amb_draw_list_row_fg(const AmbCtx *c, uint
         return;
     }
     uint32_t idx = r - 1u;
-    int32_t cy = amb_cfg_row_y0(r) + 73;
+    int32_t cy = amb_cfg_row_y0(c, r) + amb_vs(c, 73);
     int is_sel = (wt >= 128u) ? 1 : 0;
     amb_draw_icon_box(c, 90, cy - 39, 78, 20, 0xFF182030u, 48u, 102u, wt);
     amb_blit_sprite(c, amb_cfg_sprite(idx, is_sel), 129, cy);
@@ -2629,8 +2662,8 @@ static __attribute__((noinline)) void amb_render_cfg_switch_step(AmbCtx *c, AmbA
     uint32_t row = rt->to_idx;
     if (row == 0u || row >= AMB_CFG_ROW_COUNT) return;
     int32_t rw = (int32_t)c->fb.w - 132;
-    int32_t ry0 = amb_cfg_row_y0(row);
-    int32_t rh = amb_cfg_row_clear_h(row);
+    int32_t ry0 = amb_cfg_row_y0(c, row);
+    int32_t rh = amb_cfg_row_clear_h(c, row);
     uint32_t pflags = ui ? ui->policy_flags : 0u;
     uint32_t sel = ext ? ext->ui_sub_sel : row;
     int32_t on_q8_i = (p_q8 >= 256u) ? rt->to_y : amb_lerp_i32_q8(rt->from_y, rt->to_y, p_q8);
@@ -2657,9 +2690,9 @@ static __attribute__((noinline)) void amb_render_modal_in_step(AmbCtx *c, AmbAni
     int32_t dy_top = (int32_t)((36u * inv) >> 8);
     int32_t dy_bot = (int32_t)((16u * inv) >> 8);
     int32_t cx0 = ((int32_t)(c->fb.w >> 1) - 376) + dx;
-    int32_t cy0 = 920 + dy_top;
+    int32_t cy0 = amb_vs(c, 920) + dy_top;
     int32_t cw = 752 - 2 * dx;
-    int32_t ch = 520 - dy_top - dy_bot;
+    int32_t ch = amb_vs(c, 520) - dy_top - dy_bot;
 
     uint32_t sh = 0u;
     uint32_t *scratch = amb_ensure_scratch(c, rt, &sh);
@@ -2681,9 +2714,9 @@ static __attribute__((noinline)) void amb_render_modal_btn_step(AmbCtx *c, AmbAn
                                                                 uint32_t p_q8, int skip_flush) {
     int32_t mx0 = (int32_t)(c->fb.w >> 1) - 376;
     int32_t rx0 = mx0 + 48;
-    int32_t ry0 = 1090;
+    int32_t ry0 = amb_vs(c, 1090);
     int32_t rw = 656;
-    int32_t rh = 214;
+    int32_t rh = amb_vs(c, 214);
 
     int32_t pos_i = (p_q8 >= 256u) ? rt->to_y : amb_lerp_i32_q8(rt->from_y, rt->to_y, p_q8);
     if (pos_i < 0) pos_i = 0;
@@ -2694,9 +2727,10 @@ static __attribute__((noinline)) void amb_render_modal_btn_step(AmbCtx *c, AmbAn
     uint32_t *scratch = amb_ensure_scratch(c, rt, &sh);
     amb_strip_begin(c, scratch, sh, rx0, rw, ry0, ry0 + rh, 0);
 
-    uint32_t inv_h_q16 = amb_udiv32(255u << 16, 519u);
+    int32_t grad_y0 = amb_vs(c, 920);
+    uint32_t inv_h_q16 = amb_udiv32(255u << 16, (uint32_t)amb_vs(c, 519));
     for (int32_t py = ry0; py < ry0 + rh; py++) {
-        uint32_t gt = ((uint32_t)(py - 920) * inv_h_q16) >> 16;
+        uint32_t gt = ((uint32_t)(py - grad_y0) * inv_h_q16) >> 16;
         if (gt > 255u) gt = 255u;
         uint32_t col = amb_lerp_rgb(0xFF182134u, 0xFF0E131Eu, gt);
         volatile uint32_t *row = amb_row_ptr(c, py);
@@ -2704,7 +2738,7 @@ static __attribute__((noinline)) void amb_render_modal_btn_step(AmbCtx *c, AmbAn
         for (int32_t px = rx0; px < rx0 + rw; px++) row[px] = col;
     }
 
-    amb_draw_modal_btns_ex(c, mx0 + 52, 1094, 648, (uint32_t)pos_i, 255u);
+    amb_draw_modal_btns_ex(c, mx0 + 52, amb_vs(c, 1094), 648, (uint32_t)pos_i, 255u);
     amb_strip_end(c, scratch, rx0, rw, ry0, ry0 + rh);
     if (!skip_flush) {
         abl_flush_rect(c->api, (uint32_t)rx0, (uint32_t)ry0, (uint32_t)rw, (uint32_t)rh);
@@ -2829,16 +2863,16 @@ static __attribute__((noinline)) void amb_anim_start_focus(AmbCtx *c, const Slot
     int32_t old_y = 0, new_y = 0;
     if (kind == AMB_ANIM_FOCUS_MAIN) {
         cross = ((old_i == 0u && new_i == 4u) || (old_i == 4u && new_i == 0u)) ? 1u : 0u;
-        old_y = amb_main_pill_y(old_i);
-        new_y = amb_main_pill_y(new_i);
+        old_y = amb_main_pill_y(c, old_i);
+        new_y = amb_main_pill_y(c, new_i);
     } else if (kind == AMB_ANIM_FOCUS_TOOLS) {
         cross = ((old_i == 0u && new_i == 5u) || (old_i == 5u && new_i == 0u)) ? 1u : 0u;
-        old_y = amb_tools_pill_y(old_i);
-        new_y = amb_tools_pill_y(new_i);
+        old_y = amb_tools_pill_y(c, old_i);
+        new_y = amb_tools_pill_y(c, new_i);
     } else {
         cross = (amb_cfg_card_of(old_i) != amb_cfg_card_of(new_i)) ? 1u : 0u;
-        old_y = amb_cfg_pill_y(old_i);
-        new_y = amb_cfg_pill_y(new_i);
+        old_y = amb_cfg_pill_y(c, old_i);
+        new_y = amb_cfg_pill_y(c, new_i);
     }
     AmbAnimRt *rt = amb_get_rt(ext);
     int32_t fy = old_y;

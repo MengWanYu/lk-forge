@@ -9,6 +9,8 @@ adaptation added for MT6991:
   - legacy key codes 1/2/3 are ignored
   - POLICY page offset (0xBF0000) and 128 MiB expdb paging bounds
   - PL_LOG_STORE header parse (+0x1C/+0x54/+0x58) instead of a 32 KiB raw scan
+  - 1272x2800 layout scaling (banner/hero/menu sheet/config/modal/AOD) while the
+    legacy 1080x2340/2388 frames stay on the unscaled layout
 """
 from __future__ import annotations
 
@@ -50,7 +52,14 @@ SCREEN_W = 1272
 SCREEN_H = 1400          # >= 1400 so the Classic debug-log panel is entered
 
 
-def _run_variant(code: bytes, *, style: str, layout, asset_blob: bytes = b"") -> None:
+def _vscale_q8(fb_h: int) -> int:
+    return 256 if fb_h <= 2388 else (fb_h * 256) // 2388
+
+
+def _run_variant(
+    code: bytes, *, style: str, layout, asset_blob: bytes = b"",
+    screen_w: int = SCREEN_W, screen_h: int = SCREEN_H,
+) -> None:
     policy_off = layout.policy_off
     asset_off = layout.asset_off
     expdb_ring_off = layout.expdb_ring_off
@@ -89,7 +98,7 @@ def _run_variant(code: bytes, *, style: str, layout, asset_blob: bytes = b"") ->
     boot_reason_word = DATA + 0x140
     log_hdr = DATA + 0x300
 
-    fb_bytes = SCREEN_W * SCREEN_H * 4
+    fb_bytes = screen_w * screen_h * 4
     fb_map = (fb_bytes + 0xFFF) & ~0xFFF
     mu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     mu.mem_map(BASE, 0x100000)
@@ -132,8 +141,8 @@ def _run_variant(code: bytes, *, style: str, layout, asset_blob: bytes = b"") ->
     mu.mem_write(gd_ptr_word, struct.pack("<Q", gd_addr))
     mu.mem_write(gd_addr, b"\x00" * 0x40)
     mu.mem_write(gd_addr + 0x10, struct.pack("<I", 4))
-    mu.mem_write(gd_addr + 0x14, struct.pack("<I", SCREEN_W))
-    mu.mem_write(gd_addr + 0x18, struct.pack("<I", SCREEN_H))
+    mu.mem_write(gd_addr + 0x14, struct.pack("<I", screen_w))
+    mu.mem_write(gd_addr + 0x18, struct.pack("<I", screen_h))
     mu.mem_write(gd_addr + 0x0C, struct.pack("<I", 0xDEADBEEF))  # must be skipped
     mu.mem_write(fbbase_word, struct.pack("<Q", FB))
     mu.mem_write(pwrseq, struct.pack("<I", 0))
@@ -161,6 +170,7 @@ def _run_variant(code: bytes, *, style: str, layout, asset_blob: bytes = b"") ->
         "vol_down": 0,
         "alloc_ptr": ALLOC_BASE,
         "asset_ok": True,
+        "now": 0,
         "policy_raw": encode_policy(
             flags=FLAG_SLOT_EXEC | FLAG_UI_CLASSIC | FLAG_DEBUG_LOG,
             active_slot=0,
@@ -225,7 +235,8 @@ def _run_variant(code: bytes, *, style: str, layout, asset_blob: bytes = b"") ->
             uc.reg_write(UC_ARM64_REG_X0, cur)
         elif addr in (CLOSE_STUB, DISP_STUB, CURTIME_STUB):
             if addr == CURTIME_STUB:
-                uc.reg_write(UC_ARM64_REG_X0, 0)
+                state["now"] = int(state["now"]) + 1000
+                uc.reg_write(UC_ARM64_REG_X0, state["now"])
 
     mu.hook_add(UC_HOOK_CODE, hook, begin=STUB_BASE, end=STUB_BASE + 0xB0)
 
@@ -244,6 +255,30 @@ def _run_variant(code: bytes, *, style: str, layout, asset_blob: bytes = b"") ->
         assert mu.reg_read(UC_ARM64_REG_PC) == SENTINEL, f"{style}: call did not return"
         return mu.reg_read(UC_ARM64_REG_X0)
 
+    def px(x: int, y: int) -> int:
+        return struct.unpack("<I", mu.mem_read(FB + (y * screen_w + x) * 4, 4))[0]
+
+    def vs(y: int) -> int:
+        return (y * _vscale_q8(screen_h)) >> 8
+
+    def near_rgb(got: int, want: int, tol: int = 2) -> bool:
+        return all(
+            abs(((got >> shift) & 0xFF) - ((want >> shift) & 0xFF)) <= tol
+            for shift in (0, 8, 16)
+        )
+
+    def tap_vd(arg: int = 0, n: int = 1) -> None:
+        for _ in range(n):
+            state["vol_down"] = 1
+            call(3, arg)
+            state["vol_down"] = 0
+            call(3, arg)
+
+    def tap_power(arg: int = 0) -> None:
+        cur = struct.unpack("<I", mu.mem_read(pwrseq, 4))[0]
+        mu.mem_write(pwrseq, struct.pack("<I", cur + 1))
+        call(3, arg)
+
     ui = bytearray(64)
     struct.pack_into(
         "<I", ui, 0x34, FLAG_SLOT_EXEC | FLAG_UI_CLASSIC | FLAG_DEBUG_LOG
@@ -254,8 +289,15 @@ def _run_variant(code: bytes, *, style: str, layout, asset_blob: bytes = b"") ->
     # The debug-log path runs here (header mode); a legacy 32 KiB raw scan would fault.
     assert call(2, 0) == 1 and "SLTX-C:LOGO_OK" in state["infos"], state["infos"]
 
+    # Classic banner rule must sit at abl_vs(110): identity on 2340/2388, scaled above.
+    by = vs(110) + 1
+    got = px(screen_w // 2, by)
+    assert got == 0xFF00FF00, (hex(got), by)
+    if screen_h > 2388:
+        assert px(screen_w // 2, 110) != 0xFF00FF00
+
     # Tight stride: the full-screen fill must fit the exact W*H*4 framebuffer mapping.
-    last_px = struct.unpack("<I", mu.mem_read(FB + (SCREEN_W * SCREEN_H - 1) * 4, 4))[0]
+    last_px = struct.unpack("<I", mu.mem_read(FB + (screen_w * screen_h - 1) * 4, 4))[0]
     assert last_px == 0xFF000000, hex(last_px)
 
     def ui_word(off: int) -> int:
@@ -296,6 +338,21 @@ def _run_variant(code: bytes, *, style: str, layout, asset_blob: bytes = b"") ->
     assert ui_word(0x10) == 1, hex(ui_word(0x10))
     assert call(3, 0) == 0 and ui_word(0x08) == 1
 
+    # Classic confirm dialog: 888 px card centered horizontally, top at abl_vs(820).
+    assert px(screen_w // 2, vs(820) + 1) == 0xFF00FF00, (hex(px(screen_w // 2, vs(820) + 1)), vs(820))
+    if screen_h > 2388:
+        assert px(screen_w // 2, 820) != 0xFF00FF00
+
+    # Cancel the dialog, select Boot Config (sel 4), open the in-place config panel.
+    tap_power(0)
+    tap_vd(0, 4)
+    assert ui_word(0x04) == 4
+    tap_power(0)
+    assert ui_word(0x08) == 2, ui_word(0x08)
+    assert px(screen_w // 2, vs(550) + 2) == 0xFF141920, (
+        hex(px(screen_w // 2, vs(550) + 2)), vs(550),
+    )
+
     # POLICY page offset (MT6991 0xBF0000) + fail-closed CRC check.
     assert call(6, 0) == 1 and len(state["writes"]) == 1, state["writes"]
     label, off, data = state["writes"][0]
@@ -310,6 +367,21 @@ def _run_variant(code: bytes, *, style: str, layout, asset_blob: bytes = b"") ->
     assert call(7, 0x100) == 1 and len(state["infos"]) == 1
     assert call(7, 0x100 + max_pages - 1) == 1 and len(state["infos"]) == 1
     assert call(7, 0x100 + max_pages) == 0 and not state["infos"]
+
+    # AOD drift box (grid pos 3 = bottom-right cell) follows the real panel height.
+    ui_aod = bytearray(64)
+    struct.pack_into("<I", ui_aod, 0x00, 1)
+    struct.pack_into("<I", ui_aod, 0x1C, 1 | (1999 << 4) | (3 << 16))
+    struct.pack_into("<I", ui_aod, 0x34, FLAG_SLOT_EXEC | FLAG_UI_CLASSIC | FLAG_DEBUG_LOG)
+    mu.mem_write(UI_STATE, bytes(ui_aod))
+    state["keys"] = {}
+    state["vol_down"] = 0
+    mu.mem_write(pwrseq, struct.pack("<I", 0))
+    call(3, 0)
+    aod_x = 64 + (screen_w - 356 - 128)   # grid col = 3
+    aod_y = 220 + (screen_h - 84 - 440)   # grid row = 3
+    got = px(aod_x + 10, aod_y)
+    assert got == 0xFF151D28, (hex(got), aod_x, aod_y)
 
     if style == "ambient" and asset_blob:
         # Aurora path: a valid SlotUiExt at UiState+SLOT_UI_EXT_OFF + the AMBA pack
@@ -344,9 +416,80 @@ def _run_variant(code: bytes, *, style: str, layout, asset_blob: bytes = b"") ->
         asset_state = struct.unpack("<I", mu.mem_read(ext_addr + 0x24, 4))[0]
         asset_cache = struct.unpack("<Q", mu.mem_read(ext_addr + 0x18, 8))[0]
         assert asset_state == 1 and asset_cache != 0, (asset_state, hex(asset_cache))
+
+        def ext_word(off: int) -> int:
+            return struct.unpack("<I", mu.mem_read(ext_addr + off, 4))[0]
+
+        # Aurora main menu sheet top border at amb_vs(496).
+        got = px(screen_w // 2, vs(496))
+        assert got == 0xFF222E44, (hex(got), vs(496))
+        if screen_h > 2388:
+            assert px(screen_w // 2, 496) != 0xFF222E44
+
+        # Action confirmation modal (Power on main sel 0): card top at amb_vs(920).
+        tap_power(ext_addr)
+        assert ext_word(0x38) == 4, ext_word(0x38)
+        modal_pt = px(screen_w // 2, vs(920) + 30)
+        r = (modal_pt >> 16) & 0xFF
+        g = (modal_pt >> 8) & 0xFF
+        b = modal_pt & 0xFF
+        assert r < 0x20 and g < 0x26 and b < 0x38, hex(modal_pt)
+        tap_power(ext_addr)   # default Cancel -> back to main
+        assert ext_word(0x38) == 0, ext_word(0x38)
+
+        # Tools page sheet, then Boot Config cards, then Crash page.
+        tap_vd(ext_addr, 4)
+        tap_power(ext_addr)
+        assert ext_word(0x38) == 1, ext_word(0x38)
+        got = px(screen_w // 2, vs(342))
+        assert got == 0xFF222E44, (hex(got), vs(342))
+        tap_vd(ext_addr, 1)
+        tap_power(ext_addr)
+        assert ext_word(0x38) == 2, ext_word(0x38)
+        got = px(screen_w // 2, vs(516))
+        assert got == 0xFF222E44, (hex(got), vs(516))
+
+        # Dual-volume: Config -> Tools; select item 2 -> Crash page.
+        state["keys"] = {6: 1}
+        state["vol_down"] = 1
+        call(3, ext_addr)
+        state["keys"] = {}
+        state["vol_down"] = 0
+        call(3, ext_addr)
+        assert ext_word(0x38) == 1, ext_word(0x38)
+        tap_vd(ext_addr, 2)
+        tap_power(ext_addr)
+        assert ext_word(0x38) == 3, ext_word(0x38)
+        got = px(screen_w // 2, vs(342))
+        assert near_rgb(got, 0xFF7C323C), (hex(got), vs(342))
+
+        # Back to Main (two combos), then idle into AOD at grid pos 3.
+        for _ in range(2):
+            state["keys"] = {6: 1}
+            state["vol_down"] = 1
+            call(3, ext_addr)
+            state["keys"] = {}
+            state["vol_down"] = 0
+            call(3, ext_addr)
+        assert ext_word(0x38) == 0, ext_word(0x38)
+        ui = bytearray(mu.mem_read(UI_STATE, 64))
+        struct.pack_into("<I", ui, 0x1C, 2 | (1999 << 4) | (3 << 16))
+        mu.mem_write(UI_STATE, bytes(ui))
+        cur_pw = struct.unpack("<I", mu.mem_read(pwrseq, 4))[0]
+        struct.pack_into("<I", ui, 0x10, cur_pw)
+        struct.pack_into("<I", ui, 0x14, 0)
+        struct.pack_into("<I", ui, 0x18, 0)
+        mu.mem_write(UI_STATE, bytes(ui))
+        call(3, ext_addr)
+        aod_x = 64 + (screen_w - 356 - 128)
+        aod_y = 220 + (screen_h - 96 - 440)
+        got = px(aod_x + 178, aod_y)
+        assert got == 0xFF151D28, (hex(got), aod_x, aod_y)
+
         print(
             f"[PASS] MT6991 C slot ({style}): SlotUiExt + AMBA load -> Aurora logo "
-            f"(asset_state={asset_state}, {len(asset_blob)} B pack)"
+            f"(asset_state={asset_state}, {len(asset_blob)} B pack, "
+            f"{screen_w}x{screen_h} layout probes OK)"
         )
 
         # Negative control: missing AMBA pack must fall back to the Classic logo.
@@ -385,9 +528,17 @@ def main(argv: list[str] | None = None) -> int:
     prof = load_profile(a.profile)
     layout = layout_from_profile(prof)
     asset_blob = build_ambient_asset_blob()
+    # (1272x2800 is the Ace 5 Ultra panel; 1080x2388/2340 keep the legacy layout,
+    # 1272x1400 keeps the short-panel Classic debug-log path.)
+    sizes = [(1272, 2800), (1080, 2388), (1080, 2340), (1272, 1400)]
     for style in ("ambient", "pro"):
         code = build_slot_c_body(prof, style=style, work_slot="lk_a")
-        _run_variant(code, style=style, layout=layout, asset_blob=asset_blob)
+        for w, h in sizes:
+            # The 1400-high run only exercises the Classic debug-log path; the Aurora
+            # navigation probes assume a real phone-height panel.
+            blob = asset_blob if h >= 2340 else b""
+            _run_variant(code, style=style, layout=layout, asset_blob=blob,
+                         screen_w=w, screen_h=h)
     print("MT6991 SLOT_C EMU: PASS (ambient + pro)")
     return 0
 

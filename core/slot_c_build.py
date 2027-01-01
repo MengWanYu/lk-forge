@@ -104,6 +104,7 @@ def slot_c_extra_defines(prof: Mapping[str, Any], *, style: str) -> list[str]:
     if not isinstance(log_use_hdr, bool):
         raise ValueError(f"[slot_c].log_use_hdr must be a bool, got {log_use_hdr!r}")
     defines = [
+        "SLOT_UI_VSCALE=1",
         f"SLOT_UI_EXT_OFF=0x{slot_c_ui_ext_off_from_profile(prof):X}u",
         f"SLOT_EXPDB_RING_SIZE=0x{layout.expdb_ring_size:X}u",
         f"SLOT_STRIDE_ALIGN_PX={stride_align}u",
