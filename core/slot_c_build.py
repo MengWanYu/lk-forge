@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from core.layout import layout_from_profile
-from core.buildinfo import DEFAULT_MAINTAINER, version_line_utf8
+from core.buildinfo import DEFAULT_MAINTAINER, version_line_ascii, version_line_utf8
 from core.fbstride import stride_align_from_profile
 from core.keymap import KEY_SCHEME_MT6991, key_scheme_from_profile
 from core.logmap import log_layout_from_profile
@@ -147,8 +147,14 @@ def slot_c_extra_defines(prof: Mapping[str, Any], *, style: str) -> list[str]:
         maintainer = raw_maintainer.strip() or DEFAULT_MAINTAINER
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in maintainer):
         raise ValueError("[device].maintainer must not contain control characters")
-    defines.append(f"SLOT_MAINTAINER={_c_string_literal(maintainer)}")
-    defines.append(f"SLOT_VERSION_LINE={_c_string_literal(version_line_utf8())}")
+    built_by = f"Built by {maintainer}."
+    defines.extend(
+        (
+            f"ABL_VERSION_LINE={_c_string_literal(version_line_ascii())}",
+            f"ABL_BUILT_BY={_c_string_literal(built_by)}",
+            f"AMB_SIG_TAIL={_c_string_literal(' · ' + version_line_utf8() + ' · ' + built_by)}",
+        )
+    )
     return defines
 
 

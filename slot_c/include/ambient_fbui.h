@@ -81,6 +81,12 @@
 #define AMB_FN_DESC_22        6u
 #define AMB_FN_MONO_22B       7u
 
+/* Versioned signature tail (single source of truth: core/buildinfo.py + profile
+ * [device] maintainer; build_slot_c.py injects this as a -D override). */
+#ifndef AMB_SIG_TAIL
+#define AMB_SIG_TAIL " \xc2\xb7 v2.5.2 \xc2\xb7 2027-01-01 \xc2\xb7 Built by MengWanYu."
+#endif
+
 /* Pack/unpack helper macros for SlotUiExt.ui_flags */
 #define AMB_UIF_GET_U(f)       ((f) & 0xFFu)
 #define AMB_UIF_GET_D(f)       (((f) >> 8) & 0xFFu)
@@ -1521,11 +1527,11 @@ static __attribute__((noinline)) void amb_draw_signature(const AmbCtx *c, int32_
     /* Upstream semantics: "Designed by" is the project author; the profile
      * maintainer appears only in the "Built by" tail. */
     static const char sig[] = "Designed by MengWanYu";
-    static const char tail[] = " \xC2\xB7 " SLOT_VERSION_LINE " \xC2\xB7 Built by " SLOT_MAINTAINER ".";
+    static const char tail[] = AMB_SIG_TAIL;
     uint32_t tw = amb_measure_text(c, sig, AMB_FN_DESC_22);
-    uint32_t ttw = amb_measure_text(c, tail, AMB_FN_DESC_22);
-    int32_t total = 24 + 10 + (int32_t)tw + 6 + (int32_t)ttw;
-    int32_t x = cx - (int32_t)(total >> 1);
+    uint32_t tt = amb_measure_text(c, tail, AMB_FN_DESC_22);
+    /* GitHub octocat on the LEFT: [cat 24px] gap10 [sig] gap6 [version/maintainer tail] */
+    int32_t x = cx - (int32_t)((24u + 10u + tw + 6u + tt) >> 1);
     amb_blit_sprite(c, is_crash ? AMB_SP_GITHUB_RED : AMB_SP_GITHUB_BLUE, x + 12, cy);
     amb_draw_text_vc(c, sig, x + 34, cy, AMB_FN_DESC_22, is_crash ? 0xFF906A70u : 0xFF7686A2u);
     amb_draw_text_vc(c, tail, x + 34 + (int32_t)tw + 6, cy, AMB_FN_DESC_22, 0xFF7E685Eu);
@@ -2257,6 +2263,11 @@ static void slot_draw_handoff_screen(const L1ApiTable *api, uint32_t kind, uint3
     }
 }
 
+#if defined(LK_FORGE_FB_BOOT_SYMS)
+/* Full resident UEFI launcher; defined in fb_boot.h (included after this header). */
+static uint32_t fb_boot_uefi_launch(const L1ApiTable *api);
+#endif
+
 static void amb_execute_action(const L1ApiTable *api, const AmbCtx *c, uint32_t act) {
     if (!api) return;
     switch (act) {
@@ -2268,9 +2279,17 @@ static void amb_execute_action(const L1ApiTable *api, const AmbCtx *c, uint32_t 
             if (api->set_nonrst2) api->set_nonrst2(SLOT_BOOTMODE_NORMAL);
             if (api->mtk_halt) api->mtk_halt(SLOT_HALT_RESET_ACTION, SLOT_HALT_RESET_REASON);
             break;
-        case 1u: /* UEFI (not installed on ARMv7 Y7s; stay safely in fastboot) */
+        case 1u: /* UEFI: full resident launcher when platform symbols are injected */
+#if defined(LK_FORGE_FB_BOOT_SYMS)
+            if (c) {
+                amb_draw_handoff_screen(c, LK_HANDOFF_UEFI, 0u, 1u, 0);
+            }
+            (void)fb_boot_uefi_launch(api);
+            break;
+#else
             if (api->info) api->info("UEFI: NOT INSTALLED");
             break;
+#endif
         case 2u: /* Recovery (issue one-shot boot_ticket for smart_fbgate) */
             (void)abl_issue_boot_ticket(api);
             if (api->set_nonrst2) api->set_nonrst2(SLOT_BOOTMODE_RECOVERY);
