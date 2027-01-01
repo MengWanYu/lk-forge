@@ -20,6 +20,28 @@
 #include "lk_l1_api.h"
 #include "fbui_assets.h"
 
+/* Platform GraphicDevice field offsets and row-pitch alignment (legacy defaults).
+ * SLOT_GD_FRAME_OFF=-1 skips the GD frame word and relies on api->fbbase_ptr. */
+#ifndef SLOT_GD_FRAME_OFF
+#define SLOT_GD_FRAME_OFF  0x0C
+#endif
+#ifndef SLOT_GD_BPP_OFF
+#define SLOT_GD_BPP_OFF    0x2Cu
+#endif
+#ifndef SLOT_GD_W_OFF
+#define SLOT_GD_W_OFF      0x38u
+#endif
+#ifndef SLOT_GD_H_OFF
+#define SLOT_GD_H_OFF      0x3Cu
+#endif
+#ifndef SLOT_STRIDE_ALIGN_PX
+#define SLOT_STRIDE_ALIGN_PX 32u
+#endif
+#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
+_Static_assert((SLOT_STRIDE_ALIGN_PX & (SLOT_STRIDE_ALIGN_PX - 1u)) == 0u,
+               "SLOT_STRIDE_ALIGN_PX must be a power of two");
+#endif
+
 #define ABL_MODE_COUNT 5u
 #define ABL_CFG_COUNT  10u
 #define ABL_CFG_TOGGLE_COUNT 8u
@@ -234,16 +256,18 @@ static int abl_resolve_fb(const L1ApiTable *api, AblFb *out) {
         uintptr_t gd = *(const uintptr_t *)api->gd_ptr;
         if (gd) {
             const uint32_t *gd_u32 = (const uint32_t *)gd;
-            /* GraphicDevice offsets verified on MT6768 ARMv7 & MT6895/MT6878 ARM64:
-             *   +0x0C: frameAdrs, +0x2C: gdfBytesPP, +0x38: winSizeX, +0x3C: winSizeY */
-            uint32_t bpp = gd_u32[0x2Cu / 4u];
-            uint32_t wx = gd_u32[0x38u / 4u];
-            uint32_t wy = gd_u32[0x3Cu / 4u];
+            /* Legacy MT6768/MT6896 offsets are the defaults; other SoCs override via
+             * SLOT_GD_* build defines. */
+            uint32_t bpp = gd_u32[SLOT_GD_BPP_OFF / 4u];
+            uint32_t wx = gd_u32[SLOT_GD_W_OFF / 4u];
+            uint32_t wy = gd_u32[SLOT_GD_H_OFF / 4u];
             if (wx >= 240u && wx <= 4096u && wy >= 240u && wy <= 4096u && (bpp == 4u || bpp == 0u)) {
                 w = wx;
                 h = wy;
             }
-            fb_va = (uintptr_t)gd_u32[0x0Cu / 4u];
+#if SLOT_GD_FRAME_OFF >= 0
+            fb_va = (uintptr_t)gd_u32[(uint32_t)SLOT_GD_FRAME_OFF / 4u];
+#endif
         }
     }
 
@@ -266,8 +290,8 @@ static int abl_resolve_fb(const L1ApiTable *api, AblFb *out) {
     out->fb = (volatile uint32_t *)fb_va;
     out->w = w;
     out->h = h;
-    /* MTK OVL hardware requires 32-pixel aligned row pitch (1080 -> 1088) */
-    out->stride = (w + 31u) & ~31u;
+    /* Legacy MTK OVL needs 32-pixel aligned pitch (1080 -> 1088); tight panels use 1. */
+    out->stride = (w + (SLOT_STRIDE_ALIGN_PX - 1u)) & ~(SLOT_STRIDE_ALIGN_PX - 1u);
     return 1;
 }
 
@@ -513,38 +537,82 @@ static uint32_t abl_log_line_color(const char *s, uint32_t n) {
     return ABL_COL_LOG_SAGE;
 }
 
+static int abl_log_region(const L1ApiTable *api, const char **out_buf, uint32_t *out_len) {
+    if (!api || !api->log_buf_ptr || !out_buf || !out_len) {
+        return 0;
+    }
+    const char *base = NULL;
+#if defined(__aarch64__)
+    base = *(const char *const *)(uintptr_t)api->log_buf_ptr;
+#else
+    base = (const char *)(uintptr_t)api->log_buf_ptr;
+#endif
+    if (!base) {
+        return 0;
+    }
+#if SLOT_LOG_USE_HDR
+    if (!api->log_hdr_ptr) {
+        return 0;
+    }
+    const uint32_t *hdr = NULL;
+#if defined(__aarch64__)
+    hdr = *(const uint32_t *const *)(uintptr_t)api->log_hdr_ptr;
+#else
+    hdr = (const uint32_t *)(uintptr_t)api->log_hdr_ptr;
+#endif
+    if (!hdr) {
+        return 0;
+    }
+    uint32_t size = hdr[SLOT_LOG_SIZE_OFF / 4u];
+    uint32_t start = hdr[SLOT_LOG_START_OFF / 4u];
+    uint32_t len = hdr[SLOT_LOG_LEN_OFF / 4u];
+    if (len == 0u || start > size || len > (size - start)) {
+        return 0;
+    }
+    *out_buf = base + start;
+    *out_len = len;
+    return 1;
+#else
+    *out_buf = base;
+    *out_len = 32768u;
+    return 1;
+#endif
+}
+
 static void abl_draw_debug_log(const L1ApiTable *api, const AblFb *f) {
     if (!api || f->h < 1400u) {
         return;
     }
     const char *buf = NULL;
-    if (api->log_buf_ptr) {
-#if defined(__aarch64__)
-        buf = *(const char *const *)(uintptr_t)api->log_buf_ptr;
-#else
-        buf = (const char *)(uintptr_t)api->log_buf_ptr;
-#endif
-    }
+    uint32_t log_len = 0u;
+    int have_log = abl_log_region(api, &buf, &log_len);
     uint32_t box_w = (f->w > 48u) ? (f->w - 48u) : f->w;
     abl_fill_rect(f, 24u, 1124u, box_w, 2u, ABL_COL_RULE);
     abl_draw_ascii(f, 24u, 1192u, 2u, ABL_COL_SLATE, "LK BOOT DEBUG LOG");
 
-    if (!buf) {
+    if (!have_log || !buf) {
         abl_draw_ascii(f, 24u, 1236u, 2u, ABL_COL_DIM, "(log_store unavailable)");
         return;
     }
+
+#if SLOT_LOG_USE_HDR
+    if (log_len > 8192u) {
+        buf += (log_len - 8192u);
+        log_len = 8192u;
+    }
+#endif
 
     /* Collect last 16 meaningful lines (skip key/usb/ddspam), bounded scan of 32 KiB */
     const char *lines[16];
     uint32_t lens[16];
     uint32_t total = 0u;
     uint32_t i = 0u;
-    while (i < 32768u && buf[i] != '\0') {
-        while (i < 32768u && (buf[i] == '\r' || buf[i] == '\n')) {
+    while (i < log_len && buf[i] != '\0') {
+        while (i < log_len && (buf[i] == '\r' || buf[i] == '\n')) {
             i++;
         }
         uint32_t start = i;
-        while (i < 32768u && buf[i] != '\0' && buf[i] != '\r' && buf[i] != '\n') {
+        while (i < log_len && buf[i] != '\0' && buf[i] != '\r' && buf[i] != '\n') {
             i++;
         }
         uint32_t ln = i - start;
@@ -1133,9 +1201,9 @@ static uint32_t abl_on_fastboot_logo(const L1ApiTable *api) {
     ui->dlg_choice = 1u; /* safe default: NO, CANCEL */
     ui->drawn = 1u;
     if (api->key_pressed) {
-        ui->last_vol_up = api->key_pressed(1u) ? 1u : 0u;
-        ui->last_vol_dn = api->key_pressed(2u) ? 1u : 0u;
-        ui->last_pwr_seq = api->key_pressed(3u) ? 1u : 0u;
+        ui->last_vol_up = slot_key_vol_up(api);
+        ui->last_vol_dn = slot_key_vol_down(api);
+        ui->last_pwr_seq = slot_key_power(api);
     }
 
     AblFb f;
@@ -1440,16 +1508,16 @@ static uint32_t abl_on_fastboot_tick(const L1ApiTable *api) {
     if (!api->key_pressed) {
         return 0u;
     }
-    uint32_t vu = api->key_pressed(1u) ? 1u : 0u;
-    uint32_t vd = api->key_pressed(2u) ? 1u : 0u;
-    uint32_t pw = api->key_pressed(3u) ? 1u : 0u;
+    uint32_t vu = slot_key_vol_up(api);
+    uint32_t vd = slot_key_vol_down(api);
+    uint32_t pw = slot_key_power(api);
     uint32_t handled = 0u;
 
     if (ui) {
-        int any_key = (vu || vd || pw) ? 1 : 0;
         int vu_edge = (vu && !ui->last_vol_up) ? 1 : 0;
         int vd_edge = (vd && !ui->last_vol_dn) ? 1 : 0;
-        int pw_edge = (pw && !ui->last_pwr_seq) ? 1 : 0;
+        int pw_edge = SLOT_KEY_PWR_EDGE(pw, ui->last_pwr_seq);
+        int any_key = SLOT_KEY_ANY(vu, vd, pw, pw_edge) ? 1 : 0;
 
         int aod_disabled = ((ui->policy_flags & POLICY_FLAG_AOD_DISABLE) != 0u) ? 1 : 0;
 
@@ -1596,7 +1664,7 @@ static uint32_t abl_on_fastboot_tick(const L1ApiTable *api) {
         if (ui) {
             int vu_edge = (vu && !ui->last_vol_up) ? 1 : 0;
             int vd_edge = (vd && !ui->last_vol_dn) ? 1 : 0;
-            int pw_edge = (pw && !ui->last_pwr_seq) ? 1 : 0;
+            int pw_edge = SLOT_KEY_PWR_EDGE(pw, ui->last_pwr_seq);
 
             AblFb f;
             int has_fb = abl_resolve_fb(api, &f);

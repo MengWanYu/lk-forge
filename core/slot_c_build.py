@@ -25,12 +25,19 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from core.layout import layout_from_profile
+from core.fbstride import stride_align_from_profile
+from core.keymap import KEY_SCHEME_MT6991, key_scheme_from_profile
+from core.logmap import log_layout_from_profile
 from core.profile_loader import feature_enabled
 from core.slotfmt import verify_slot_package
 
 SLOT_C_SRC = Path(__file__).resolve().parents[1] / "slot_c" / "src" / "slot_universal.c"
 SLOT_C_MAX_BODY = 0x10000
 DEFAULT_UI_EXT_OFF = 0x80
+DEFAULT_GD_FRAME_OFF = 0x0C
+DEFAULT_GD_BPP_OFF = 0x2C
+DEFAULT_GD_W_OFF = 0x38
+DEFAULT_GD_H_OFF = 0x3C
 
 
 def slot_c_enabled(prof: Mapping[str, Any] | None) -> bool:
@@ -38,14 +45,18 @@ def slot_c_enabled(prof: Mapping[str, Any] | None) -> bool:
     return feature_enabled(prof, "slot_c")
 
 
-def slot_c_ui_ext_off_from_profile(prof: Mapping[str, Any]) -> int:
-    """Read [slot_c].ui_ext_off (default 0x80); fail-closed on bad values."""
+def _slot_c_table(prof: Mapping[str, Any]) -> Mapping[str, Any]:
     sec = prof.get("slot_c") if isinstance(prof, Mapping) else None
     if sec is None:
-        return DEFAULT_UI_EXT_OFF
+        return {}
     if not isinstance(sec, Mapping):
         raise ValueError("[slot_c] must be a table")
-    raw = sec.get("ui_ext_off", DEFAULT_UI_EXT_OFF)
+    return sec
+
+
+def slot_c_ui_ext_off_from_profile(prof: Mapping[str, Any]) -> int:
+    """Read [slot_c].ui_ext_off (default 0x80); fail-closed on bad values."""
+    raw = _slot_c_table(prof).get("ui_ext_off", DEFAULT_UI_EXT_OFF)
     if isinstance(raw, bool) or not isinstance(raw, int):
         raise ValueError(f"[slot_c].ui_ext_off must be an int, got {raw!r}")
     if raw < 0x40 or raw > 0xF00 or raw % 8:
@@ -55,15 +66,59 @@ def slot_c_ui_ext_off_from_profile(prof: Mapping[str, Any]) -> int:
     return raw
 
 
+def _slot_c_gd_offsets(prof: Mapping[str, Any]) -> tuple[int, int, int, int]:
+    """Read GraphicDevice field offsets from [slot_c] (legacy defaults)."""
+    table = _slot_c_table(prof)
+    frame = table.get("gd_frame_off", DEFAULT_GD_FRAME_OFF)
+    if isinstance(frame, bool) or not isinstance(frame, int):
+        raise ValueError(f"[slot_c].gd_frame_off must be an int, got {frame!r}")
+    if frame != -1 and (frame < 0 or frame > 0xFC or frame % 4):
+        raise ValueError(
+            f"[slot_c].gd_frame_off must be -1 or a 4-byte aligned offset in [0, 0xFC], got {frame!r}"
+        )
+    out = [frame]
+    for name, default in (
+        ("gd_bpp_off", DEFAULT_GD_BPP_OFF),
+        ("gd_w_off", DEFAULT_GD_W_OFF),
+        ("gd_h_off", DEFAULT_GD_H_OFF),
+    ):
+        v = table.get(name, default)
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0 or v > 0xFC or v % 4:
+            raise ValueError(
+                f"[slot_c].{name} must be a 4-byte aligned offset in [0, 0xFC], got {v!r}"
+            )
+        out.append(v)
+    return out[0], out[1], out[2], out[3]
+
+
 def slot_c_extra_defines(prof: Mapping[str, Any], *, style: str) -> list[str]:
     """Compile-time defines for the C slot; style selects the Classic-only variant."""
     if style not in ("ambient", "pro"):
         raise ValueError(f"unsupported slot_c style: {style!r}")
     layout = layout_from_profile(prof)
+    key_scheme = key_scheme_from_profile(prof)
+    stride_align = stride_align_from_profile(prof)
+    log_layout = log_layout_from_profile(prof)
+    gd_frame, gd_bpp, gd_w, gd_h = _slot_c_gd_offsets(prof)
+    log_use_hdr = _slot_c_table(prof).get("log_use_hdr", False)
+    if not isinstance(log_use_hdr, bool):
+        raise ValueError(f"[slot_c].log_use_hdr must be a bool, got {log_use_hdr!r}")
     defines = [
         f"SLOT_UI_EXT_OFF=0x{slot_c_ui_ext_off_from_profile(prof):X}u",
         f"SLOT_EXPDB_RING_SIZE=0x{layout.expdb_ring_size:X}u",
+        f"SLOT_STRIDE_ALIGN_PX={stride_align}u",
+        f"SLOT_GD_FRAME_OFF={gd_frame}",
+        f"SLOT_GD_BPP_OFF=0x{gd_bpp:X}u",
+        f"SLOT_GD_W_OFF=0x{gd_w:X}u",
+        f"SLOT_GD_H_OFF=0x{gd_h:X}u",
+        f"SLOT_LOG_SIZE_OFF=0x{log_layout.size_off:X}u",
+        f"SLOT_LOG_START_OFF=0x{log_layout.start_off:X}u",
+        f"SLOT_LOG_LEN_OFF=0x{log_layout.len_off:X}u",
     ]
+    if key_scheme == KEY_SCHEME_MT6991:
+        defines.append("SLOT_KEY_SCHEME_MT6991=1")
+    if log_use_hdr:
+        defines.append("SLOT_LOG_USE_HDR=1")
     if style == "pro":
         defines.append("SLOT_FORCE_CLASSIC=1")
     return defines

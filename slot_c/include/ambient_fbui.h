@@ -1446,26 +1446,23 @@ static __attribute__((noinline)) void amb_draw_debug_console(const AmbCtx *c, in
     amb_draw_text_right(c, "LOG_STORE \xC2\xB7 UART0", x1 - 30, y0 + 33, AMB_FN_MONO_22B, 0xFF70AEF4u);
 
     const char *buf = NULL;
-    if (c->api && c->api->log_buf_ptr) {
-#if defined(__aarch64__)
-        buf = *(const char *const *)(uintptr_t)c->api->log_buf_ptr;
-#else
-        buf = (const char *)(uintptr_t)c->api->log_buf_ptr;
-#endif
-    }
-    if (!buf) {
+    uint32_t log_len = 0u;
+    if (!abl_log_region(c->api, &buf, &log_len) || !buf) {
         amb_draw_text_vc(c, "(log_store unavailable)", x0 + 28, y0 + 100, AMB_FN_MONO_22B, 0xFF5C7AA2u);
         return;
+    }
+    if (log_len > 32768u) {
+        log_len = 32768u;
     }
 
     const char *lines[9];
     uint32_t lens[9];
     uint32_t total = 0u;
     uint32_t i = 0u;
-    while (i < 32768u && buf[i] != '\0') {
-        while (i < 32768u && (buf[i] == '\r' || buf[i] == '\n')) i++;
+    while (i < log_len && buf[i] != '\0') {
+        while (i < log_len && (buf[i] == '\r' || buf[i] == '\n')) i++;
         uint32_t start = i;
-        while (i < 32768u && buf[i] != '\0' && buf[i] != '\r' && buf[i] != '\n') i++;
+        while (i < log_len && buf[i] != '\0' && buf[i] != '\r' && buf[i] != '\n') i++;
         uint32_t ln = i - start;
         if (ln >= 4u && !abl_log_line_noisy(buf + start, ln)) {
             uint32_t slot = amb_umod32(total, 9u);
@@ -2920,10 +2917,10 @@ static __attribute__((noinline)) int amb_anim_burst(AmbCtx *c, const SlotUiExt *
     if (cur_t == prev_t) return 0;
     for (uint32_t iter = 0u; iter < 32u && rt->kind != AMB_ANIM_NONE; iter++) {
         if (c->api->key_pressed) {
-            uint32_t nvu = c->api->key_pressed(1u) ? 1u : 0u;
-            uint32_t nvd = c->api->key_pressed(2u) ? 1u : 0u;
-            uint32_t npw = c->api->key_pressed(3u) ? 1u : 0u;
-            if ((nvu && nvd) || (nvu && !*io_vu) || (nvd && !*io_vd) || (npw && !*io_pw)) {
+            uint32_t nvu = slot_key_vol_up(c->api);
+            uint32_t nvd = slot_key_vol_down(c->api);
+            uint32_t npw = slot_key_power(c->api);
+            if ((nvu && nvd) || (nvu && !*io_vu) || (nvd && !*io_vd) || SLOT_KEY_PWR_EDGE(npw, *io_pw)) {
                 return 1;
             }
             *io_vu = nvu; *io_vd = nvd; *io_pw = npw;
@@ -3100,9 +3097,9 @@ static __attribute__((noinline)) uint32_t amb_on_fastboot_logo(const L1ApiTable 
     amb_anim_cancel_ext(ext);
 
     if (api->key_pressed) {
-        ui->last_vol_up = api->key_pressed(1u) ? 1u : 0u;
-        ui->last_vol_dn = api->key_pressed(2u) ? 1u : 0u;
-        ui->last_pwr_seq = api->key_pressed(3u) ? 1u : 0u;
+        ui->last_vol_up = slot_key_vol_up(api);
+        ui->last_vol_dn = slot_key_vol_down(api);
+        ui->last_pwr_seq = slot_key_power(api);
     }
 
     AmbCtx ctx;
@@ -3154,14 +3151,14 @@ static __attribute__((noinline)) uint32_t amb_on_fastboot_tick(const L1ApiTable 
         return 0u;
     }
 
-    uint32_t vu = api->key_pressed(1u) ? 1u : 0u;
-    uint32_t vd = api->key_pressed(2u) ? 1u : 0u;
-    uint32_t pw = api->key_pressed(3u) ? 1u : 0u;
+    uint32_t vu = slot_key_vol_up(api);
+    uint32_t vd = slot_key_vol_down(api);
+    uint32_t pw = slot_key_power(api);
     uint32_t handled = 0u;
-    int any_key = (vu || vd || pw) ? 1 : 0;
     int vu_edge_pre = (vu && !ui->last_vol_up) ? 1 : 0;
     int vd_edge_pre = (vd && !ui->last_vol_dn) ? 1 : 0;
-    int pw_edge_pre = (pw && !ui->last_pwr_seq) ? 1 : 0;
+    int pw_edge_pre = SLOT_KEY_PWR_EDGE(pw, ui->last_pwr_seq);
+    int any_key = SLOT_KEY_ANY(vu, vd, pw, pw_edge_pre) ? 1 : 0;
 
     int aod_disabled = ((ui->policy_flags & POLICY_FLAG_AOD_DISABLE) != 0u) ? 1 : 0;
 
@@ -3278,9 +3275,9 @@ static __attribute__((noinline)) uint32_t amb_on_fastboot_tick(const L1ApiTable 
 
     for (uint32_t burst_pass = 0u; burst_pass < 16u; burst_pass++) {
         if (burst_pass > 0u) {
-            vu = api->key_pressed(1u) ? 1u : 0u;
-            vd = api->key_pressed(2u) ? 1u : 0u;
-            pw = api->key_pressed(3u) ? 1u : 0u;
+            vu = slot_key_vol_up(api);
+            vd = slot_key_vol_down(api);
+            pw = slot_key_power(api);
         }
         int started_anim = 0;
         AmbCtx ctx;
@@ -3310,7 +3307,7 @@ static __attribute__((noinline)) uint32_t amb_on_fastboot_tick(const L1ApiTable 
             ext->ui_flags &= ~AMB_UIF_COMBO_LATCH;
             int vu_edge = (vu && !ui->last_vol_up) ? 1 : 0;
             int vd_edge = (vd && !ui->last_vol_dn) ? 1 : 0;
-            int pw_edge = (pw && !ui->last_pwr_seq) ? 1 : 0;
+            int pw_edge = SLOT_KEY_PWR_EDGE(pw, ui->last_pwr_seq);
 
             if (vu_edge || vd_edge || pw_edge) {
                 /* Update live key counters packed in ext->ui_flags[23:0] */

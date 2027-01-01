@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""verify/emu_mt6991_slot_c.py -- Offline Unicorn checks for the MT6991 C slot.
+
+Builds the slot_c bodies through core.slot_c_build and verifies the platform
+adaptation added for MT6991:
+  - GraphicDevice bpp/width/height offsets and tight (W*4) row pitch
+  - Vol-Up = key_pressed(6), Vol-Down = L1 API +0xD0, Power = pwr_seq edge
+  - legacy key codes 1/2/3 are ignored
+  - POLICY page offset (0xBF0000) and 128 MiB expdb paging bounds
+  - PL_LOG_STORE header parse (+0x1C/+0x54/+0x58) instead of a 32 KiB raw scan
+"""
+from __future__ import annotations
+
+import argparse
+import struct
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from unicorn import UC_ARCH_ARM64, UC_HOOK_CODE, UC_MODE_ARM, Uc, UcError  # noqa: E402
+from unicorn.arm64_const import (  # noqa: E402
+    UC_ARM64_REG_LR,
+    UC_ARM64_REG_PC,
+    UC_ARM64_REG_SP,
+    UC_ARM64_REG_X0,
+    UC_ARM64_REG_X1,
+    UC_ARM64_REG_X2,
+    UC_ARM64_REG_X3,
+    UC_ARM64_REG_X4,
+)
+
+from core.layout import layout_from_profile  # noqa: E402
+from core.policy import (  # noqa: E402
+    FLAG_DEBUG_LOG,
+    FLAG_SLOT_EXEC,
+    FLAG_UI_CLASSIC,
+    decode_policy,
+    encode_policy,
+)
+from core.profile_loader import load_profile  # noqa: E402
+from core.slot_c_build import build_slot_c_body  # noqa: E402
+
+API_MAGIC_A64 = 0x0000315650414B4C
+SCREEN_W = 1272
+SCREEN_H = 1400          # >= 1400 so the Classic debug-log panel is entered
+
+
+def _run_variant(code: bytes, *, style: str, layout) -> None:
+    policy_off = layout.policy_off
+    expdb_ring_off = layout.expdb_ring_off
+    expdb_ring_size = layout.expdb_ring_size
+    max_pages = expdb_ring_size // 64
+
+    BASE = 0x10000000
+    API = BASE + 0x80000
+    UI_STATE = BASE + 0x82000
+    STUB_BASE = BASE + 0x90000
+    DATA = BASE + 0x8A000
+    STACK = BASE + 0xD0000
+    SENTINEL = BASE + 0x98000
+    FB = 0x20000000
+    LOG_BASE = 0x30000000
+
+    INFO_STUB = STUB_BASE + 0x00
+    KEY_STUB = STUB_BASE + 0x10
+    VOLD_STUB = STUB_BASE + 0x20
+    OPEN_STUB = STUB_BASE + 0x30
+    READ_STUB = STUB_BASE + 0x40
+    CLOSE_STUB = STUB_BASE + 0x50
+    WRITE_STUB = STUB_BASE + 0x60
+    DISP_STUB = STUB_BASE + 0x70
+    MEMALIGN_STUB = STUB_BASE + 0x80
+    FAIL_STUB = STUB_BASE + 0x90
+    CURTIME_STUB = STUB_BASE + 0xA0
+
+    gd_ptr_word = DATA + 0x100
+    gd_addr = DATA + 0x200
+    fbbase_word = DATA + 0x110
+    pwrseq = DATA + 0x120
+    log_hdr_word = DATA + 0x130
+    log_buf_word = DATA + 0x138
+    boot_reason_word = DATA + 0x140
+    log_hdr = DATA + 0x300
+
+    fb_bytes = SCREEN_W * SCREEN_H * 4
+    fb_map = (fb_bytes + 0xFFF) & ~0xFFF
+    mu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    mu.mem_map(BASE, 0x100000)
+    mu.mem_map(FB, fb_map)
+    mu.mem_map(LOG_BASE, 0x2000)
+    mu.mem_write(BASE, code)
+
+    ret = struct.pack("<I", 0xD65F03C0)
+    for off in range(0, 0xB0, 0x10):
+        mu.mem_write(STUB_BASE + off, ret)
+
+    api_tbl = bytearray(28 * 8)
+    entries = {
+        0: API_MAGIC_A64,
+        1: INFO_STUB,
+        2: OPEN_STUB,
+        3: READ_STUB,
+        4: CLOSE_STUB,
+        5: gd_ptr_word,
+        6: fbbase_word,
+        7: DISP_STUB,
+        9: KEY_STUB,
+        10: pwrseq,
+        11: log_hdr_word,
+        12: log_buf_word,
+        13: boot_reason_word,
+        17: WRITE_STUB,
+        18: CURTIME_STUB,
+        19: UI_STATE,
+        24: MEMALIGN_STUB,
+        25: FAIL_STUB,
+        26: VOLD_STUB,
+    }
+    for idx, val in entries.items():
+        struct.pack_into("<Q", api_tbl, idx * 8, val)
+    mu.mem_write(API, bytes(api_tbl))
+
+    # GraphicDevice: MT6991 field offsets (+0x10 bpp, +0x14 width, +0x18 height)
+    mu.mem_write(gd_ptr_word, struct.pack("<Q", gd_addr))
+    mu.mem_write(gd_addr, b"\x00" * 0x40)
+    mu.mem_write(gd_addr + 0x10, struct.pack("<I", 4))
+    mu.mem_write(gd_addr + 0x14, struct.pack("<I", SCREEN_W))
+    mu.mem_write(gd_addr + 0x18, struct.pack("<I", SCREEN_H))
+    mu.mem_write(gd_addr + 0x0C, struct.pack("<I", 0xDEADBEEF))  # must be skipped
+    mu.mem_write(fbbase_word, struct.pack("<Q", FB))
+    mu.mem_write(pwrseq, struct.pack("<I", 0))
+    mu.mem_write(boot_reason_word, struct.pack("<I", 0))
+
+    # PL_LOG_STORE header: size@+0x1C, start@+0x54, len@+0x58
+    mu.mem_write(log_hdr_word, struct.pack("<Q", log_hdr))
+    mu.mem_write(log_hdr, b"\x00" * 0x100)
+    mu.mem_write(log_hdr + 0x1C, struct.pack("<I", 0x2000))
+    mu.mem_write(log_hdr + 0x54, struct.pack("<I", 0x1000))
+    mu.mem_write(log_hdr + 0x58, struct.pack("<I", 0x40))
+    mu.mem_write(log_buf_word, struct.pack("<Q", LOG_BASE))
+    # Fill the whole mapped buffer with non-NUL bytes: the legacy 32 KiB raw scan
+    # would run off the end of this 0x2000-byte mapping and fault.
+    mu.mem_write(LOG_BASE, b"A" * 0x2000)
+    mu.mem_write(LOG_BASE + 0x1000, (b"HELLO MT6991 SLOT\n" + b"WARN boundary test\n").ljust(0x40, b"B"))
+
+    state: dict[str, object] = {
+        "infos": [],
+        "fails": [],
+        "writes": [],
+        "handles": {},
+        "next_h": 0x100,
+        "keys": {},
+        "vol_down": 0,
+        "alloc_ptr": BASE + 0xA0000,
+        "policy_raw": encode_policy(
+            flags=FLAG_SLOT_EXEC | FLAG_UI_CLASSIC | FLAG_DEBUG_LOG,
+            active_slot=0,
+            boot_ticket=2,
+        ),
+    }
+
+    def read_cstr(uc: Uc, ptr: int, maxlen: int = 96) -> str:
+        return bytes(uc.mem_read(ptr, maxlen)).split(b"\x00", 1)[0].decode("ascii", "replace")
+
+    def hook(uc: Uc, addr: int, _size: int, _ud: object) -> None:
+        x0 = uc.reg_read(UC_ARM64_REG_X0)
+        if addr == INFO_STUB:
+            state["infos"].append(read_cstr(uc, x0))
+        elif addr == FAIL_STUB:
+            state["fails"].append(read_cstr(uc, x0))
+        elif addr == KEY_STUB:
+            uc.reg_write(UC_ARM64_REG_X0, int(state["keys"].get(x0, 0)))
+        elif addr == VOLD_STUB:
+            uc.reg_write(UC_ARM64_REG_X0, int(state["vol_down"]))
+        elif addr == OPEN_STUB:
+            label = read_cstr(uc, x0, 32)
+            h = int(state["next_h"])
+            state["next_h"] = h + 1
+            state["handles"][h] = label
+            uc.reg_write(UC_ARM64_REG_X0, h)
+        elif addr == READ_STUB:
+            x1 = uc.reg_read(UC_ARM64_REG_X1)
+            off = uc.reg_read(UC_ARM64_REG_X2)
+            n = uc.reg_read(UC_ARM64_REG_X3)
+            label = state["handles"].get(x0, "")
+            blob = b""
+            if label == "expdb":
+                blob = bytes(range(64))[:64]
+            elif label in ("lk_a", "lk_b", "lk") and off == policy_off:
+                blob = bytes(state["policy_raw"])[:n]
+            if blob:
+                blob = blob[:n]
+                uc.mem_write(x1, blob)
+            uc.reg_write(UC_ARM64_REG_X0, len(blob))
+        elif addr == WRITE_STUB:
+            src = uc.reg_read(UC_ARM64_REG_X1)
+            off = uc.reg_read(UC_ARM64_REG_X2)
+            n = uc.reg_read(UC_ARM64_REG_X3)
+            label = state["handles"].get(x0, "")
+            state["writes"].append((label, off, bytes(uc.mem_read(src, n))))
+            uc.reg_write(UC_ARM64_REG_X0, n)
+        elif addr == MEMALIGN_STUB:
+            align = x0
+            sz = uc.reg_read(UC_ARM64_REG_X1)
+            cur = int(state["alloc_ptr"])
+            if align > 0 and cur % align:
+                cur = (cur + align - 1) & ~(align - 1)
+            state["alloc_ptr"] = cur + sz
+            uc.reg_write(UC_ARM64_REG_X0, cur)
+        elif addr in (CLOSE_STUB, DISP_STUB, CURTIME_STUB):
+            if addr == CURTIME_STUB:
+                uc.reg_write(UC_ARM64_REG_X0, 0)
+
+    mu.hook_add(UC_HOOK_CODE, hook, begin=STUB_BASE, end=STUB_BASE + 0xB0)
+
+    def call(event: int, arg: int = 0) -> int:
+        state["infos"].clear()
+        state["fails"].clear()
+        state["writes"].clear()
+        mu.reg_write(UC_ARM64_REG_SP, STACK)
+        mu.reg_write(UC_ARM64_REG_LR, SENTINEL)
+        mu.reg_write(UC_ARM64_REG_X0, BASE)
+        mu.reg_write(UC_ARM64_REG_X1, len(code))
+        mu.reg_write(UC_ARM64_REG_X2, API)
+        mu.reg_write(UC_ARM64_REG_X3, event)
+        mu.reg_write(UC_ARM64_REG_X4, arg)
+        mu.emu_start(BASE, SENTINEL, count=300_000_000)
+        assert mu.reg_read(UC_ARM64_REG_PC) == SENTINEL, f"{style}: call did not return"
+        return mu.reg_read(UC_ARM64_REG_X0)
+
+    ui = bytearray(64)
+    struct.pack_into(
+        "<I", ui, 0x34, FLAG_SLOT_EXEC | FLAG_UI_CLASSIC | FLAG_DEBUG_LOG
+    )
+    mu.mem_write(UI_STATE, bytes(ui))
+
+    assert call(1, 0) == 1 and state["infos"] == ["SLTX-C:EARLY_INIT"], state["infos"]
+    # The debug-log path runs here (header mode); a legacy 32 KiB raw scan would fault.
+    assert call(2, 0) == 1 and "SLTX-C:LOGO_OK" in state["infos"], state["infos"]
+
+    # Tight stride: the full-screen fill must fit the exact W*H*4 framebuffer mapping.
+    last_px = struct.unpack("<I", mu.mem_read(FB + (SCREEN_W * SCREEN_H - 1) * 4, 4))[0]
+    assert last_px == 0xFF000000, hex(last_px)
+
+    def ui_word(off: int) -> int:
+        return struct.unpack("<I", mu.mem_read(UI_STATE + off, 4))[0]
+
+    # Legacy codes 1/2/3 must be ignored on MT6991.
+    state["keys"] = {1: 1, 2: 1, 3: 1}
+    assert call(3, 0) == 0 and ui_word(0x04) == 0, (state["infos"], ui_word(0x04))
+    state["keys"] = {}
+
+    # Vol-Up = key_pressed(6): sel 0 -> 4; holding must not repeat.
+    state["keys"] = {6: 1}
+    assert call(3, 0) == 1 and ui_word(0x04) == 4, (state["infos"], ui_word(0x04))
+    assert call(3, 0) == 0 and ui_word(0x04) == 4
+    state["keys"] = {}
+    assert call(3, 0) == 0
+
+    # Vol-Down = L1 API +0xD0: sel 4 -> 0.
+    state["vol_down"] = 1
+    assert call(3, 0) == 1 and ui_word(0x04) == 0, (state["infos"], ui_word(0x04))
+    state["vol_down"] = 0
+    assert call(3, 0) == 0
+
+    # Dual-volume combo still works through the MT6991 key helpers.
+    state["keys"] = {6: 1}
+    state["vol_down"] = 1
+    assert call(3, 0) == 2 and state["infos"] == ["SLTX-C:COMBO_VOL"], state["infos"]
+    state["keys"] = {}
+    state["vol_down"] = 0
+    assert call(3, 0) == 0
+
+    # Power is a pwr_seq edge, not key_pressed(2).
+    state["keys"] = {2: 1}
+    assert call(3, 0) == 0 and ui_word(0x08) == 0
+    state["keys"] = {}
+    mu.mem_write(pwrseq, struct.pack("<I", 1))
+    assert call(3, 0) == 1 and ui_word(0x08) == 1, (state["infos"], ui_word(0x08))
+    assert ui_word(0x10) == 1, hex(ui_word(0x10))
+    assert call(3, 0) == 0 and ui_word(0x08) == 1
+
+    # POLICY page offset (MT6991 0xBF0000) + fail-closed CRC check.
+    assert call(6, 0) == 1 and len(state["writes"]) == 1, state["writes"]
+    label, off, data = state["writes"][0]
+    assert label == "lk_a" and off == policy_off, (label, hex(off))
+    assert decode_policy(data)["boot_ticket"] == 3
+    corrupt = bytearray(state["policy_raw"])
+    corrupt[28] ^= 0xFF
+    state["policy_raw"] = bytes(corrupt)
+    assert call(6, 0) == 0 and not state["writes"]
+
+    # expdb 128 MiB paging bounds: page 0 and max-1 succeed, max is rejected.
+    assert call(7, 0x100) == 1 and len(state["infos"]) == 1
+    assert call(7, 0x100 + max_pages - 1) == 1 and len(state["infos"]) == 1
+    assert call(7, 0x100 + max_pages) == 0 and not state["infos"]
+
+    print(
+        f"[PASS] MT6991 C slot ({style}): GD/stride, keys, policy 0x{policy_off:X}, "
+        f"expdb {max_pages} pages, log-header decode"
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="MT6991 C slot platform adaptation emulation")
+    ap.add_argument(
+        "--profile",
+        default=str(ROOT / "profiles" / "devices" / "oneplus" / "ace-5-ultra" / "fw" / "plc110-16.0.8.300.toml"),
+    )
+    a = ap.parse_args(argv)
+    prof = load_profile(a.profile)
+    layout = layout_from_profile(prof)
+    for style in ("ambient", "pro"):
+        code = build_slot_c_body(prof, style=style, work_slot="lk_a")
+        _run_variant(code, style=style, layout=layout)
+    print("MT6991 SLOT_C EMU: PASS (ambient + pro)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
