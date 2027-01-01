@@ -222,7 +222,7 @@ static uint32_t slot_rb_stage(const L1ApiTable *api, const FastbootBootArgs *arg
     }
     uint32_t alloc_size = (stage_size + 0x1000u + align - 1u) & ~(align - 1u);
     slot_rb_mblock_fn mblock = (slot_rb_mblock_fn)ext->mblock_alloc;
-    uintptr_t pa = mblock((size_t)alloc_size, (size_t)align, (uintptr_t)~0u,
+    uintptr_t pa = mblock((size_t)alloc_size, (size_t)align, (uintptr_t)~(uintptr_t)0u,
                           0u, 0u, "fb_boot");
     if (pa == 0u) {
         if (api->fastboot_fail) api->fastboot_fail("c-slot:mblock-fail");

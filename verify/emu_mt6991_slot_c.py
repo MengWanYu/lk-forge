@@ -293,6 +293,8 @@ def _run_variant(
             state["nonrst"].append(uc.reg_read(UC_ARM64_REG_X0) & 0xFFFFFFFF)
         elif addr == MBLOCK_STUB:
             state["mblock"].append((x0, uc.reg_read(UC_ARM64_REG_X1),
+                                    uc.reg_read(UC_ARM64_REG_X2),
+                                    uc.reg_read(UC_ARM64_REG_X4) & 0xFFFFFFFF,
                                     read_cstr(uc, uc.reg_read(UC_ARM64_REG_X5), 32)))
             uc.reg_write(UC_ARM64_REG_X0, 0x50000000)
         elif addr == VMM_STUB:
@@ -367,8 +369,9 @@ def _run_variant(
 
         assert ep_call() == 1 and state["infos"] == ["C-SLOT:FBBOOT_OK"], (state["infos"], state["fails"])
         assert len(state["mblock"]) == 1, state["mblock"]
-        msize, malign, mname = state["mblock"][0]
+        msize, malign, mlimit, mmap, mname = state["mblock"][0]
         assert malign == 0x10000 and msize % 0x10000 == 0 and mname == "fb_boot", state["mblock"]
+        assert mlimit == 0xFFFFFFFFFFFFFFFF and mmap == 0, state["mblock"]
         assert len(state["vmm"]) == 1 and state["vmm"][0][1] == "fb_boot", state["vmm"]
         assert state["vfree"] == [(0x12345678, STAGE_RAW)], state["vfree"]
         # Deferred mapping leaves stage_va (state+0x10) zero until first use.

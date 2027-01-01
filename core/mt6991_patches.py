@@ -79,10 +79,11 @@ TICKER_EVENT_BIN = 0x1B5D74
 TICKER_STARTED_BIN = 0x1B5DB8
 TICKER_PAUSE_BIN = 0x1B5DBC
 # Static L1ApiExtV2 (88 B) for the C-slot RAM fastboot-boot chain, placed in the
-# verified data zero run 0x1B5D74..0x1B5E98 (writable, readable, NX).
-RAMBOOT_EXT_BIN = 0x1B5DC0
+# verified text-tail zero cave gap between the 224 B L1ApiTable and the logo
+# entry (0xD9D44..0xD9E08). Text pages are loaded once and never runtime-cleared.
+RAMBOOT_EXT_BIN = 0xD9D44
 RAMBOOT_EXT_SIZE = 88
-RAMBOOT_EXT_RUN_END = 0x1B5E98
+RAMBOOT_EXT_RUN_END = 0xD9E08  # LOGO_ENTRY_BIN
 FBBOOT_STAGE_MIN = 0x6000000
 FBBOOT_STAGE_MAX = 0x8000000
 RAMBOOT_FLAG_DEFER_MAP = 1
@@ -2316,7 +2317,10 @@ def emit_mt6991_minimal_patches(
     )
     assert TICKER_EVENT_BIN + 0x40 <= TICKER_STARTED_BIN, hex(TICKER_EVENT_BIN)
     assert TICKER_STARTED_BIN + 4 <= 0x1B6E88, hex(TICKER_STARTED_BIN)
-    assert RAMBOOT_EXT_BIN >= TICKER_PAUSE_BIN + 4, hex(RAMBOOT_EXT_BIN)
+    assert API_TBL_BIN + len(api) <= RAMBOOT_EXT_BIN, (
+        hex(API_TBL_BIN + len(api)),
+        hex(RAMBOOT_EXT_BIN),
+    )
     assert RAMBOOT_EXT_BIN + RAMBOOT_EXT_SIZE <= RAMBOOT_EXT_RUN_END, (
         hex(RAMBOOT_EXT_BIN + RAMBOOT_EXT_SIZE),
         hex(RAMBOOT_EXT_RUN_END),
