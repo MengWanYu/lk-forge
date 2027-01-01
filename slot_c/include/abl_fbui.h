@@ -27,6 +27,11 @@
 #define SLOT_MAINTAINER "MengWanYu"
 #endif
 
+/* Version line shown in footer tails; injected from core/buildinfo.py. */
+#ifndef SLOT_VERSION_LINE
+#define SLOT_VERSION_LINE "v2.5.2 \xC2\xB7 2027-01-01"
+#endif
+
 /* Platform GraphicDevice field offsets and row-pitch alignment (legacy defaults).
  * SLOT_GD_FRAME_OFF=-1 skips the GD frame word and relies on api->fbbase_ptr. */
 #ifndef SLOT_GD_FRAME_OFF
@@ -783,7 +788,7 @@ static void abl_draw_brand_footer(const AblFb *f) {
     uint32_t top = f->h - 230u;
     abl_draw_ascii(f, 24u, top, 2u, 0xFFE2E8F0u, "An add-on project for MediaTek LK.");
     if (f->w >= 960u) {
-        abl_draw_ascii(f, 600u, top, 2u, ABL_COL_SLATE, "Built by " SLOT_MAINTAINER " :)");
+        abl_draw_ascii(f, 600u, top, 2u, ABL_COL_SLATE, "Built by " SLOT_MAINTAINER ".");
     }
     uint32_t mark_y = top + 48u;
     abl_draw_1bpp(f, 24u, mark_y, FBUI_LOGO_W, FBUI_LOGO_H, ABL_COL_CYAN, FBUI_LOGO_1BPP);

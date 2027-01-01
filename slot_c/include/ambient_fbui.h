@@ -1518,11 +1518,17 @@ static __attribute__((noinline)) void amb_draw_key_hint(const AmbCtx *c, const c
 }
 
 static __attribute__((noinline)) void amb_draw_signature(const AmbCtx *c, int32_t cx, int32_t cy, int is_crash) {
-    static const char sig[] = "Designed by " SLOT_MAINTAINER;
+    /* Upstream semantics: "Designed by" is the project author; the profile
+     * maintainer appears only in the "Built by" tail. */
+    static const char sig[] = "Designed by MengWanYu";
+    static const char tail[] = " \xC2\xB7 " SLOT_VERSION_LINE " \xC2\xB7 Built by " SLOT_MAINTAINER ".";
     uint32_t tw = amb_measure_text(c, sig, AMB_FN_DESC_22);
-    int32_t x = cx - (int32_t)((tw + 34u) >> 1);
-    amb_draw_text_vc(c, sig, x, cy, AMB_FN_DESC_22, is_crash ? 0xFF906A70u : 0xFF7686A2u);
-    amb_blit_sprite(c, is_crash ? AMB_SP_GITHUB_RED : AMB_SP_GITHUB_BLUE, x + (int32_t)tw + 22, cy);
+    uint32_t ttw = amb_measure_text(c, tail, AMB_FN_DESC_22);
+    int32_t total = 24 + 10 + (int32_t)tw + 6 + (int32_t)ttw;
+    int32_t x = cx - (int32_t)(total >> 1);
+    amb_blit_sprite(c, is_crash ? AMB_SP_GITHUB_RED : AMB_SP_GITHUB_BLUE, x + 12, cy);
+    amb_draw_text_vc(c, sig, x + 34, cy, AMB_FN_DESC_22, is_crash ? 0xFF906A70u : 0xFF7686A2u);
+    amb_draw_text_vc(c, tail, x + 34 + (int32_t)tw + 6, cy, AMB_FN_DESC_22, 0xFF7E685Eu);
 }
 
 static __attribute__((noinline)) void amb_draw_topbar(const AmbCtx *c, const UiState *ui, int show_rail, int is_debug, int is_crash) {
