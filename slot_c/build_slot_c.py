@@ -193,7 +193,7 @@ def _cache_key(arch: str, src: Path, work_part: str, policy_off: int,
     h = hashlib.sha256()
     h.update(f"{arch}|{_CACHE_FLAGS_VERSION}|{work_part}|{policy_off:#x}|{expdb_ring_off:#x}".encode())
     h.update(src.read_bytes())
-    for p in sorted((ROOT / "include").glob("*.h")):
+    for p in sorted((ROOT / "include").rglob("*.h")):
         h.update(p.name.encode())
         h.update(p.read_bytes())
     h.update((ROOT / "link.ld").read_bytes())

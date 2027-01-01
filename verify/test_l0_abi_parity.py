@@ -90,7 +90,10 @@ def main() -> int:
     bad_deref = re.findall(r"handle_fastboot_\w+\(api, arg\)", csrc)
     check("C: logo/tick handlers no longer dereference raw arg",
           not bad_deref, "; ".join(bad_deref[:2]))
-    hdr_fb = (ROOT / "slot_c" / "include" / "ambient_fbui.h").read_text(encoding="utf-8")
+    hdr_fb = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in sorted((ROOT / "slot_c" / "include" / "ambient").glob("*.h"))
+    )
     check("C: banner v64 entry takes the mode INTEGER (not a pointer)",
           "amb_on_boot_banner_arg(const L1ApiTable *api, SlotUiExt *ext, uint32_t arg_mode)" in hdr_fb)
 
