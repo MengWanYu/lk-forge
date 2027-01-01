@@ -14,13 +14,14 @@ arch    = "arm64"
 claims  = "plc110-16.0.8.300.claims.json"
 
 [image]
-sha256    = "808d7311c0c6e3b4b9174c90ad255d42dd309ebae0062096863de5a9b9d7eb8c"
+sha256    = "db710b7486676c2dadd9ba3abf0c56892b2a06a95ecebc61f6de5ba525983363"
 payload   = { bin = 0x200, size = 0x1B6E88 }
 allow_bin = [0x200, 0x1B6E88]
-# Base = lk_a.bin trimmed to 10,727,424 B (stock lk.img + lk-universal-patch.py 10 changes).
+# Base = pristine stock lk.img from firmware 16.0.8.300 (10,727,424 B; no lk-universal-patch.py).
 # Container end = 0xA3AA80; default slot offsets 0x700000/0x7F0000 COLLIDE with lk_dtbo.
-# Forge patches/caves MUST NOT overlap the universal-patch spans recorded in
-# ../forbidden_spans.json (file offsets = bin + 0x200).
+# Orange Skip and UFS SWP bypass are explicit Forge [[patch]] entries below.
+# Lock-state pseudo-relock is intentionally excluded from this PR baseline and is
+# maintained on the dedicated branch feat/mt6991-ace5-ultra-relock.
 # path    = "${WORK_ROOT}/path/to/your/stock-lk.img"
 
 # ---- Symbols (ALL UNKNOWN BY DEFAULT; verify in IDA/Ghidra before adding `addr`) ----
@@ -794,6 +795,42 @@ write_bytes = "fd7bbda9fd030091c90e00d029511b91240140b9c90d009029811091280140b91
 note = "84 B EVT_BOOT_BANNER(4) dispatcher (stock boot_mode)"
 
 [[patch]]
+name = "mt6991_orange_skip"
+container = "lk"
+body_off = 0x61cb4
+file = 0x61eb4
+expect_bytes = "e1030054"
+write_bytes = "1f000014"
+note = "stock orange(2) warning branch -> unconditional skip"
+
+[[patch]]
+name = "mt6991_ufs_swp_gate1"
+container = "lk"
+body_off = 0xd8af4
+file = 0xd8cf4
+expect_bytes = "e82f40b9"
+write_bytes = "28008052"
+note = "UFS SWP gate1 ldr w8,[sp,#..];cbz -> mov w8,#1 (bypass write-protect)"
+
+[[patch]]
+name = "mt6991_ufs_swp_gate2"
+container = "lk"
+body_off = 0xd8b54
+file = 0xd8d54
+expect_bytes = "e12f80b9"
+write_bytes = "21008052"
+note = "UFS SWP gate2 ldr w1,[sp,#..];cbz -> mov w1,#1 (bypass write-protect)"
+
+[[patch]]
+name = "mt6991_ufs_swp_ioctl"
+container = "lk"
+body_off = 0xd8b5c
+file = 0xd8d5c
+expect_bytes = "02f945b9"
+write_bytes = "02008052"
+note = "UFS write-protect ioctl arg ldr w2 -> mov w2,#0"
+
+[[patch]]
 name = "mt6991_guard_write_hook"
 container = "lk"
 body_off = 0xd04c
@@ -812,4 +849,3 @@ expect_bytes = "0000000000000000000000000000000000000000000000000000000000000000
 write_bytes = "fd7bbba9fd030091f35301a9f55b02a9f30300aa01070010220180525a16029435018052e0000034e00313aa81060050a20080525416029415018052e004003500060070b1090294200400b4f40300aae1c30091020080d2e217a0f203048052cf090294f60300aae00314aa88090294df8200f1c1020054e81b40f9098a89d26928abf22900c0f21f0109eb01020054e0c3009181038052b3600394e84f40b91f00086b41010054e83b40b90825d51a480100360000805221008052bf2600710101005441008052060000140000805261008052030000142000805201008052f55b42a9f35341a9fd7bc5a8bf2303d5c0035fd67072656c6f61646572006c6b5f62006c6b5f6100"
 feature = "write_guard"
 note = "264 B POLICY-aware write guard (preloader/lk_b, fail-closed)"
-
