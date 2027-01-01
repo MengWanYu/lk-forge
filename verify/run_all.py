@@ -2,53 +2,62 @@
 # -*- coding: utf-8 -*-
 """verify/run_all.py -- lk-forge one-command offline integrity gate (UTF-8 output).
 
-Runs 13 mandatory self-contained offline checks (zero external disk dependency, zero device)
-plus 1 optional end-to-end pure-stock build + Unicorn lifecycle check (EMU_V24) when a local
-stock base image is configured via .env.local or LK_FORGE_STOCK_IMG:
-  1. CHECK_SKELETON        -- six-layer structure + core files
-  2. PUBLIC_GUARD          -- zero deny-token hashes, zero non-public addr fingerprints, zero old hardcoded paths
-  3. DIFF_GATE_SELFTEST    -- generic data-driven diff gate positive + negative controls
-  4. SLOT_POLICY_TEST      -- slot policy validation + builder work-slot embedding negative controls
-  5. FAILCLOSED_AND_PARITY -- fbui_pro hash parity, fail-closed symbols, 30/30 TOML parity, slot_policy swap
-  6. FETCH_STRICT_0X       -- Unicorn ARM64 strict 0x fetch parser positive + 18 negative controls
-  7. TOOLCHAIN_PR2_TEST    -- --overlay slot swap, unified --fastboot errors, claims two_zone_loader
-  8. MANIFEST_SELFTEST     -- reproducible release SHA-256 manifest generate/verify + negative controls
-  9. PORT_WIZARD_TEST      -- 3-tier profile loader, port_wizard CLI, fail-closed checks & sanitized tools
-  10. EMU_FBBOOT           -- self-contained Unicorn ARM64 fastboot boot + real reg_tramp_0x680 chain
-  11. EMU_FBBOOT_AVB       -- fastboot boot mblock staging + AvbOps->get_preloaded_partition gate
-  12. EMU_WRITE_GUARD      -- Block 3A POLICY-aware & [slot_policy]-aware fastboot write guard
-  13. EMU_ARM32_Y7S        -- ARMv7 (32-bit) synthetic + clang SLTX Unicorn gate
-  14. LK32_CTL_TEST        -- ARMv7 slot control helper self-test
-  15. EMU_V24 (optional)   -- pure-stock orchestrate build + full v24 Unicorn lifecycle (SKIP in public CI)
+Runs the mandatory self-contained offline checks (zero external disk dependency,
+zero device) plus 1 optional end-to-end pure-stock build + Unicorn lifecycle
+check (EMU_V24) when a local stock base image is configured via .env.local or
+LK_FORGE_STOCK_IMG.
+
+Selection (all additive; a bare `python verify/run_all.py` still runs everything):
+  --list              print all check names (with tags / heavy markers) and exit
+  --only a,b,c        run only the named checks (EMU_V24 allowed)
+  --fast              skip heavy checks (see HEAVY below)
+  --device y7s|z8     core checks + the device's tagged checks
+  --jobs N            parallel workers (default: min(CPU, 4); 1 = sequential)
 
 Exit code: 0 iff all non-skipped checks pass; 1 otherwise.
 """
 from __future__ import annotations
 
+import argparse
 import os
 import subprocess
 import sys
 import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-CHECKS = [
-    ("CHECK_SKELETON", [sys.executable, str(ROOT / "scripts" / "check_skeleton.py")]),
-    ("PUBLIC_GUARD", [sys.executable, str(ROOT / "verify" / "check_public.py")]),
-    ("DIFF_GATE_SELFTEST", [sys.executable, str(ROOT / "verify" / "diff_gate.py"), "--selftest"]),
-    ("SLOT_POLICY_TEST", [sys.executable, str(ROOT / "scripts" / "test_slot_policy.py")]),
-    ("FAILCLOSED_AND_PARITY", [sys.executable, str(ROOT / "verify" / "test_failclosed_and_parity.py")]),
-    ("FETCH_STRICT_0X", [sys.executable, str(ROOT / "verify" / "test_fetch_strict_0x.py")]),
-    ("TOOLCHAIN_PR2_TEST", [sys.executable, str(ROOT / "scripts" / "test_toolchain_pr2.py")]),
-    ("MANIFEST_SELFTEST", [sys.executable, str(ROOT / "scripts" / "gen_manifest.py"), "--selftest"]),
-    ("PORT_WIZARD_TEST", [sys.executable, str(ROOT / "verify" / "test_port_wizard.py")]),
-    ("EMU_FBBOOT", [sys.executable, str(ROOT / "verify" / "emu_fbboot.py")]),
-    ("EMU_FBBOOT_AVB", [sys.executable, str(ROOT / "verify" / "emu_fbboot_avb.py")]),
-    ("EMU_WRITE_GUARD", [sys.executable, str(ROOT / "verify" / "emu_write_guard.py")]),
-    ("EMU_ARM32_Y7S", [sys.executable, str(ROOT / "verify" / "emu_arm32_y7s.py")]),
-    ("LK32_CTL_TEST", [sys.executable, str(ROOT / "scripts" / "lk32_ctl.py"), "--self-test"]),
+PY = sys.executable
+
+# (name, cmd, tags, heavy)
+#   tags: device/arch this check is specific to; empty = core (always runs)
+#   heavy: skipped by --fast (Unicorn lifecycle emulators & full stock builds)
+CHECKS: list[tuple[str, list[str], frozenset[str], bool]] = [
+    ("CHECK_SKELETON", [PY, str(ROOT / "scripts" / "check_skeleton.py")], frozenset(), False),
+    ("PUBLIC_GUARD", [PY, str(ROOT / "verify" / "check_public.py")], frozenset(), False),
+    ("DIFF_GATE_SELFTEST", [PY, str(ROOT / "verify" / "diff_gate.py"), "--selftest"], frozenset(), False),
+    ("SLOT_POLICY_TEST", [PY, str(ROOT / "scripts" / "test_slot_policy.py")], frozenset(), False),
+    ("FAILCLOSED_AND_PARITY", [PY, str(ROOT / "verify" / "test_failclosed_and_parity.py")], frozenset(), False),
+    ("FETCH_STRICT_0X", [PY, str(ROOT / "verify" / "test_fetch_strict_0x.py")], frozenset(), False),
+    ("TOOLCHAIN_PR2_TEST", [PY, str(ROOT / "scripts" / "test_toolchain_pr2.py")], frozenset(), False),
+    ("MANIFEST_SELFTEST", [PY, str(ROOT / "scripts" / "gen_manifest.py"), "--selftest"], frozenset(), False),
+    ("PORT_WIZARD_TEST", [PY, str(ROOT / "verify" / "test_port_wizard.py")], frozenset(), False),
+    ("EMU_FBBOOT", [PY, str(ROOT / "verify" / "emu_fbboot.py")], frozenset(), True),
+    ("EMU_FBBOOT_AVB", [PY, str(ROOT / "verify" / "emu_fbboot_avb.py")], frozenset(), True),
+    ("EMU_WRITE_GUARD", [PY, str(ROOT / "verify" / "emu_write_guard.py")], frozenset(), True),
+    ("EMU_ARM32_Y7S", [PY, str(ROOT / "verify" / "emu_arm32_y7s.py")], frozenset({"y7s", "armv7"}), True),
+    ("LK32_CTL_TEST", [PY, str(ROOT / "scripts" / "lk32_ctl.py"), "--self-test"], frozenset({"y7s", "armv7"}), False),
 ]
+
+# Device aliases -> tag set (core checks with no tags always run for any device)
+DEVICE_TAGS: dict[str, frozenset[str]] = {
+    "z8": frozenset({"z8", "arm64"}),
+    "y7s": frozenset({"y7s", "armv7"}),
+}
+
+ALL_NAMES = [c[0] for c in CHECKS] + ["EMU_V24"]
 
 
 def _harden_streams() -> None:
@@ -80,76 +89,142 @@ def _find_local_stock_img() -> Path | None:
     return None
 
 
-def _run_cmd(cmd: list[str], env: dict[str, str]) -> subprocess.CompletedProcess:
-    p = subprocess.run(cmd, cwd=str(ROOT), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    for line in (p.stdout or "").splitlines():
-        print("  " + line)
+def _run_cmd(name: str, cmd: list[str], env: dict[str, str]) -> tuple[int, str, float]:
+    t0 = time.monotonic()
+    p = subprocess.run(cmd, cwd=str(ROOT), env=env, capture_output=True,
+                       text=True, encoding="utf-8", errors="replace")
+    dt = time.monotonic() - t0
+    out = (p.stdout or "")
     if p.stderr:
-        for line in p.stderr.splitlines():
-            print("  ERR: " + line)
-    return p
+        out += "".join("ERR: " + line + "\n" for line in p.stderr.splitlines())
+    return p.returncode, out, dt
+
+
+def _print_result(name: str, idx: int, total: int, code: int, out: str, dt: float) -> bool:
+    status = "PASS" if code == 0 else "FAIL"
+    print(f"\n[{idx}/{total}] {name}  ({dt:.1f}s)  => {status}")
+    for line in out.splitlines():
+        print("  " + line)
+    return code == 0
+
+
+def _run_emu_v24(env: dict[str, str]) -> tuple[int, str, float, str]:
+    """Optional stock-backed end-to-end check. Returns (code, out, dt, note)."""
+    t0 = time.monotonic()
+    stock_img = _find_local_stock_img()
+    if stock_img is None:
+        return 0, "SKIP (no local stock image configured via LK_FORGE_STOCK_IMG / .env.local)", 0.0, "skip"
+    with tempfile.TemporaryDirectory() as td:
+        out_img = Path(td) / "v24-stock-built.img"
+        pb = _run_cmd("EMU_V24.build", [PY, str(ROOT / "build" / "orchestrate.py"),
+                                        "--profile", str(ROOT / "profiles" / "z8-v24-public.toml"),
+                                        "--base", str(stock_img), "--out", str(out_img)], env)
+        if pb[0] != 0:
+            return pb[0], pb[1] + "\n(orchestrate failed)", time.monotonic() - t0, "build"
+        pe = _run_cmd("EMU_V24.emu", [PY, str(ROOT / "verify" / "emu_v24.py"), "--img", str(out_img)], env)
+        return pe[0], pb[1] + "\n" + pe[1], time.monotonic() - t0, "run"
 
 
 def main() -> int:
     _harden_streams()
+    ap = argparse.ArgumentParser(description="lk-forge one-command offline integrity gate")
+    ap.add_argument("--list", action="store_true", help="list all check names and exit")
+    ap.add_argument("--only", help="comma-separated check names to run (exclusive)")
+    ap.add_argument("--fast", action="store_true", help="skip heavy checks")
+    ap.add_argument("--device", choices=sorted(DEVICE_TAGS), help="core + device-tagged checks")
+    ap.add_argument("--jobs", type=int, default=min(os.cpu_count() or 1, 4),
+                    help="parallel workers (default: min(CPU, 4); 1 = sequential)")
+    args = ap.parse_args()
+
+    if args.list:
+        print("core (always run):")
+        for name, _cmd, tags, heavy in CHECKS:
+            if not tags:
+                print(f"  {name}{'  [heavy]' if heavy else ''}")
+        print("device-tagged:")
+        for name, _cmd, tags, heavy in CHECKS:
+            if tags:
+                print(f"  {name}  tags={','.join(sorted(tags))}{'  [heavy]' if heavy else ''}")
+        print("  EMU_V24  (optional, stock-conditional)  [heavy]")
+        return 0
+
+    selected: list[tuple[str, list[str]]] = []
+    if args.only:
+        names = [n.strip() for n in args.only.split(",") if n.strip()]
+        unknown = [n for n in names if n not in ALL_NAMES]
+        if unknown:
+            print(f"error: unknown check(s): {', '.join(unknown)}\nrun --list to see names", file=sys.stderr)
+            return 2
+        if "EMU_V24" in names:
+            names = [n for n in names if n != "EMU_V24"]  # handled separately
+        for name, cmd, _tags, heavy in CHECKS:
+            if name in names:
+                selected.append((name, cmd))
+        run_v24 = "EMU_V24" in names or not names
+    else:
+        for name, cmd, tags, heavy in CHECKS:
+            if args.fast and heavy:
+                continue
+            if args.device and tags and not (tags & DEVICE_TAGS[args.device]):
+                continue
+            selected.append((name, cmd))
+        run_v24 = not args.fast and not args.device
+
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
-    total_steps = len(CHECKS) + 1
+
+    total = len(selected) + (1 if run_v24 else 0)
+    mode = []
+    if args.only:
+        mode.append(f"only={args.only}")
+    if args.fast:
+        mode.append("fast")
+    if args.device:
+        mode.append(f"device={args.device}")
+    mode.append(f"jobs={max(1, args.jobs)}")
     print("=" * 72)
-    print(f"lk-forge integrity gate: run_all.py ({len(CHECKS)} mandatory + 1 stock-conditional)")
+    print(f"lk-forge integrity gate: run_all.py ({len(selected)} checks"
+          f"{', +EMU_V24' if run_v24 else ''})  [{', '.join(mode)}]")
     print(f"root: {ROOT}")
     print("=" * 72)
 
-    failed: list[str] = []
-    skipped: list[str] = []
-    for idx, (name, cmd) in enumerate(CHECKS, 1):
-        print(f"\n[{idx}/{total_steps}] {name}")
-        p = _run_cmd(cmd, env)
-        status = "PASS" if p.returncode == 0 else "FAIL"
-        print(f"  => exit={p.returncode} {status}")
-        if p.returncode != 0:
-            failed.append(name)
+    results: dict[str, tuple[int, str, float]] = {}
+    order: dict[str, int] = {name: i for i, (name, _cmd) in enumerate(selected, 1)}
 
-    # Optional stock-backed end-to-end check: build from pure stock + run verify/emu_v24.py
-    print(f"\n[{total_steps}/{total_steps}] EMU_V24 (pure-stock build + Unicorn lifecycle)")
-    stock_img = _find_local_stock_img()
-    if stock_img is None:
-        print("  SKIP (no local stock image configured via LK_FORGE_STOCK_IMG / .env.local)")
-        skipped.append("EMU_V24")
+    def worker(item: tuple[int, tuple[str, list[str]]]) -> tuple[str, tuple[int, str, float]]:
+        _idx, (name, cmd) = item
+        code, out, dt = _run_cmd(name, cmd, env)
+        return name, (code, out, dt)
+
+    jobs = max(1, min(args.jobs, len(selected) or 1))
+    if jobs > 1 and len(selected) > 1:
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            for name, res in pool.map(worker, enumerate(selected, 1)):
+                results[name] = res
+                _print_result(name, order[name], total, *res)
     else:
-        with tempfile.TemporaryDirectory() as td:
-            out_img = Path(td) / "v24-stock-built.img"
-            pb = _run_cmd(
-                [
-                    sys.executable,
-                    str(ROOT / "build" / "orchestrate.py"),
-                    "--profile",
-                    str(ROOT / "profiles" / "z8-v24-public.toml"),
-                    "--base",
-                    str(stock_img),
-                    "--out",
-                    str(out_img),
-                ],
-                env,
-            )
-            if pb.returncode != 0:
-                print(f"  => orchestrate exit={pb.returncode} FAIL")
-                failed.append("EMU_V24")
-            else:
-                pe = _run_cmd(
-                    [sys.executable, str(ROOT / "verify" / "emu_v24.py"), "--img", str(out_img)],
-                    env,
-                )
-                status = "PASS" if pe.returncode == 0 else "FAIL"
-                print(f"  => exit={pe.returncode} {status}")
-                if pe.returncode != 0:
-                    failed.append("EMU_V24")
+        for idx, (name, cmd) in enumerate(selected, 1):
+            code, out, dt = _run_cmd(name, cmd, env)
+            results[name] = (code, out, dt)
+            _print_result(name, idx, total, code, out, dt)
+
+    v24_skipped = False
+    if run_v24:
+        code, out, dt, note = _run_emu_v24(env)
+        if note == "skip":
+            v24_skipped = True
+            print(f"\n[{total}/{total}] EMU_V24 (pure-stock build + Unicorn lifecycle)  => SKIP")
+        else:
+            _print_result("EMU_V24", total, total, code, out, dt)
+            results["EMU_V24"] = (code, out, dt)
 
     print("\n" + "=" * 72)
-    ran = total_steps - len(skipped)
-    passed = ran - len(failed)
-    skip_note = f", {len(skipped)} SKIP ({', '.join(skipped)})" if skipped else ""
-    print(f"RESULT: {passed}/{ran} PASS, {len(failed)} FAIL{skip_note}")
+    failed = [n for n, (c, _o, _d) in results.items() if c != 0]
+    ran = len(results) + (1 if v24_skipped else 0)
+    passed = len(results) - len(failed)
+    skip_note = f", 1 SKIP (EMU_V24)" if v24_skipped else ""
+    wall = sum(d for (_c, _o, d) in results.values())
+    print(f"RESULT: {passed}/{ran} PASS, {len(failed)} FAIL{skip_note}  (checks sum {wall:.1f}s)")
     if failed:
         print("FAILED: " + ", ".join(failed))
         return 1

@@ -70,6 +70,67 @@ DEFAULT_OUT_DIR = ROOT / "out"
 API_MAGIC_A64 = 0x0000315650414B4C
 API_MAGIC_A32 = 0x31414B4C
 
+# ---------------------------------------------------------------------------
+# Compile cache: key = hash(arch, flags, source, headers, linker script,
+# params, toolchain versions). Stored under out/cache/slot_c/ (gitignored).
+# Disable with LK_FORGE_SLOT_C_CACHE=0.
+# ---------------------------------------------------------------------------
+CACHE_DIR = REPO / "out" / "cache" / "slot_c"
+_CACHE_FLAGS_VERSION = "v1"  # bump when target_flags / link flags change
+
+
+def _cache_enabled() -> bool:
+    return os.environ.get("LK_FORGE_SLOT_C_CACHE", "1") != "0"
+
+
+def _tool_version(tool: str) -> str:
+    try:
+        r = subprocess.run([tool, "--version"], capture_output=True, text=True, timeout=15)
+        return (r.stdout or r.stderr or "").splitlines()[0] if (r.stdout or r.stderr) else "?"
+    except Exception:
+        return "?"
+
+
+def _cache_key(arch: str, src: Path, work_part: str, policy_off: int,
+               expdb_ring_off: int, clang: str, lld: str, objcopy: str) -> str:
+    h = hashlib.sha256()
+    h.update(f"{arch}|{_CACHE_FLAGS_VERSION}|{work_part}|{policy_off:#x}|{expdb_ring_off:#x}".encode())
+    h.update(src.read_bytes())
+    for p in sorted((ROOT / "include").glob("*.h")):
+        h.update(p.name.encode())
+        h.update(p.read_bytes())
+    h.update((ROOT / "link.ld").read_bytes())
+    for tool in (clang, lld, objcopy):
+        h.update(_tool_version(tool).encode())
+    return h.hexdigest()
+
+
+def _cache_load(key: str) -> tuple[bytes, bytes] | None:
+    f = CACHE_DIR / f"{key}.sltxcache"
+    if not f.is_file():
+        return None
+    try:
+        raw = f.read_bytes()
+        (len_code, len_sltx) = struct.unpack_from("<QQ", raw, 0)
+        off = 16
+        code = raw[off:off + len_code]
+        sltx = raw[off + len_code:off + len_code + len_sltx]
+        if len(code) != len_code or len(sltx) != len_sltx:
+            return None
+        return code, sltx
+    except Exception:
+        return None
+
+
+def _cache_store(key: str, code: bytes, sltx: bytes) -> None:
+    try:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = CACHE_DIR / f"{key}.tmp"
+        tmp.write_bytes(struct.pack("<QQ", len(code), len(sltx)) + code + sltx)
+        os.replace(tmp, CACHE_DIR / f"{key}.sltxcache")
+    except Exception:
+        pass  # cache is best-effort; never fail a build over it
+
 
 def _find_tool(name: str) -> str:
     found, checked = find_llvm_tool(name)
@@ -94,6 +155,20 @@ def compile_arch(
     clang = _find_tool("clang")
     lld = _find_tool("lld")
     objcopy = _find_tool("llvm-objcopy")
+
+    # compile cache (transparent; key covers source, headers, params, tools)
+    ckey: str | None = None
+    if _cache_enabled():
+        ckey = _cache_key(arch, src, work_part, policy_off, expdb_ring_off, clang, lld, objcopy)
+        hit = _cache_load(ckey)
+        if hit is not None:
+            code, sltx = hit
+            print(
+                f"[BUILD] {arch:5s}: cache hit code={len(code):4d} B, "
+                f"sltx={len(sltx):4d} B, sha256={hashlib.sha256(code).hexdigest()[:16]}"
+            )
+            return code, sltx
+
     out_dir.mkdir(parents=True, exist_ok=True)
     obj = out_dir / f"{src.stem}_{arch}.o"
     elf = out_dir / f"{src.stem}_{arch}.elf"
@@ -185,6 +260,8 @@ def compile_arch(
         f"[BUILD] {arch:5s}: code={len(code):4d} B, sltx={len(sltx):4d} B, "
         f"sha256={hashlib.sha256(code).hexdigest()[:16]} (SLTX CRC OK)"
     )
+    if ckey is not None:
+        _cache_store(ckey, code, sltx)
     return code, sltx
 
 

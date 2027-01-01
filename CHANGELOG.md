@@ -9,6 +9,15 @@ For illustrated, in-depth release notes (screenshots, animations, real-hardware 
 
 ## [Unreleased]
 
+## [2.5.2] - 2027-01-01
+
+Illustrated notes: [EN](./changelog/v2.5.2.md) / [中文](./changelog/v2.5.2_zh-CN.md)
+
+### Added
+- **Verification gate filters**: `verify/run_all.py` gains `--list` / `--only` / `--fast` / `--device` selection (bare invocation still runs the full suite) with per-check timing and device tags (`y7s`/`armv7`).
+- **Parallel gate execution**: `--jobs N` (default `min(CPU, 4)`) runs checks as independent processes — full suite 175s → ~122s, `--fast` ~3s.
+- **slot_c compile cache**: transparent `compile_arch()` artifact cache keyed by source + headers + linker script + params + toolchain versions (0.5s → 0.03s per arch; stored in gitignored `out/cache/slot_c/`; disable via `LK_FORGE_SLOT_C_CACHE=0`).
+
 ## [2.5.1] - 2027-01-01
 
 Illustrated notes: [EN](./changelog/v2.5.1.md) / [中文](./changelog/v2.5.1_zh-CN.md)
