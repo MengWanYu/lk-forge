@@ -58,7 +58,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core.policy import DEFAULT_POLICY_FLAGS, encode_policy
+from core.policy import (
+    DEFAULT_POLICY_FLAGS,
+    FLAG_FALLBACK_RO,
+    FLAG_PRELOADER_RO,
+    encode_policy,
+)
 from core.profile_loader import load_profile
 from core.layout import layout_from_profile
 from core.slotfmt import pack_slot_module
@@ -107,6 +112,8 @@ from core.mt6991_patches import (
     CRC32_BIN,
     WDT_PET_BIN,
     WDT_SETLEN_BIN,
+    GUARD_HOOK_BIN,
+    GUARD_ENTRY_BIN,
 )
 
 try:
@@ -906,6 +913,82 @@ def run_fbboot_reg_case(forged: bytes):
     return st
 
 
+GUARD_ARG_VA = 0xFFFF0000B1000000
+GUARD_BDEV_VA = 0xFFFF0000B2000000
+
+
+def run_guard_case(
+    forged: bytes,
+    part: str,
+    *,
+    policy: bytes | None,
+    open_ok: bool = True,
+    read_ok: bool = True,
+    read_len: int = 32,
+):
+    """Emulate stock 0xD048 + hooked write guard with stubbed bio functions."""
+    uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    uc.mem_map(ALIAS, MAP_SIZE)
+    uc.mem_write(ALIAS, forged[0x200:0x200 + MAP_SIZE])
+    uc.mem_map(STACK_VA, STACK_SIZE)
+    uc.mem_map(SENTINEL, 0x1000)
+    uc.mem_write(SENTINEL, bytes.fromhex("c0035fd6"))
+    uc.mem_map(GUARD_ARG_VA, 0x1000)
+    uc.mem_write(GUARD_ARG_VA, part.encode("ascii") + b"\x00")
+    uc.mem_map(GUARD_BDEV_VA, 0x1000)
+    st = {"opens": [], "reads": [], "closes": 0, "returned": False}
+
+    def ret(uc, value: int):
+        uc.reg_write(UC_ARM64_REG_X0, value & 0xFFFFFFFFFFFFFFFF)
+        uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+
+    def hook(uc, address, size, _ud):
+        if address == SENTINEL:
+            st["returned"] = True
+            uc.emu_stop()
+            return
+        if address == ALIAS + STUB_BIO_OPEN:
+            st["opens"].append(_read_cstr(uc, uc.reg_read(UC_ARM64_REG_X0)))
+            ret(uc, GUARD_BDEV_VA if open_ok else 0)
+            return
+        if address == ALIAS + STUB_BIO_READ:
+            off = uc.reg_read(UC_ARM64_REG_X2)
+            n = uc.reg_read(UC_ARM64_REG_X3)
+            buf = uc.reg_read(UC_ARM64_REG_X1)
+            st["reads"].append((off, n))
+            if read_ok and policy is not None:
+                uc.mem_write(buf, policy[:n].ljust(n, b"\x00"))
+                ret(uc, read_len)
+            else:
+                ret(uc, 0)
+            return
+        if address == ALIAS + STUB_BIO_CLOSE:
+            st["closes"] += 1
+            ret(uc, 0)
+            return
+
+    uc.hook_add(UC_HOOK_CODE, hook)
+    guard_regs = {
+        UC_ARM64_REG_X19: 0xAA19,
+        UC_ARM64_REG_X20: 0xBB20,
+        UC_ARM64_REG_X21: 0xCC21,
+        UC_ARM64_REG_X22: 0xDD22,
+    }
+    for reg, val in guard_regs.items():
+        uc.reg_write(reg, val)
+    uc.reg_write(UC_ARM64_REG_SP, STACK_VA + STACK_SIZE - 0x1000)
+    uc.reg_write(UC_ARM64_REG_X30, SENTINEL)
+    uc.reg_write(UC_ARM64_REG_X0, GUARD_ARG_VA)
+    try:
+        uc.emu_start(ALIAS + 0xD048, 0, timeout=0, count=300000)
+    except Exception as exc:
+        raise RuntimeError(f"guard unicorn error at PC=0x{uc.reg_read(UC_ARM64_REG_PC):X}: {exc}")
+    st["w0"] = uc.reg_read(UC_ARM64_REG_X0) & 0xFFFFFFFF
+    st["regs_ok"] = all(uc.reg_read(r) == v for r, v in guard_regs.items())
+    st["pc"] = uc.reg_read(UC_ARM64_REG_PC)
+    return st
+
+
 def main() -> int:
     base_path = find_base()
     if base_path is None:
@@ -1424,6 +1507,62 @@ def main() -> int:
     print(
         f"  [{'PASS' if passed else 'FAIL'}] fastboot boot mblock alloc aligned to 64 KiB ({fb_stage.mblock_align:#x})"
     )
+    ok = ok and passed
+
+    # 41) write-guard hook + API capability bit
+    ghook = next(iter(md.disasm(
+        forged[0x200 + GUARD_HOOK_BIN:0x200 + GUARD_HOOK_BIN + 4], GUARD_HOOK_BIN
+    )))
+    cap = struct.unpack_from("<H", forged, 0x200 + API_TBL_BIN + 6)[0]
+    passed = (
+        ghook.mnemonic == "b"
+        and int(ghook.op_str.lstrip("#"), 16) == GUARD_ENTRY_BIN
+        and bool(cap & 1)
+    )
+    print(f"  [{'PASS' if passed else 'FAIL'}] write guard hook site: {ghook.mnemonic} {ghook.op_str}; CAP_WRITE_GUARD={cap & 1}")
+    ok = ok and passed
+
+    # 42..48) write guard policy decisions
+    g = run_guard_case(forged, "boot_a", policy=None)
+    passed = g["returned"] and g["regs_ok"] and g["w0"] == 1 and g["opens"] == []
+    print(f"  [{'PASS' if passed else 'FAIL'}] guard allows unprotected partition: w0={g['w0']} opens={g['opens']}")
+    ok = ok and passed
+
+    pol_protect = encode_policy(flags=FLAG_FALLBACK_RO | FLAG_PRELOADER_RO)
+    g = run_guard_case(forged, "preloader", policy=pol_protect)
+    passed = (
+        g["returned"] and g["regs_ok"] and g["w0"] == 0
+        and g["opens"] == ["lk_a"] and g["closes"] == 1
+        and g["reads"] == [(0xBF0000, 32)]
+    )
+    print(f"  [{'PASS' if passed else 'FAIL'}] guard blocks preloader: w0={g['w0']} opens={g['opens']} reads={g['reads']}")
+    ok = ok and passed
+
+    g = run_guard_case(forged, "lk_b", policy=pol_protect)
+    passed = g["returned"] and g["regs_ok"] and g["w0"] == 0 and g["opens"] == ["lk_a"]
+    print(f"  [{'PASS' if passed else 'FAIL'}] guard blocks fallback lk_b: w0={g['w0']} opens={g['opens']}")
+    ok = ok and passed
+
+    g = run_guard_case(forged, "lk_b", policy=encode_policy(flags=0))
+    passed = g["returned"] and g["regs_ok"] and g["w0"] == 1 and g["opens"] == ["lk_a"] and g["closes"] == 1
+    print(f"  [{'PASS' if passed else 'FAIL'}] guard allows fallback when POLICY bit clear: w0={g['w0']}")
+    ok = ok and passed
+
+    bad_crc = bytearray(pol_protect)
+    bad_crc[0x1C] ^= 0xFF
+    g = run_guard_case(forged, "preloader", policy=bytes(bad_crc))
+    passed = g["returned"] and g["regs_ok"] and g["w0"] == 0 and g["closes"] == 1
+    print(f"  [{'PASS' if passed else 'FAIL'}] guard fail-closed on bad POLICY CRC: w0={g['w0']}")
+    ok = ok and passed
+
+    g = run_guard_case(forged, "preloader", policy=pol_protect, open_ok=False)
+    passed = g["returned"] and g["w0"] == 0 and g["opens"] == ["lk_a"] and g["reads"] == []
+    print(f"  [{'PASS' if passed else 'FAIL'}] guard fail-closed on bio_open failure: w0={g['w0']}")
+    ok = ok and passed
+
+    g = run_guard_case(forged, "preloader", policy=pol_protect, read_len=0)
+    passed = g["returned"] and g["w0"] == 0 and g["closes"] == 1
+    print(f"  [{'PASS' if passed else 'FAIL'}] guard fail-closed on short POLICY read: w0={g['w0']}")
     ok = ok and passed
 
     print("MT6991 LOADER EMU:", "PASS" if ok else "FAIL")
