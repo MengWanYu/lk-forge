@@ -21,9 +21,10 @@ x2=&api_tbl); a non-zero return self-disarms the callback.
 With no valid POLICY/SLTX the loader replays stock drv_video_init() and returns to
 the original boot path.
 
-Boot-path mirrors: (a) pre-notify gate at bin@0x130EC validates the POLICY page,
-consumes a one-shot boot_ticket (CRC-recomputed write-back) or honors
-FLAG_AUTO_BOOT, otherwise redirects to notify_enter_fastboot (fail-closed);
+Boot-path mirrors: (a) pre-notify gate at bin@0x130EC captures AEE/WDT panic resets
+(boot_reason == 4 with ram_console evidence) and validates the POLICY page, consumes a
+one-shot boot_ticket (CRC-recomputed write-back) or honors FLAG_AUTO_BOOT, otherwise
+redirects to notify_enter_fastboot (fail-closed);
 (b) reboot-fastboot/recovery set_nonrst2(2) dispatches EVT_ISSUE_TICKET;
 (c) the fastboot 'boot' command is registered and forwards EVT_FASTBOOT_BOOT
 with (dl_base, dl_size), then tails to the stock continue handler.
@@ -546,6 +547,8 @@ def build_mt6991_gate_entry(
     bio_read = s["bio_read"]
     bio_write = s["bio_write"]
     bio_close = s["bio_close"]
+    boot_reason = s["boot_reason_ptr"]
+    rc_base = s["rc_base"]
     src = f"""
 mt6991_gate_entry:
     stp x29, x30, [sp, #-0x60]!
@@ -554,6 +557,26 @@ mt6991_gate_entry:
     str x23, [sp, #0x30]
     mov x19, x0                          // preserve notify object
     mov x20, x1                          // preserve notify arg
+
+    // AEE/WDT panic catch: stock get_boot_reason() (bin@0x1A4F8) reads this
+    // global; ram_console is the stock valid+0 / wdt_status+4 / exp_type+0xC
+    // struct. Only reason 4 with real evidence is a panic; normal software
+    // reboots have both fields clear. Fail fast into fastboot before POLICY.
+    adrp x9, #{boot_reason & ~0xFFF}
+    add  x9, x9, #{boot_reason & 0xFFF}
+    ldr  w8, [x9]
+    cmp  w8, #4
+    b.ne gate_boot_reason_ok
+    adrp x9, #{rc_base & ~0xFFF}
+    add  x9, x9, #{rc_base & 0xFFF}
+    ldrb w8, [x9]
+    cmp  w8, #1
+    b.ne gate_boot_reason_ok
+    ldr  w8, [x9, #0xC]                  // ram_console.exp_type
+    cbnz w8, gate_fb_restore
+    ldr  w8, [x9, #0x4]                  // ram_console.wdt_status
+    cbnz w8, gate_fb_restore
+gate_boot_reason_ok:
 
     adr x0, s_lkb
     bl #{bio_open}
@@ -1743,13 +1766,13 @@ def emit_mt6991_minimal_patches(
             "file": hex(GATE_HOOK_BIN + 0x200),
             "expect_bytes": gate_expect.hex(),
             "write_bytes": gate_write.hex(),
-            "note": "bl notify_boot_linux -> POLICY/ticket pre-notify gate",
+            "note": "bl notify_boot_linux -> AEE/WDT + POLICY/ticket pre-notify gate",
         },
         cave_patch(
             "mt6991_prenotify_gate_entry",
             GATE_ENTRY_BIN,
             gate,
-            f"{len(gate)} B pre-notify gate (POLICY CRC + boot_ticket + AUTO_BOOT)",
+            f"{len(gate)} B pre-notify gate (AEE/WDT reason 4 + POLICY CRC + boot_ticket + AUTO_BOOT)",
         ),
         {
             "name": "mt6991_reboot_ticket_hook",
