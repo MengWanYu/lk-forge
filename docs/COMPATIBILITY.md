@@ -29,7 +29,7 @@ Within MediaTek platforms, 64-bit and 32-bit targets have different levels of to
 | Architecture | Mirror Build & Porting Wizard | Cross-Arch C Slot SDK (`slot_c/`) | Notes |
 |---|---|---|---|
 | **ARM64 (64-bit LK2)** | Full support | Full support | `port_wizard.py`, `build/orchestrate.py`, and the dual-theme boot menu target ARM64 |
-| **ARMv7 (32-bit legacy LK)** | Manual bring-up | Full support | `slot_c/` compiles & emulates ARMv7 modules with decoupled partition storage, while mirror patching is manual |
+| **ARMv7 (32-bit legacy LK)** | Y7s verified; others manual | Full support | vivo Y7s (MT6768, non-A/B) is hardware-verified since v2.5.0; other ARMv7 targets need per-device mirror bring-up. `slot_c/` compiles & emulates ARMv7 modules with decoupled partition storage |
 
 If you are unsure whether your stock `lk.img` is ARM64 or ARMv7, `python scripts/port_wizard.py init` automatically inspects the MTK container and detects the architecture.
 

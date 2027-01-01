@@ -12,6 +12,29 @@ For illustrated, in-depth release notes (screenshots, animations, real-hardware 
 ### Added
 - **OnePlus Ace 5 Ultra (MT6991) C-slot port**: 1272x2800 Aurora/Classic UI, dynamic A/B retry metadata, boot-banner cutout inset, and the complete C-slot RAM `fastboot boot` chain (`mblock` staging, deferred VA remap, automatic `AVB0`/`AVBf` footer synthesis, `bdev`/`AvbOps` redirection); hardware-verified with `fastboot boot boot_a.img` returning `C-SLOT:FBBOOT_OK`.
 
+## [2.5.2] - 2027-01-01
+
+Illustrated notes: [EN](./changelog/v2.5.2.md) / [中文](./changelog/v2.5.2_zh-CN.md)
+
+### Added
+- **Verification gate filters**: `verify/run_all.py` gains `--list` / `--only` / `--fast` / `--device` selection (bare invocation still runs the full suite) with per-check timing and device tags (`y7s`/`armv7`).
+- **Parallel gate execution**: `--jobs N` (default `min(CPU, 4)`) runs checks as independent processes — full suite 175s → ~122s, `--fast` ~3s.
+- **slot_c compile cache**: transparent `compile_arch()` artifact cache keyed by source + headers + linker script + params + toolchain versions (0.5s → 0.03s per arch; stored in gitignored `out/cache/slot_c/`; disable via `LK_FORGE_SLOT_C_CACHE=0`).
+
+## [2.5.1] - 2027-01-01
+
+Illustrated notes: [EN](./changelog/v2.5.1.md) / [中文](./changelog/v2.5.1_zh-CN.md)
+
+### Fixed
+- **Documentation parity with v2.5.0 features**: corrected the ARMv7 support status in README & COMPATIBILITY (vivo Y7s is hardware-verified since v2.5.0, not "manual bring-up") and the event-model count (9 events including `EVT_USB_STATUS`, previously documented as 8) across README / HOW-IT-WORKS / SLOT-C-GUIDE / `slot_c` README — in both languages.
+
+### Added
+- **Minimal CI**: GitHub Actions workflow running the one-command offline integrity gate (`verify/run_all.py`) on pushes to `main` and all pull requests — public PRs now get automated verification.
+
+### Changed
+- Repository metadata & hygiene: About description and topics updated for the dual-architecture (ARM64 & ARMv7) scope; `main` branch protection enabled (no force pushes, conversations must be resolved before merge).
+
+
 ## [2.5.0] - 2026-12-31
 
 Illustrated notes: [EN](./changelog/v2.5.0.md) / [中文](./changelog/v2.5.0_zh-CN.md) · GitHub Release: [v2.5.0](https://github.com/MengWanYu/lk-forge/releases/tag/v2.5.0)

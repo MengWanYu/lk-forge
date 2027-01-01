@@ -40,7 +40,7 @@
 
 Three quick checks before you start:
 
-1. **Architecture**: The one-click mirror build and porting wizard target **ARM64 MediaTek LK2** devices. If you are on an older **ARMv7 (32-bit)** device, you can still build cross-arch C slot modules with [`slot_c/`](./docs/SLOT-C-GUIDE.md), though the mirror side requires manual target bring-up.
+1. **Architecture**: The one-click mirror build and porting wizard target **ARM64 MediaTek LK2** devices, and **ARMv7 (32-bit) non-A/B** support is hardware-verified on vivo Y7s (MT6768) since v2.5.0. Other ARMv7 devices can be ported step by step; [`slot_c/`](./docs/SLOT-C-GUIDE.md) modules run on both architectures.
 2. **Ready-made profile vs. porting**: **iQOO Z8 (MT6896)** ships with a complete, hardware-verified profile. Other MediaTek ARM64 devices can be brought up step by step with the built-in porting wizard; never flash another device's image onto yours.
 3. **Prerequisites**: You need the **stock `lk.img`** matching your current firmware, a Preloader boot policy that can run a modified (or re-signed) LK image, and an untouched A/B fallback slot. See the full checklist in [**Can I Use LK-Forge on My Device?**](./docs/COMPATIBILITY.md).
 
@@ -53,7 +53,7 @@ Setup commands, architecture internals, and modular porting references live in s
 3. [**How It Works**](./docs/HOW-IT-WORKS.md) — MediaTek boot chain, why zero-cave patching hits a wall, and how the two-zone design solves it.
 4. [**Getting Started & Device Porting**](./docs/PORTING.md) — Environment setup, safety rules, 4-step device bring-up, cold-boot verification, and troubleshooting.
 5. [**RAM `fastboot boot` & UEFI Handoff**](./docs/FASTBOOT-BOOT.md) — Booting kernels from RAM and chainloading `.efi` payloads without flashing `boot`.
-6. [**Cross-Arch C Slot SDK**](./docs/SLOT-C-GUIDE.md) — Frozen 26-entry ABI, 8-event dispatch model, and writing freestanding C11 modules for ARM64 & ARMv7.
+6. [**Cross-Arch C Slot SDK**](./docs/SLOT-C-GUIDE.md) — Frozen 26-entry ABI, 9-event dispatch model, and writing freestanding C11 modules for ARM64 & ARMv7.
 7. [**Project Journey**](./docs/JOURNEY.md) — How LK-Forge grew from a few small LK patches into a modular platform, inspired in part by [Kaeru](https://github.com/R0rt1z2/kaeru).
 
 Release history: condensed [CHANGELOG](./CHANGELOG.md) · illustrated per-release notes in [`changelog/`](./changelog/README.md) · [GitHub Releases](https://github.com/MengWanYu/lk-forge/releases)
