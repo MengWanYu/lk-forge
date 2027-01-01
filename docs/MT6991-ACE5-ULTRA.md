@@ -50,7 +50,7 @@ true lock state，避免回退时 TEE 因锁状态变化导致旧数据无法解
   - AEE/WDT panic 捕获：离线仿真通过；尚未制造真实 AEE/WDT 事件做真机复验。
   - 60 FPS 局部动画 / Push-Pop：Python 槽未移植；`slot_c` 有完整实现，但未切换 MT6991 槽区。
   - `slot_ctl.py policy` 的当前策略读取仍带有 Z8 私有 fetch / 硬编码偏移路径，MT6991 的 POLICY 热更新未完整适配。
-  - `usb_read` 进度挂钩只覆盖常规下载路径 `0xD274`；`0xE220`（`system`/`super` 分支）仍只有开始/结束事件。
+  - `usb_read` 分块进度 wrapper 的挂钩点是常规下载路径 `0xD274`；`0xE220`（`system`/`super` 分支）的下载进度已在真机验证正常。
 
 ## 2. 架构与启动链路
 
@@ -463,7 +463,7 @@ out/.venv/bin/python scripts/slot_ctl.py --serial <SN> \
 | 主题切换 / 双主题 | 已移植 | 真机 | 注意 `pro` 安装会覆盖 ambient SLTX |
 | AOD（50s pre-dim / 60s 防烧屏） | 已实现 | 离线 / 部分真机 | 未做独立专项真机复验 |
 | `EVT_USB_STATUS (8)` 状态栏 | 已实现 | 离线 + 前基线真机 | 原厂基线切换后待整机复验 |
-| download `usb_read` 分块进度 | 已实现 | 离线 + 前基线真机 | 仅常规路径 `0xD274`；`0xE220` 未挂钩 |
+| download `usb_read` 分块进度 | 已实现 | 离线 + 真机 | 分块 wrapper 挂钩 `0xD274`；`0xE220` 路径下载进度真机验证正常 |
 | 60 FPS 动画 / Push-Pop | **未移植** | 可行性评估完成 | Python ambient 余量不足；`slot_c` 有实现但未切换 |
 
 ## 10. 实机验证证据
@@ -519,7 +519,7 @@ out/.venv/bin/python scripts/slot_ctl.py --serial <SN> \
 4. **UEFI/EFI1 暂缓**：不是代码遗留占位，而是缺外部固件与 4 项布局/地址冲突；
    不要在当前 profile 上直接切换 UEFI 槽或 mailbox。
 5. **待验证项**：当前原厂基线镜像的整机复验；AEE 真实触发；`remote 0x2`；
-   AOD 专项；下载进度 `0xE220` 分支；`slot_ctl policy` 的 MT6991 适配；
+   AOD 专项；`slot_ctl policy` 的 MT6991 适配；
    UEFI 固件与地址布局。
 6. **不夸大范围**：MT6991 的 `expdb`、AEE、RAM boot、slot hot update 是
    `lk-forge` 适配后的扩展能力，不是原厂 LK 原生功能；未适配的新机不能直接假设命令存在。
