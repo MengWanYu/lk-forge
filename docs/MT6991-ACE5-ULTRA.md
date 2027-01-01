@@ -20,7 +20,7 @@
 | PR 基座 | 原厂 `lk.img`，10,727,424 B，SHA-256 `db710b7486676c2dadd9ba3abf0c56892b2a06a95ecebc61f6de5ba525983363` |
 | 伪回锁专用分支 | `feat/mt6991-ace5-ultra-relock`（基于旧 universal-patched 基座，不进入 PR） |
 | 当前 profile 补丁数 | 44 条 `[[patch]]`（含 Orange Skip 与 UFS SWP 显式补丁） |
-| 安全开关 | `write_guard = true`、`CAP_WRITE_GUARD = 1` |
+| 安全/扩展开关 | `write_guard = true`、`CAP_WRITE_GUARD = 1`、`remote_cmd = true`、`filter_platform_product = true` |
 
 **基线原则**：PR 分支使用原厂镜像作为基线，不依赖 `lk-universal-patch.py`
 预处理；`Orange Skip` 与 `UFS write-protect` 旁路作为显式 Forge 补丁写入
@@ -191,6 +191,8 @@ fallback = "lk_b"
 
 [features]
 write_guard = true
+remote_cmd = true               # 仅启用 EVT_REMOTE_CMD(7) 分发与 handler
+filter_platform_product = true  # Aurora 设备名过滤 MTK 平台式 product
 
 [layout]
 slot_off         = 0xB00000
@@ -368,6 +370,10 @@ wk 50 ms:
 `oem stg1 remote <hex>` 解析 `0x` 或纯十六进制（≤8 位），校验 `UI_STATE.loaded=1`
 及槽入口，调用 resident slot entry（`w3=7`、`x4=u32`）：
 
+> 该能力受 profile 的 `[features].remote_cmd` 控制（默认 `false`）：未开启时
+> `EVT_REMOTE_CMD` 的分发与 handler 都不会生成。MT6991 profile 显式设为 `true`；
+> 现有 Z8/Y7s 默认产物的 `fbui_pro` / `fbui_ambient` 字节与上游保持一致。
+
 | 命令 | 动作 | 输出/结果 |
 |---:|---|---|
 | `0x1` | PING | `REMOTE:PONG_A64` |
@@ -439,7 +445,7 @@ out/.venv/bin/python scripts/slot_ctl.py --serial <SN> \
 | `oem stg1 q/r` + 页表临时 RO+X | 已移植 | 真机 | 需 `reboot-bootloader` 使槽更新生效 |
 | strict `0x` fetch / `max-fetch-size` | 已移植 | 真机（旧基线） | 当前基线镜像待复验 |
 | expdb 取证 / 128 MiB layout | 已移植 | 真机 + `--selftest` | 主机分页上限按 profile |
-| `EVT_REMOTE_CMD` PING/STATUS/UI/EXPDB | 已移植 | 真机 | `0x1/0x3/0x4/0x100` 已验证 |
+| `EVT_REMOTE_CMD` PING/STATUS/UI/EXPDB | 已移植 | 真机 | 需 profile `[features].remote_cmd=true`（默认关闭）；`0x1/0x3/0x4/0x100` 已验证 |
 | `REMOTE_CMD_RESET_AB_RETRY (0x2)` | 已实现 | 离线仿真 | 真机未单独验证 |
 | AEE/WDT panic 捕获（reason 4 + rc） | 已实现 | 离线仿真 | 真机未触发 AEE 事件复验 |
 
