@@ -27,7 +27,10 @@ one-shot boot_ticket (CRC-recomputed write-back) or honors FLAG_AUTO_BOOT, other
 redirects to notify_enter_fastboot (fail-closed);
 (b) reboot-fastboot/recovery set_nonrst2(2) dispatches EVT_ISSUE_TICKET;
 (c) the fastboot 'boot' command is registered and forwards EVT_FASTBOOT_BOOT
-with (dl_base, dl_size), then tails to the stock continue handler.
+with (dl_base, dl_size), then tails to the stock continue handler;
+(d) the gate allow path dispatches EVT_BOOT_BANNER(4) with the stock boot_mode;
+(e) download/flash/erase wrappers emit EVT_USB_STATUS(8), and the normal download
+usb_read call site is chunked for throttled progress events.
 
 All addresses are device-measured constants (see out/mt6991/stage1-findings.md).
 """
@@ -111,6 +114,10 @@ USB_EMIT_BIN = 0x2AA8            # shared UsbStatusArgs filler + EVT 8 dispatche
 USB_FLASH_WRAP_BIN = 0x2B50      # flash: guard + FLASHING/FLASH_OK telemetry
 USB_ERASE_WRAP_BIN = 0x2C20      # erase: guard + ERASING/FLASH_OK telemetry
 USB_DOWNLOAD_WRAP_BIN = 0x2CE0   # download: hex length parse + DOWNLOADING/OK/ERROR
+BANNER_DISPATCH_BIN = 0x2DF0     # EVT_BOOT_BANNER(4) dispatcher (boot_mode)
+USB_READ_CALL_BIN = 0xD274       # normal download path: bl usb_read
+USB_READ_ORIG_BIN = 0xE49C       # stock usb_read(buf, len)
+USB_READ_PROGRESS_BIN = 0x1D20   # chunked usb_read progress wrapper (guard tail free run)
 STRNCMP_BIN = 0x87594
 MEMCMP_BIN = STRNCMP_BIN
 LOGO_CALL_BIN = 0x6413C          # bl mt_disp_show_fastboot_logo(0x54)
@@ -550,6 +557,7 @@ def build_mt6991_gate_entry(
     alias: int = ALIAS,
     crc32_bin: int = CRC32_BIN,
     policy_off: int | None = None,
+    banner_bin: int = BANNER_DISPATCH_BIN,
 ) -> bytes:
     """Assemble the pre-notify POLICY/ticket gate at 0xD9840."""
     work_slot = normalize_slot(work_slot)
@@ -661,6 +669,7 @@ gate_fb_restore:
     b #{alias + NOTIFY_FB_BIN}
 
 gate_allow:
+    bl #{alias + banner_bin}             // EVT_BOOT_BANNER(4) before notify_boot_linux
     mov x0, x19
     mov x1, x20
     ldr x23, [sp, #0x30]
@@ -1812,6 +1821,152 @@ wd_done:
     return bytes(enc)
 
 
+def build_mt6991_banner_dispatch(
+    prof: Mapping[str, Any],
+    *,
+    alias: int = ALIAS,
+    entry_bin: int = BANNER_DISPATCH_BIN,
+    api_tbl_bin: int = API_TBL_BIN,
+) -> bytes:
+    """Dispatch EVT_BOOT_BANNER(4) with the stock boot_mode global as x4.
+
+    boot_mode lives at boot_reason_ptr+4 (matches stock getter bin@0x1A50C).
+    No-op when UI_STATE.loaded != 1 or the resident slot entry is absent.
+    """
+    s = _sym_va_map(prof, alias)
+    ui_state = s["ui_state"]
+    boot_mode = s["boot_reason_ptr"] + 4
+    api_tbl = alias + api_tbl_bin
+    src = f"""
+mt6991_boot_banner_dispatch:
+    stp x29, x30, [sp, #-0x30]!
+    mov x29, sp
+    adrp x9, #{boot_mode & ~0xFFF}
+    add x9, x9, #{boot_mode & 0xFFF}
+    ldr w4, [x9]
+    adrp x9, #{ui_state & ~0xFFF}
+    add x9, x9, #{ui_state & 0xFFF}
+    ldr w8, [x9, #0x00]
+    cmp w8, #1
+    b.ne bd_ret
+    ldr x10, [x9, #0x28]
+    cbz x10, bd_ret
+    ldr x0, [x9, #0x20]
+    cbz x0, bd_ret
+    ldr w1, [x9, #0x30]
+    adrp x2, #{api_tbl & ~0xFFF}
+    add x2, x2, #{api_tbl & 0xFFF}
+    mov w3, #4
+    blr x10
+bd_ret:
+    ldp x29, x30, [sp], #0x30
+    ret
+"""
+    enc, _cnt = _KS.asm(src, alias + entry_bin)
+    if enc is None:
+        raise RuntimeError("failed to assemble mt6991 boot banner dispatcher")
+    return bytes(enc)
+
+
+def build_mt6991_usb_read_progress(
+    prof: Mapping[str, Any],
+    *,
+    alias: int = ALIAS,
+    entry_bin: int = USB_READ_PROGRESS_BIN,
+    usb_read_bin: int = USB_READ_ORIG_BIN,
+    emit_bin: int = USB_EMIT_BIN,
+    chunk_bytes: int = 0x200000,
+    throttle_ms: int = 150,
+) -> bytes:
+    """Chunked usb_read wrapper that emits throttled EVT_USB_STATUS(1) progress.
+
+    ABI matches stock usb_read(buf, len) -> bytes read (negative on error).
+    The loop keeps all state in callee-saved registers and the stack; when
+    UI_STATE is not loaded it replays the original single usb_read call.
+    """
+    if chunk_bytes <= 0 or chunk_bytes > 0x200000 or chunk_bytes % 0x10000:
+        raise ValueError("usb_read chunk must be a positive multiple of 64 KiB up to 2 MiB")
+    s = _sym_va_map(prof, alias)
+    ui_state = s["ui_state"]
+    cur_time = s["current_time"]
+    chunk_imm = chunk_bytes
+    if chunk_imm & 0xFFFF == 0:
+        chunk_asm = f"movz w8, #{chunk_imm >> 16}, lsl #16"
+    else:
+        chunk_asm = f"movz w8, #{chunk_imm & 0xFFFF}"
+        chunk_asm += f"\n    movk w8, #{(chunk_imm >> 16) & 0xFFFF}, lsl #16"
+    src = f"""
+mt6991_usb_read_progress:
+    .word 0xD503233F                     // paciasp
+    stp x29, x30, [sp, #-0x60]!
+    mov x29, sp
+    stp x19, x20, [sp, #0x10]
+    stp x21, x22, [sp, #0x20]
+    stp x23, x24, [sp, #0x30]
+    mov x19, x0                          // buffer
+    mov w20, w1                          // total
+    mov w21, #0                          // done
+    adrp x9, #{ui_state & ~0xFFF}
+    add x9, x9, #{ui_state & 0xFFF}
+    ldr w8, [x9, #0x00]
+    cmp w8, #1
+    b.ne urp_single
+    bl #{cur_time}
+    mov w22, w0                          // start_ms
+    mov w23, w0                          // last_ui_ms
+    cbz w20, urp_done
+urp_loop:
+    cmp w21, w20
+    b.hs urp_done
+    sub w24, w20, w21
+    {chunk_asm}
+    cmp w24, w8
+    csel w24, w24, w8, lo
+    add x0, x19, x21
+    mov w1, w24
+    bl #{alias + usb_read_bin}
+    cmp w0, #0
+    b.le urp_out
+    add w21, w21, w0
+    cmp w0, w24
+    b.ne urp_done
+    cmp w21, w20
+    b.hs urp_done
+    bl #{cur_time}
+    sub w8, w0, w23
+    cmp w8, #{throttle_ms}
+    blo urp_loop
+    mov w24, w0
+    mov w23, w24
+    sub w5, w24, w22
+    mov w0, #1                           // USB_OP_DOWNLOADING
+    mov w1, w21
+    mov w2, w20
+    mov x3, #0
+    mov w4, #0
+    bl #{alias + emit_bin}
+    b urp_loop
+urp_single:
+    mov x0, x19
+    mov w1, w20
+    bl #{alias + usb_read_bin}
+    b urp_out
+urp_done:
+    mov w0, w21
+urp_out:
+    ldp x23, x24, [sp, #0x30]
+    ldp x21, x22, [sp, #0x20]
+    ldp x19, x20, [sp, #0x10]
+    ldp x29, x30, [sp], #0x60
+    .word 0xD50323BF                     // autiasp
+    ret
+"""
+    enc, _cnt = _KS.asm(src, alias + entry_bin)
+    if enc is None:
+        raise RuntimeError("failed to assemble mt6991 USB read progress wrapper")
+    return bytes(enc)
+
+
 def emit_mt6991_minimal_patches(
     prof: Mapping[str, Any],
     layout: SlotLayout,
@@ -1884,6 +2039,8 @@ def emit_mt6991_minimal_patches(
     usb_flash = build_mt6991_usb_flash_wrap(prof)
     usb_erase = build_mt6991_usb_erase_wrap(prof)
     usb_download = build_mt6991_usb_download_wrap(prof)
+    banner = build_mt6991_banner_dispatch(prof)
+    usb_progress = build_mt6991_usb_read_progress(prof)
 
     # Layout sanity: entries are packed in address order inside the 0xD9458..0xDA000 cave.
     assert CAVE_BIN + len(loader) <= GATE_ENTRY_BIN, (hex(CAVE_BIN + len(loader)), hex(GATE_ENTRY_BIN))
@@ -1902,8 +2059,11 @@ def emit_mt6991_minimal_patches(
     assert USB_ERASE_WRAP_BIN + len(usb_erase) <= USB_DOWNLOAD_WRAP_BIN, (
         hex(USB_ERASE_WRAP_BIN + len(usb_erase)), hex(USB_DOWNLOAD_WRAP_BIN)
     )
-    assert USB_DOWNLOAD_WRAP_BIN + len(usb_download) <= FBBOOT_REG_BIN, (
-        hex(USB_DOWNLOAD_WRAP_BIN + len(usb_download)), hex(FBBOOT_REG_BIN)
+    assert USB_DOWNLOAD_WRAP_BIN + len(usb_download) <= BANNER_DISPATCH_BIN, (
+        hex(USB_DOWNLOAD_WRAP_BIN + len(usb_download)), hex(BANNER_DISPATCH_BIN)
+    )
+    assert BANNER_DISPATCH_BIN + len(banner) <= FBBOOT_REG_BIN, (
+        hex(BANNER_DISPATCH_BIN + len(banner)), hex(FBBOOT_REG_BIN)
     )
     assert FETCH_ENTRY_BIN + len(fetch) <= API_TBL_BIN, (hex(FETCH_ENTRY_BIN + len(fetch)), hex(API_TBL_BIN))
     assert API_TBL_BIN + len(api) <= TICK_ENTRY_BIN, hex(API_TBL_BIN + len(api))
@@ -1927,6 +2087,12 @@ def emit_mt6991_minimal_patches(
     )
     assert GUARD_ENTRY_BIN + len(guard) <= 0x2000, (
         hex(GUARD_ENTRY_BIN + len(guard)), hex(0x2000)
+    )
+    assert GUARD_ENTRY_BIN + len(guard) <= USB_READ_PROGRESS_BIN, (
+        hex(GUARD_ENTRY_BIN + len(guard)), hex(USB_READ_PROGRESS_BIN)
+    )
+    assert USB_READ_PROGRESS_BIN + len(usb_progress) <= 0x2000, (
+        hex(USB_READ_PROGRESS_BIN + len(usb_progress)), hex(0x2000)
     )
     assert GATE_ENTRY_BIN + len(gate) <= FETCH_ENTRY_BIN, (
         hex(GATE_ENTRY_BIN + len(gate)), hex(FETCH_ENTRY_BIN)
@@ -1969,6 +2135,8 @@ def emit_mt6991_minimal_patches(
     usb_fl_reg_write = _enc_adr(1, USB_FLASH_REG_BIN, USB_FLASH_WRAP_BIN)
     usb_er_reg_expect = _enc_adr(1, USB_ERASE_REG_BIN, CMD_ERASE_BIN)
     usb_er_reg_write = _enc_adr(1, USB_ERASE_REG_BIN, USB_ERASE_WRAP_BIN)
+    usb_read_expect = _enc_bl(USB_READ_CALL_BIN, USB_READ_ORIG_BIN)
+    usb_read_write = _enc_bl(USB_READ_CALL_BIN, USB_READ_PROGRESS_BIN)
 
     if stock is not None:
         for name, off, blob in (
@@ -1997,6 +2165,8 @@ def emit_mt6991_minimal_patches(
             ("usb_flash_wrap", USB_FLASH_WRAP_BIN, usb_flash),
             ("usb_erase_wrap", USB_ERASE_WRAP_BIN, usb_erase),
             ("usb_download_wrap", USB_DOWNLOAD_WRAP_BIN, usb_download),
+            ("banner_dispatch", BANNER_DISPATCH_BIN, banner),
+            ("usb_read_progress", USB_READ_PROGRESS_BIN, usb_progress),
         ):
             seg = stock[0x200 + off : 0x200 + off + len(blob)]
             if seg != bytes(len(blob)):
@@ -2031,6 +2201,8 @@ def emit_mt6991_minimal_patches(
             raise ValueError("stock adr flash handler at 0xCA18 does not match expect_bytes")
         if stock[0x200 + USB_ERASE_REG_BIN : 0x200 + USB_ERASE_REG_BIN + 4] != usb_er_reg_expect:
             raise ValueError("stock adr erase handler at 0xCA34 does not match expect_bytes")
+        if stock[0x200 + USB_READ_CALL_BIN : 0x200 + USB_READ_CALL_BIN + 4] != usb_read_expect:
+            raise ValueError("stock bl usb_read at 0xD274 does not match expect_bytes")
 
     def cave_patch(name: str, off: int, blob: bytes, note: str) -> dict[str, str]:
         return {
@@ -2135,7 +2307,7 @@ def emit_mt6991_minimal_patches(
             "file": hex(GATE_HOOK_BIN + 0x200),
             "expect_bytes": gate_expect.hex(),
             "write_bytes": gate_write.hex(),
-            "note": "bl notify_boot_linux -> AEE/WDT + POLICY/ticket pre-notify gate",
+            "note": "bl notify_boot_linux -> AEE/WDT + POLICY/ticket + EVT_BOOT_BANNER gate",
         },
         cave_patch(
             "mt6991_prenotify_gate_entry",
@@ -2281,6 +2453,27 @@ def emit_mt6991_minimal_patches(
             usb_download,
             f"{len(usb_download)} B download wrapper (hex size + DOWNLOADING/OK/ERROR)",
         ),
+        {
+            "name": "mt6991_usb_read_hook",
+            "container": "lk",
+            "body_off": hex(USB_READ_CALL_BIN),
+            "file": hex(USB_READ_CALL_BIN + 0x200),
+            "expect_bytes": usb_read_expect.hex(),
+            "write_bytes": usb_read_write.hex(),
+            "note": "bl usb_read (normal download) -> chunked progress wrapper",
+        },
+        cave_patch(
+            "mt6991_usb_read_progress",
+            USB_READ_PROGRESS_BIN,
+            usb_progress,
+            f"{len(usb_progress)} B chunked usb_read progress wrapper (2 MiB, 150 ms throttle)",
+        ),
+        cave_patch(
+            "mt6991_boot_banner_dispatch",
+            BANNER_DISPATCH_BIN,
+            banner,
+            f"{len(banner)} B EVT_BOOT_BANNER(4) dispatcher (stock boot_mode)",
+        ),
     ] + (
         [
             {
@@ -2338,6 +2531,10 @@ __all__ = [
     "USB_FLASH_WRAP_BIN",
     "USB_ERASE_WRAP_BIN",
     "USB_DOWNLOAD_WRAP_BIN",
+    "BANNER_DISPATCH_BIN",
+    "USB_READ_CALL_BIN",
+    "USB_READ_ORIG_BIN",
+    "USB_READ_PROGRESS_BIN",
     "TICK_INTERVAL_MS",
     "LOGO_ENTRY_BIN",
     "VINIT_CALL_BIN",
@@ -2365,6 +2562,8 @@ __all__ = [
     "build_mt6991_usb_flash_wrap",
     "build_mt6991_usb_erase_wrap",
     "build_mt6991_usb_download_wrap",
+    "build_mt6991_banner_dispatch",
+    "build_mt6991_usb_read_progress",
     "GATE_HOOK_BIN",
     "GATE_ENTRY_BIN",
     "TICKET_HOOK_BIN",
