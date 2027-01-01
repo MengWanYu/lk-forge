@@ -9,7 +9,7 @@ work     = "lk_a"
 fallback = "lk_b"
 
 [features]
-write_guard = false
+write_guard = true
 
 [device]
 vendor = "oneplus"
