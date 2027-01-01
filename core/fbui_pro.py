@@ -75,6 +75,7 @@ from core.fbui_pro_parts import (
     resolve_fbui_symbols,
 )
 from core.bdevmap import BDEV_LAYOUT_Z8, BdevHookLayout, validate_bdev_hook_layout
+from core.fbui_remote import emit_remote_command_handler
 from core.logmap import LOG_LAYOUT_Z8, LogHeaderLayout, validate_log_header_layout
 from core.slot_policy import DEFAULT_WORK_SLOT, normalize_slot
 
@@ -111,6 +112,8 @@ def build_fbui_pro_module(
     bdev_layout: BdevHookLayout | None = None,
     mblock_align: int = 0x1000,
     defer_stage_map: bool = False,
+    expdb_ring_off: int = 0x7E00000,
+    expdb_ring_size: int = 0x200000,
 ) -> bytes:
     """Assemble the full PIC 8x16 ABL fbui + first-screen logo overlay + ticket handler.
 
@@ -164,6 +167,11 @@ def build_fbui_pro_module(
                 force_demo_dialog=force_demo_dialog,
                 stride_align_px=stride_align_px,
                 key_scheme=key_scheme,
+            ),
+            emit_remote_command_handler(
+                expdb_ring_off=expdb_ring_off,
+                expdb_ring_size=expdb_ring_size,
+                ui_ok_msg="UI:CLASSIC_OK",
             ),
             emit_uefi_launch(syms),
             emit_fb_boot(syms, work_slot, bdev_read_off=bdev_layout.read_off, bdev_read_block_off=bdev_layout.read_block_off, mblock_align=mblock_align, defer_stage_map=defer_stage_map),

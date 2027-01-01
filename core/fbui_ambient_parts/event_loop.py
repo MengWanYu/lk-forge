@@ -104,6 +104,8 @@ amb_vdn_done:
     b.eq evt_fastboot_boot
     cmp w3, #6                         // EVT_ISSUE_TICKET
     b.eq evt_issue_ticket
+    cmp w3, #7                         // EVT_REMOTE_CMD (host USB remote toolkit)
+    b.eq evt_remote_cmd
 
     // Validate display geometry via L1 API
     ldr x8, [x19, #{API_GD_PTR}]
