@@ -66,6 +66,16 @@ def slot_c_ui_ext_off_from_profile(prof: Mapping[str, Any]) -> int:
     return raw
 
 
+def slot_c_banner_top_pad_from_profile(prof: Mapping[str, Any]) -> int:
+    """Read [slot_c].banner_top_pad (default 0); fail-closed on bad values."""
+    raw = _slot_c_table(prof).get("banner_top_pad", 0)
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ValueError(f"[slot_c].banner_top_pad must be an int, got {raw!r}")
+    if raw < 0 or raw > 512:
+        raise ValueError(f"[slot_c].banner_top_pad must be in [0, 512], got {raw}")
+    return raw
+
+
 def _slot_c_gd_offsets(prof: Mapping[str, Any]) -> tuple[int, int, int, int]:
     """Read GraphicDevice field offsets from [slot_c] (legacy defaults)."""
     table = _slot_c_table(prof)
@@ -106,6 +116,7 @@ def slot_c_extra_defines(prof: Mapping[str, Any], *, style: str) -> list[str]:
     defines = [
         "SLOT_UI_VSCALE=1",
         "SLOT_AB_UI=1",
+        f"SLOT_BANNER_TOP_PAD={slot_c_banner_top_pad_from_profile(prof)}u",
         f"SLOT_UI_EXT_OFF=0x{slot_c_ui_ext_off_from_profile(prof):X}u",
         f"SLOT_EXPDB_RING_SIZE=0x{layout.expdb_ring_size:X}u",
         f"SLOT_STRIDE_ALIGN_PX={stride_align}u",
@@ -160,5 +171,6 @@ __all__ = [
     "build_slot_c_body",
     "slot_c_enabled",
     "slot_c_extra_defines",
+    "slot_c_banner_top_pad_from_profile",
     "slot_c_ui_ext_off_from_profile",
 ]

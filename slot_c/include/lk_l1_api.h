@@ -293,6 +293,11 @@ static inline uint32_t slot_key_power(const L1ApiTable *api) {
 #define SLOT_AB_UI                 0
 #endif
 
+/* Extra top inset for the EVT_BOOT_BANNER overlay (camera cutout clearance). */
+#ifndef SLOT_BANNER_TOP_PAD
+#define SLOT_BANNER_TOP_PAD        0u
+#endif
+
 typedef struct {
     uint32_t  ext_magic;
     uint32_t  size;

@@ -2695,11 +2695,13 @@ static __attribute__((noinline)) void amb_draw_list_row_fg(const AmbCtx *c, uint
         return;
     }
     if (r == 0u) {
-        amb_draw_icon_box(c, 90, 344, 68, 20, 0xFF182030u, 48u, 102u, wt);
-        amb_blit_sprite(c, AMB_SP_BACK_44, 124, 378);
+        int32_t cy = amb_vs(c, 378);
+        int32_t by = cy - 34;
+        amb_draw_icon_box(c, 90, by, 68, 20, 0xFF182030u, 48u, 102u, wt);
+        amb_blit_sprite(c, AMB_SP_BACK_44, 124, cy);
         amb_draw_text_vc(c, "\xE8\xBF\x94\xE5\x9B\x9E\xE5\xB7\xA5\xE5\x85\xB7\xE4\xB8\x8E\xE8\xAE\xBE\xE7\xBD\xAE",
-                         182, 378, AMB_FN_CFG_34B, amb_lerp_rgb_q8(0xFFE2EAF6u, 0xFFFFFFFFu, wt));
-        amb_draw_text_right(c, "ESC", (int32_t)c->fb.w - 94, 378, AMB_FN_MONO_22B, 0xFF6C7C98u);
+                         182, cy, AMB_FN_CFG_34B, amb_lerp_rgb_q8(0xFFE2EAF6u, 0xFFFFFFFFu, wt));
+        amb_draw_text_right(c, "ESC", (int32_t)c->fb.w - 94, cy, AMB_FN_MONO_22B, 0xFF6C7C98u);
         return;
     }
     uint32_t idx = r - 1u;
@@ -3234,11 +3236,12 @@ static uint32_t amb_on_boot_banner(const L1ApiTable *api, SlotUiExt *ext) {
         }
 
         /* 1. Top Open-Padlock Badge (squircle glass capsule @ y = 84) */
+        int32_t top_pad = (int32_t)SLOT_BANNER_TOP_PAD;
         if (show_lock) {
             int32_t bw = 96;
             int32_t bh = 96;
             int32_t bx = cx - bw / 2;
-            int32_t by = 84;
+            int32_t by = amb_vs(&ctx, 84) + top_pad;
             amb_box_rrect(&ctx, bx, by, bw, bh, 26, 0xFF0A0F1Du, 212u, 0xFFF59E0Bu, 140u, 2);
             if (has_amba) {
                 amb_blit_sprite(&ctx, AMB_SP_LOCK_54_OPEN, cx, by + bh / 2);
@@ -3251,7 +3254,7 @@ static uint32_t amb_on_boot_banner(const L1ApiTable *api, SlotUiExt *ext) {
 
         /* 2. Boot-Mode Floating Glass Pill */
         if (show_mode) {
-            int32_t py = show_lock ? 202 : 96;
+            int32_t py = (show_lock ? amb_vs(&ctx, 202) : amb_vs(&ctx, 96)) + top_pad;
             int32_t ph = 56;
             uint32_t mlen = 0u;
             while (mode_txt[mlen] != '\0') mlen++;
