@@ -116,6 +116,17 @@ from core.mt6991_patches import (
     GUARD_HOOK_BIN,
     GUARD_ENTRY_BIN,
     OEM_STG1_ENTRY_BIN,
+    CMD_DOWNLOAD_BIN,
+    CMD_FLASH_BIN,
+    CMD_ERASE_BIN,
+    GUARD_STUB_BIN,
+    USB_DOWNLOAD_REG_BIN,
+    USB_FLASH_REG_BIN,
+    USB_ERASE_REG_BIN,
+    USB_EMIT_BIN,
+    USB_FLASH_WRAP_BIN,
+    USB_ERASE_WRAP_BIN,
+    USB_DOWNLOAD_WRAP_BIN,
 )
 
 try:
@@ -155,6 +166,7 @@ STUB_KEY_PRESSED = 0x2997C
 PWR_SEQ_BIN = 0x1BA2A4
 BOOT_REASON_BIN = 0x1DC6D0   # stock get_boot_reason() global (profile boot_reason_ptr)
 RC_BASE_BIN = 0x203338       # ram_console {valid+0, wdt_status+4, exp_type+0xC}
+CURRENT_TIME_BIN = 0x147D0   # stock current_time() ms tick (profile current_time)
 STUB_BIO_OPEN_LABEL = 0x84318
 STUB_BIO_READ = 0x843AC
 STUB_BIO_WRITE = 0x84434
@@ -1004,8 +1016,112 @@ def run_guard_case(
     except Exception as exc:
         raise RuntimeError(f"guard unicorn error at PC=0x{uc.reg_read(UC_ARM64_REG_PC):X}: {exc}")
     st["w0"] = uc.reg_read(UC_ARM64_REG_X0) & 0xFFFFFFFF
+    st["w1"] = uc.reg_read(UC_ARM64_REG_X1) & 0xFFFFFFFF
     st["regs_ok"] = all(uc.reg_read(r) == v for r, v in guard_regs.items())
     st["pc"] = uc.reg_read(UC_ARM64_REG_PC)
+    return st
+
+
+USB_SLOT_STUB_VA = 0xFFFF0000B6000000
+USB_PART_VA = 0xFFFF0000B5000000
+USB_BUF_VA = 0xFFFF0000B4000000
+
+
+def _parse_usb_status(raw: bytes) -> dict:
+    magic, op, done, total, elapsed, reason = struct.unpack_from("<IIIIII", raw, 0)
+    part = raw[0x18:0x30].split(b"\x00", 1)[0].decode("latin1")
+    return {
+        "magic": magic, "op": op, "done": done, "total": total,
+        "elapsed": elapsed, "reason": reason, "part": part,
+    }
+
+
+def run_usb_case(
+    forged: bytes,
+    kind: str,
+    *,
+    arg: bytes,
+    length: int = 0x1000,
+    allow: bool = True,
+    reason: int = 0,
+    stock_ret: int = 1,
+):
+    """Emulate MT6991 download/flash/erase wrappers and their EVT_USB_STATUS(8) events."""
+    uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    uc.mem_map(ALIAS, MAP_SIZE)
+    uc.mem_write(ALIAS, forged[0x200:0x200 + MAP_SIZE])
+    uc.mem_map(STACK_VA, STACK_SIZE)
+    uc.mem_map(SENTINEL, 0x1000)
+    uc.mem_write(SENTINEL, bytes.fromhex("c0035fd6"))
+    uc.mem_map(USB_SLOT_STUB_VA, 0x1000)
+    uc.mem_write(USB_SLOT_STUB_VA, bytes.fromhex("c0035fd6"))
+    uc.mem_map(USB_PART_VA, 0x1000)
+    uc.mem_write(USB_PART_VA, arg + b"\x00")
+    uc.mem_map(USB_BUF_VA, 0x1000)
+    ui = bytearray(0x40)
+    struct.pack_into("<I", ui, 0x00, 1)
+    struct.pack_into("<Q", ui, 0x20, 0xFFFF0000A0000000)
+    struct.pack_into("<Q", ui, 0x28, USB_SLOT_STUB_VA)
+    struct.pack_into("<I", ui, 0x30, 0x1234)
+    uc.mem_write(ALIAS + UI_STATE_BIN, bytes(ui))
+    st = {
+        "guard": [], "stock": [], "events": [], "clock": 0,
+        "returned": False, "kind": kind,
+    }
+
+    def ret(uc, value: int):
+        uc.reg_write(UC_ARM64_REG_X0, value & 0xFFFFFFFFFFFFFFFF)
+        uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+
+    def hook(uc, address, size, _ud):
+        if address == SENTINEL:
+            st["returned"] = True
+            uc.emu_stop()
+            return
+        if address == ALIAS + GUARD_STUB_BIN:
+            st["guard"].append(_read_cstr(uc, uc.reg_read(UC_ARM64_REG_X0)))
+            uc.reg_write(UC_ARM64_REG_X0, 1 if allow else 0)
+            uc.reg_write(UC_ARM64_REG_X1, reason)
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+            return
+        if address == ALIAS + CURRENT_TIME_BIN:
+            st["clock"] += 250
+            ret(uc, st["clock"])
+            return
+        if address in (ALIAS + CMD_FLASH_BIN, ALIAS + CMD_ERASE_BIN, ALIAS + CMD_DOWNLOAD_BIN):
+            st["stock"].append((
+                address - ALIAS,
+                _read_cstr(uc, uc.reg_read(UC_ARM64_REG_X0)),
+                uc.reg_read(UC_ARM64_REG_X1),
+                uc.reg_read(UC_ARM64_REG_X2) & 0xFFFFFFFF,
+            ))
+            ret(uc, stock_ret)
+            return
+        if address == USB_SLOT_STUB_VA:
+            args_ptr = uc.reg_read(UC_ARM64_REG_X4)
+            raw = bytes(uc.mem_read(args_ptr, 0x30))
+            st["events"].append(_parse_usb_status(raw))
+            ret(uc, 1)
+            return
+
+    uc.hook_add(UC_HOOK_CODE, hook)
+    uc.reg_write(UC_ARM64_REG_SP, STACK_VA + STACK_SIZE - 0x1000)
+    uc.reg_write(UC_ARM64_REG_X30, SENTINEL)
+    uc.reg_write(UC_ARM64_REG_X0, USB_PART_VA)
+    uc.reg_write(UC_ARM64_REG_X1, USB_BUF_VA)
+    uc.reg_write(UC_ARM64_REG_X2, length)
+    entry = {
+        "flash": USB_FLASH_WRAP_BIN,
+        "erase": USB_ERASE_WRAP_BIN,
+        "download": USB_DOWNLOAD_WRAP_BIN,
+    }[kind]
+    try:
+        uc.emu_start(ALIAS + entry, 0, timeout=0, count=200000)
+    except Exception as exc:
+        raise RuntimeError(
+            f"usb {kind} unicorn error at PC=0x{uc.reg_read(UC_ARM64_REG_PC):X}: {exc}"
+        )
+    st["w0"] = uc.reg_read(UC_ARM64_REG_X0) & 0xFFFFFFFF
     return st
 
 
@@ -1713,45 +1829,130 @@ def main() -> int:
 
     # 42..48) write guard policy decisions
     g = run_guard_case(forged, "boot_a", policy=None)
-    passed = g["returned"] and g["regs_ok"] and g["w0"] == 1 and g["opens"] == []
-    print(f"  [{'PASS' if passed else 'FAIL'}] guard allows unprotected partition: w0={g['w0']} opens={g['opens']}")
+    passed = g["returned"] and g["regs_ok"] and g["w0"] == 1 and g["w1"] == 0 and g["opens"] == []
+    print(f"  [{'PASS' if passed else 'FAIL'}] guard allows unprotected partition: w0={g['w0']} reason={g['w1']} opens={g['opens']}")
     ok = ok and passed
 
     pol_protect = encode_policy(flags=FLAG_FALLBACK_RO | FLAG_PRELOADER_RO)
     g = run_guard_case(forged, "preloader", policy=pol_protect)
     passed = (
-        g["returned"] and g["regs_ok"] and g["w0"] == 0
+        g["returned"] and g["regs_ok"] and g["w0"] == 0 and g["w1"] == 2
         and g["opens"] == ["lk_a"] and g["closes"] == 1
         and g["reads"] == [(0xBF0000, 32)]
     )
-    print(f"  [{'PASS' if passed else 'FAIL'}] guard blocks preloader: w0={g['w0']} opens={g['opens']} reads={g['reads']}")
+    print(f"  [{'PASS' if passed else 'FAIL'}] guard blocks preloader: w0={g['w0']} reason={g['w1']} opens={g['opens']} reads={g['reads']}")
     ok = ok and passed
 
     g = run_guard_case(forged, "lk_b", policy=pol_protect)
-    passed = g["returned"] and g["regs_ok"] and g["w0"] == 0 and g["opens"] == ["lk_a"]
-    print(f"  [{'PASS' if passed else 'FAIL'}] guard blocks fallback lk_b: w0={g['w0']} opens={g['opens']}")
+    passed = g["returned"] and g["regs_ok"] and g["w0"] == 0 and g["w1"] == 1 and g["opens"] == ["lk_a"]
+    print(f"  [{'PASS' if passed else 'FAIL'}] guard blocks fallback lk_b: w0={g['w0']} reason={g['w1']} opens={g['opens']}")
     ok = ok and passed
 
     g = run_guard_case(forged, "lk_b", policy=encode_policy(flags=0))
-    passed = g["returned"] and g["regs_ok"] and g["w0"] == 1 and g["opens"] == ["lk_a"] and g["closes"] == 1
-    print(f"  [{'PASS' if passed else 'FAIL'}] guard allows fallback when POLICY bit clear: w0={g['w0']}")
+    passed = g["returned"] and g["regs_ok"] and g["w0"] == 1 and g["w1"] == 0 and g["opens"] == ["lk_a"] and g["closes"] == 1
+    print(f"  [{'PASS' if passed else 'FAIL'}] guard allows fallback when POLICY bit clear: w0={g['w0']} reason={g['w1']}")
     ok = ok and passed
 
     bad_crc = bytearray(pol_protect)
     bad_crc[0x1C] ^= 0xFF
     g = run_guard_case(forged, "preloader", policy=bytes(bad_crc))
-    passed = g["returned"] and g["regs_ok"] and g["w0"] == 0 and g["closes"] == 1
-    print(f"  [{'PASS' if passed else 'FAIL'}] guard fail-closed on bad POLICY CRC: w0={g['w0']}")
+    passed = g["returned"] and g["regs_ok"] and g["w0"] == 0 and g["w1"] == 3 and g["closes"] == 1
+    print(f"  [{'PASS' if passed else 'FAIL'}] guard fail-closed on bad POLICY CRC: w0={g['w0']} reason={g['w1']}")
     ok = ok and passed
 
     g = run_guard_case(forged, "preloader", policy=pol_protect, open_ok=False)
-    passed = g["returned"] and g["w0"] == 0 and g["opens"] == ["lk_a"] and g["reads"] == []
-    print(f"  [{'PASS' if passed else 'FAIL'}] guard fail-closed on bio_open failure: w0={g['w0']}")
+    passed = g["returned"] and g["w0"] == 0 and g["w1"] == 3 and g["opens"] == ["lk_a"] and g["reads"] == []
+    print(f"  [{'PASS' if passed else 'FAIL'}] guard fail-closed on bio_open failure: w0={g['w0']} reason={g['w1']}")
     ok = ok and passed
 
     g = run_guard_case(forged, "preloader", policy=pol_protect, read_len=0)
-    passed = g["returned"] and g["w0"] == 0 and g["closes"] == 1
-    print(f"  [{'PASS' if passed else 'FAIL'}] guard fail-closed on short POLICY read: w0={g['w0']}")
+    passed = g["returned"] and g["w0"] == 0 and g["w1"] == 3 and g["closes"] == 1
+    print(f"  [{'PASS' if passed else 'FAIL'}] guard fail-closed on short POLICY read: w0={g['w0']} reason={g['w1']}")
+    ok = ok and passed
+
+    # 48a) EVT_USB_STATUS telemetry wrappers: registration ADRs + PAC landing pads.
+    hook_ok = True
+    for site, want in (
+        (USB_DOWNLOAD_REG_BIN, USB_DOWNLOAD_WRAP_BIN),
+        (USB_FLASH_REG_BIN, USB_FLASH_WRAP_BIN),
+        (USB_ERASE_REG_BIN, USB_ERASE_WRAP_BIN),
+    ):
+        ins = next(iter(md.disasm(forged[0x200 + site:0x200 + site + 4], site)))
+        hook_ok = hook_ok and ins.mnemonic == "adr" and int(ins.op_str.split("#")[1], 16) == want
+    pac_ok = all(
+        forged[0x200 + off:0x200 + off + 4] == bytes.fromhex("3f2303d5")
+        for off in (USB_FLASH_WRAP_BIN, USB_ERASE_WRAP_BIN, USB_DOWNLOAD_WRAP_BIN)
+    )
+    passed = hook_ok and pac_ok
+    print(f"  [{'PASS' if passed else 'FAIL'}] USB telemetry wrappers: adr hooks={hook_ok} paciasp={pac_ok}")
+    ok = ok and passed
+
+    # 48b) flash allow: guard -> FLASHING(3) start -> stock -> FLASH_OK(5)
+    r = run_usb_case(forged, "flash", arg=b"boot_a", length=0x2000)
+    w1 = {"magic": 0x53425355, "op": 3, "done": 0, "total": 0x2000,
+          "elapsed": 0, "reason": 0, "part": "boot_a"}
+    w2 = {**w1, "op": 5, "done": 0x2000, "elapsed": 250}
+    passed = (
+        r["returned"] and r["w0"] == 1 and r["guard"] == ["boot_a"]
+        and r["events"] == [w1, w2]
+        and r["stock"] == [(CMD_FLASH_BIN, "boot_a", USB_BUF_VA, 0x2000)]
+    )
+    print(f"  [{'PASS' if passed else 'FAIL'}] USB flash allow events: guard={r['guard']} events={r['events']}")
+    ok = ok and passed
+
+    # 48c) flash denied: DENIED(6) with reason, stock handler still emits its FAIL.
+    r = run_usb_case(forged, "flash", arg=b"preloader", length=0x2000, allow=False, reason=2, stock_ret=0)
+    wd = {"magic": 0x53425355, "op": 6, "done": 0, "total": 0x2000,
+          "elapsed": 0, "reason": 2, "part": "preloader"}
+    passed = (
+        r["returned"] and r["w0"] == 0 and r["guard"] == ["preloader"]
+        and r["events"] == [wd] and r["stock"][0][0] == CMD_FLASH_BIN
+    )
+    print(f"  [{'PASS' if passed else 'FAIL'}] USB flash denied reason: events={r['events']}")
+    ok = ok and passed
+
+    # 48d) erase allow: ERASING(4) -> FLASH_OK(5); denied: DENIED(6) reason=1.
+    r = run_usb_case(forged, "erase", arg=b"lk_a")
+    we1 = {"magic": 0x53425355, "op": 4, "done": 0, "total": 0,
+           "elapsed": 0, "reason": 0, "part": "lk_a"}
+    we2 = {**we1, "op": 5, "elapsed": 250}
+    passed = (
+        r["returned"] and r["w0"] == 1 and r["guard"] == ["lk_a"]
+        and r["events"] == [we1, we2] and r["stock"][0][0] == CMD_ERASE_BIN
+    )
+    print(f"  [{'PASS' if passed else 'FAIL'}] USB erase allow events: events={r['events']}")
+    ok = ok and passed
+
+    r = run_usb_case(forged, "erase", arg=b"lk_b", allow=False, reason=1, stock_ret=0)
+    we_d = {"magic": 0x53425355, "op": 6, "done": 0, "total": 0,
+            "elapsed": 0, "reason": 1, "part": "lk_b"}
+    passed = r["returned"] and r["w0"] == 0 and r["events"] == [we_d]
+    print(f"  [{'PASS' if passed else 'FAIL'}] USB erase denied reason: events={r['events']}")
+    ok = ok and passed
+
+    # 48e) download hex size + start/OK; failure -> ERROR(7) reason=4.
+    r = run_usb_case(forged, "download", arg=b"0x1a2b", stock_ret=1)
+    wdl1 = {"magic": 0x53425355, "op": 1, "done": 0, "total": 0x1A2B,
+            "elapsed": 0, "reason": 0, "part": ""}
+    wdl2 = {**wdl1, "op": 2, "done": 0x1A2B, "elapsed": 250}
+    passed = (
+        r["returned"] and r["w0"] == 1 and r["guard"] == []
+        and r["events"] == [wdl1, wdl2]
+        and r["stock"][0][0] == CMD_DOWNLOAD_BIN and r["stock"][0][1] == "0x1a2b"
+    )
+    print(f"  [{'PASS' if passed else 'FAIL'}] USB download hex+OK: events={r['events']}")
+    ok = ok and passed
+
+    r = run_usb_case(forged, "download", arg=b"1000", stock_ret=1)
+    passed = r["returned"] and r["events"] and r["events"][0]["total"] == 0x1000
+    print(f"  [{'PASS' if passed else 'FAIL'}] USB download no-prefix hex: total={r['events'][0]['total'] if r['events'] else None}")
+    ok = ok and passed
+
+    r = run_usb_case(forged, "download", arg=b"0x2000", stock_ret=0)
+    werr = {"magic": 0x53425355, "op": 7, "done": 0, "total": 0x2000,
+            "elapsed": 250, "reason": 4, "part": ""}
+    passed = r["returned"] and r["w0"] == 0 and r["events"][-1] == werr
+    print(f"  [{'PASS' if passed else 'FAIL'}] USB download failure ERROR: events={r['events']}")
     ok = ok and passed
 
     # 49) oem stg1 handler landing pad and STG1RUN execution
