@@ -1446,14 +1446,8 @@ static __attribute__((noinline)) void amb_draw_debug_console(const AmbCtx *c, in
     amb_draw_text_right(c, "LOG_STORE \xC2\xB7 UART0", x1 - 30, y0 + 33, AMB_FN_MONO_22B, 0xFF70AEF4u);
 
     const char *buf = NULL;
-    if (c->api && c->api->log_buf_ptr) {
-#if defined(__aarch64__)
-        buf = *(const char *const *)(uintptr_t)c->api->log_buf_ptr;
-#else
-        buf = (const char *)(uintptr_t)c->api->log_buf_ptr;
-#endif
-    }
-    if (!buf) {
+    uint32_t max_len = 0u;
+    if (!abl_resolve_log_window(c->api, &buf, &max_len) || !buf || max_len == 0u) {
         amb_draw_text_vc(c, "(log_store unavailable)", x0 + 28, y0 + 100, AMB_FN_MONO_22B, 0xFF5C7AA2u);
         return;
     }
@@ -1462,10 +1456,10 @@ static __attribute__((noinline)) void amb_draw_debug_console(const AmbCtx *c, in
     uint32_t lens[9];
     uint32_t total = 0u;
     uint32_t i = 0u;
-    while (i < 32768u && buf[i] != '\0') {
-        while (i < 32768u && (buf[i] == '\r' || buf[i] == '\n')) i++;
+    while (i < max_len) {
+        while (i < max_len && (buf[i] == '\r' || buf[i] == '\n' || buf[i] == '\0')) i++;
         uint32_t start = i;
-        while (i < 32768u && buf[i] != '\0' && buf[i] != '\r' && buf[i] != '\n') i++;
+        while (i < max_len && buf[i] != '\0' && buf[i] != '\r' && buf[i] != '\n') i++;
         uint32_t ln = i - start;
         if (ln >= 4u && !abl_log_line_noisy(buf + start, ln)) {
             uint32_t slot = amb_umod32(total, 9u);
@@ -2084,6 +2078,18 @@ static __attribute__((noinline)) void amb_draw_handoff_screen(const AmbCtx *c, u
 }
 
 /* Dispatch non-reset handoff screen in active UI theme (Aurora if AMBA v2 cached, else Classic ABL). */
+static inline const SlotUiExt *amb_find_live_ext(const UiState *ui) {
+#if defined(LK_FORGE_RW_EXT)
+    /* v64: SlotUiExt lives in the loader's exclusive RW window [slot_base + 0x200000]. */
+    return (ui && ui->slot_base)
+        ? (const SlotUiExt *)((uintptr_t)ui->slot_base + LK_SLOT_RW_SCRATCH_OFF)
+        : NULL;
+#else
+    /* ARMv7 Y7s mirror places SlotUiExt ("LXE3") at ui_state + 0x80 inside the runtime page. */
+    return ui ? (const SlotUiExt *)((const uint8_t *)ui + 0x80u) : NULL;
+#endif
+}
+
 static void slot_draw_handoff_screen(const L1ApiTable *api, uint32_t kind, uint32_t dl_size, uint32_t stage) {
     if (!api) {
         return;
@@ -2101,8 +2107,7 @@ static void slot_draw_handoff_screen(const L1ApiTable *api, uint32_t kind, uint3
 
     if (ui && (ui->policy_flags & POLICY_FLAG_UI_CLASSIC) == 0u &&
         (ui->drawn & ABL_DRAWN_MODE_MASK) == 2u) {
-        /* Mirror places SlotUiExt ("LXE3") at ui_state + 0x80 inside the same runtime page */
-        const SlotUiExt *cand = (const SlotUiExt *)((const uint8_t *)ui + 0x80u);
+        const SlotUiExt *cand = amb_find_live_ext(ui);
         if (amb_ext_valid(cand) && cand->asset_state == 1u && cand->asset_cache != NULL) {
             AmbCtx ctx;
             if (amb_init_ctx(api, cand, &ctx)) {
@@ -2405,7 +2410,7 @@ static uint32_t amb_on_usb_status(const L1ApiTable *api, const UsbStatusArgs *st
     }
     if ((ui->policy_flags & POLICY_FLAG_UI_CLASSIC) == 0u &&
         (ui->drawn & ABL_DRAWN_MODE_MASK) == 2u) {
-        const SlotUiExt *ext = (const SlotUiExt *)((const uint8_t *)ui + 0x80u);
+        const SlotUiExt *ext = amb_find_live_ext(ui);
         if (amb_ext_valid(ext) && ext->asset_state == 1u && ext->asset_cache != NULL) {
             AmbCtx ctx;
             if (amb_init_ctx(api, ext, &ctx)) {

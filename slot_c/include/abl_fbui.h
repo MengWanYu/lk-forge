@@ -558,38 +558,75 @@ static uint32_t abl_log_line_color(const char *s, uint32_t n) {
     return ABL_COL_LOG_SAGE;
 }
 
+static int abl_resolve_log_window(const L1ApiTable *api, const char **out_buf, uint32_t *out_len) {
+    *out_buf = NULL;
+    *out_len = 0u;
+    if (!api || !api->log_buf_ptr) {
+        return 0;
+    }
+#if defined(__aarch64__)
+    const char *buf = *(const char *const *)(uintptr_t)api->log_buf_ptr;
+    if (!buf) {
+        return 0;
+    }
+    uint32_t max_len = 32768u;
+    if (api->log_hdr_ptr) {
+        const uint8_t *hdr = *(const uint8_t *const *)(uintptr_t)api->log_hdr_ptr;
+        if (hdr) {
+            uint32_t off_lk = *(const volatile uint32_t *)(hdr + 0x48u);
+            uint32_t sz_lk = *(const volatile uint32_t *)(hdr + 0x4Cu);
+            if (off_lk < 0x400000u && sz_lk > 0u && sz_lk <= 0x400000u) {
+                buf += off_lk;
+                if (sz_lk > 65536u) {
+                    buf += (sz_lk - 65536u);
+                    max_len = 65536u;
+                } else {
+                    max_len = sz_lk;
+                }
+            }
+        }
+    }
+    *out_buf = buf;
+    *out_len = max_len;
+    return 1;
+#else
+    const char *buf = (const char *)(uintptr_t)api->log_buf_ptr;
+    if (!buf) {
+        return 0;
+    }
+    *out_buf = buf;
+    *out_len = 32768u;
+    return 1;
+#endif
+}
+
 static void abl_draw_debug_log(const L1ApiTable *api, const AblFb *f) {
     if (!api || f->h < 1400u) {
         return;
     }
     const char *buf = NULL;
-    if (api->log_buf_ptr) {
-#if defined(__aarch64__)
-        buf = *(const char *const *)(uintptr_t)api->log_buf_ptr;
-#else
-        buf = (const char *)(uintptr_t)api->log_buf_ptr;
-#endif
-    }
+    uint32_t max_len = 0u;
+    (void)abl_resolve_log_window(api, &buf, &max_len);
     uint32_t box_w = (f->w > 48u) ? (f->w - 48u) : f->w;
     abl_fill_rect(f, 24u, 1124u, box_w, 2u, ABL_COL_RULE);
     abl_draw_ascii(f, 24u, 1192u, 2u, ABL_COL_SLATE, "LK BOOT DEBUG LOG");
 
-    if (!buf) {
+    if (!buf || max_len == 0u) {
         abl_draw_ascii(f, 24u, 1236u, 2u, ABL_COL_DIM, "(log_store unavailable)");
         return;
     }
 
-    /* Collect last 16 meaningful lines (skip key/usb/ddspam), bounded scan of 32 KiB */
+    /* Collect last 16 meaningful lines (skip key/usb/ddspam) */
     const char *lines[16];
     uint32_t lens[16];
     uint32_t total = 0u;
     uint32_t i = 0u;
-    while (i < 32768u && buf[i] != '\0') {
-        while (i < 32768u && (buf[i] == '\r' || buf[i] == '\n')) {
+    while (i < max_len) {
+        while (i < max_len && (buf[i] == '\r' || buf[i] == '\n' || buf[i] == '\0')) {
             i++;
         }
         uint32_t start = i;
-        while (i < 32768u && buf[i] != '\0' && buf[i] != '\r' && buf[i] != '\n') {
+        while (i < max_len && buf[i] != '\0' && buf[i] != '\r' && buf[i] != '\n') {
             i++;
         }
         uint32_t ln = i - start;
