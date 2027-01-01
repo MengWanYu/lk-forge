@@ -98,6 +98,19 @@ GETVAR_BODY_RESUME_BIN = 0xB7B4  # stock getvar body after the relocated prologu
 GETVAR_ENTRY_BIN = 0x1B30        # callback entry: generic partition-size:<name> fallback
 GUARD_HOOK_BIN = 0xD04C          # share writable-check stub 0xD048: mov w0,#1 -> b guard
 GUARD_ENTRY_BIN = 0x1C10         # Policy-aware write guard entry
+CMD_DOWNLOAD_BIN = 0xCAA4        # stock download: fastboot handler
+CMD_FLASH_BIN = 0xCB6C           # stock flash: fastboot handler
+CMD_ERASE_BIN = 0xCC70           # stock erase: fastboot handler
+GUARD_STUB_BIN = 0xD048          # stock writable-check stub (paciasp + hooked mov)
+USB_DOWNLOAD_REG_BIN = 0xC9FC    # adr x1, #0xCAA4 (download registration)
+USB_FLASH_REG_BIN = 0xCA18       # adr x1, #0xCB6C (flash registration)
+USB_ERASE_REG_BIN = 0xCA34       # adr x1, #0xCC70 (erase registration)
+# EVT_USB_STATUS telemetry lives in the verified .text zero run 0x2AA8..0x2F00
+# (same RX pages as the oem stg1 executor at 0x2788 and registration at 0x2F00).
+USB_EMIT_BIN = 0x2AA8            # shared UsbStatusArgs filler + EVT 8 dispatcher
+USB_FLASH_WRAP_BIN = 0x2B50      # flash: guard + FLASHING/FLASH_OK telemetry
+USB_ERASE_WRAP_BIN = 0x2C20      # erase: guard + ERASING/FLASH_OK telemetry
+USB_DOWNLOAD_WRAP_BIN = 0x2CE0   # download: hex length parse + DOWNLOADING/OK/ERROR
 STRNCMP_BIN = 0x87594
 MEMCMP_BIN = STRNCMP_BIN
 LOGO_CALL_BIN = 0x6413C          # bl mt_disp_show_fastboot_logo(0x54)
@@ -1294,6 +1307,16 @@ def _enc_b(src_bin: int, dst_bin: int) -> bytes:
     return struct.pack("<I", 0x14000000 | ((delta >> 2) & 0x03FFFFFF))
 
 
+def _enc_adr(rd: int, cur_bin: int, target_bin: int) -> bytes:
+    """Encode an AArch64 ADR (PC-relative address, +/-1 MiB)."""
+    imm = target_bin - cur_bin
+    if not (-(1 << 20) <= imm < (1 << 20)):
+        raise ValueError(f"ADR out of range: 0x{cur_bin:X} -> 0x{target_bin:X}")
+    imm_u = imm & 0x1FFFFF
+    word = 0x10000000 | ((imm_u & 3) << 29) | (((imm_u >> 2) & 0x7FFFF) << 5) | (rd & 31)
+    return struct.pack("<I", word)
+
+
 def build_mt6991_getvar_entry(
     prof: Mapping[str, Any],
     *,
@@ -1426,7 +1449,7 @@ mt6991_guard_entry:
 g_chk:
     adr x0, s_g_work
     bl #{bio_open}
-    cbz x0, g_block
+    cbz x0, g_deny_policy
     mov x20, x0
     add x1, sp, #0x30
     movz x2, #{(policy_off & 0xFFFF)}
@@ -1437,27 +1460,36 @@ g_chk:
     mov x0, x20
     bl #{bio_close}
     cmp x22, #32
-    b.ne g_block
+    b.ne g_deny_policy
     ldr x8, [sp, #0x30]
     movz x9, #0x4C50
     movk x9, #0x5943, lsl #16
     movk x9, #1, lsl #32
     cmp x8, x9
-    b.ne g_block
+    b.ne g_deny_policy
     add x0, sp, #0x30
     mov w1, #28
     bl #{alias + crc32_bin}
     ldr w8, [sp, #0x4C]
     cmp w0, w8
-    b.ne g_block
+    b.ne g_deny_policy
     ldr w8, [sp, #0x38]
     lsr w8, w8, w21
     tbz w8, #0, g_allow
-g_block:
+g_deny_bit:
     mov w0, #0
+    mov w1, #1
+    cmp w21, #9
+    b.ne g_done
+    mov w1, #2
+    b g_done
+g_deny_policy:
+    mov w0, #0
+    mov w1, #3
     b g_done
 g_allow:
     mov w0, #1
+    mov w1, #0
 g_done:
     ldp x21, x22, [sp, #0x20]
     ldp x19, x20, [sp, #0x10]
@@ -1472,6 +1504,311 @@ s_g_work: .asciz "{work_slot}"
     enc, _cnt = _KS.asm(src, alias + entry_bin)
     if enc is None:
         raise RuntimeError("failed to assemble mt6991 write guard")
+    return bytes(enc)
+
+
+def build_mt6991_usb_emit(
+    prof: Mapping[str, Any],
+    *,
+    alias: int = ALIAS,
+    entry_bin: int = USB_EMIT_BIN,
+    api_tbl_bin: int = API_TBL_BIN,
+) -> bytes:
+    """Assemble the shared EVT_USB_STATUS(8) sender.
+
+    ABI: w0=op, x1=done_bytes, w2=total_bytes, x3=part_name (nullable),
+    w4=reason, w5=elapsed_ms. Fills a 48 B UsbStatusArgs on the stack and
+    calls the resident slot entry as (slot_base, slot_len, &api, 8, args).
+    Does nothing when UI_STATE.loaded != 1 or the slot entry is absent.
+    """
+    s = _sym_va_map(prof, alias)
+    ui_state = s["ui_state"]
+    api_tbl = alias + api_tbl_bin
+    src = f"""
+mt6991_usb_emit:
+    stp x29, x30, [sp, #-0x40]!
+    mov x29, sp
+    add x9, sp, #0x10
+    movz w10, #0x5355
+    movk w10, #0x5342, lsl #16          // 0x53425355 ("USBS")
+    str w10, [x9, #0x00]
+    str w0, [x9, #0x04]
+    str w1, [x9, #0x08]
+    str w2, [x9, #0x0c]
+    str w5, [x9, #0x10]
+    str w4, [x9, #0x14]
+    stp xzr, xzr, [x9, #0x18]
+    str xzr, [x9, #0x28]
+    cbz x3, ue_dispatch
+    mov w10, #23
+    add x11, x9, #0x18
+ue_copy:
+    ldrb w12, [x3], #1
+    strb w12, [x11], #1
+    cbz w12, ue_dispatch
+    subs w10, w10, #1
+    b.ne ue_copy
+    strb wzr, [x11]
+ue_dispatch:
+    adrp x9, #{ui_state & ~0xFFF}
+    add x9, x9, #{ui_state & 0xFFF}
+    ldr w8, [x9, #0x00]
+    cmp w8, #1
+    b.ne ue_ret
+    ldr x10, [x9, #0x28]
+    cbz x10, ue_ret
+    ldr x0, [x9, #0x20]
+    cbz x0, ue_ret
+    ldr w1, [x9, #0x30]
+    adrp x2, #{api_tbl & ~0xFFF}
+    add x2, x2, #{api_tbl & 0xFFF}
+    mov w3, #8
+    add x4, sp, #0x10
+    blr x10
+ue_ret:
+    ldp x29, x30, [sp], #0x40
+    ret
+"""
+    enc, _cnt = _KS.asm(src, alias + entry_bin)
+    if enc is None:
+        raise RuntimeError("failed to assemble mt6991 USB status emitter")
+    return bytes(enc)
+
+
+def build_mt6991_usb_flash_wrap(
+    prof: Mapping[str, Any],
+    *,
+    alias: int = ALIAS,
+    entry_bin: int = USB_FLASH_WRAP_BIN,
+    guard_bin: int = GUARD_STUB_BIN,
+    emit_bin: int = USB_EMIT_BIN,
+    flash_bin: int = CMD_FLASH_BIN,
+) -> bytes:
+    """Wrap stock flash: handler with guard-denied and flash start/OK telemetry."""
+    s = _sym_va_map(prof, alias)
+    cur_time = s["current_time"]
+    src = f"""
+mt6991_usb_flash_wrap:
+    .word 0xD503233F                     // paciasp (BTI landing pad + sign)
+    stp x29, x30, [sp, #-0x50]!
+    mov x29, sp
+    stp x19, x20, [sp, #0x10]
+    stp x21, x22, [sp, #0x20]
+    str x23, [sp, #0x30]
+    mov x19, x0                          // part name
+    mov x20, x1                          // download buffer
+    mov w21, w2                          // length
+    bl #{alias + guard_bin}
+    cbnz w0, wf_allow
+    mov w4, w1                           // denial reason
+    mov w5, #0
+    mov w0, #6                           // USB_OP_DENIED
+    mov x1, #0
+    mov w2, w21
+    mov x3, x19
+    bl #{alias + emit_bin}
+    mov x0, x19
+    mov x1, x20
+    mov w2, w21
+    bl #{alias + flash_bin}
+    b wf_ret
+wf_allow:
+    bl #{cur_time}
+    mov w22, w0
+    mov w0, #3                           // USB_OP_FLASHING
+    mov x1, #0
+    mov w2, w21
+    mov x3, x19
+    mov w4, #0
+    mov w5, #0
+    bl #{alias + emit_bin}
+    mov x0, x19
+    mov x1, x20
+    mov w2, w21
+    bl #{alias + flash_bin}
+    mov w23, w0
+    bl #{cur_time}
+    sub w5, w0, w22
+    mov w0, #5                           // USB_OP_FLASH_OK
+    mov w1, w21
+    mov w2, w21
+    mov x3, x19
+    mov w4, #0
+    bl #{alias + emit_bin}
+    mov w0, w23
+wf_ret:
+    ldr x23, [sp, #0x30]
+    ldp x21, x22, [sp, #0x20]
+    ldp x19, x20, [sp, #0x10]
+    ldp x29, x30, [sp], #0x50
+    .word 0xD50323BF                     // autiasp
+    ret
+"""
+    enc, _cnt = _KS.asm(src, alias + entry_bin)
+    if enc is None:
+        raise RuntimeError("failed to assemble mt6991 USB flash wrapper")
+    return bytes(enc)
+
+
+def build_mt6991_usb_erase_wrap(
+    prof: Mapping[str, Any],
+    *,
+    alias: int = ALIAS,
+    entry_bin: int = USB_ERASE_WRAP_BIN,
+    guard_bin: int = GUARD_STUB_BIN,
+    emit_bin: int = USB_EMIT_BIN,
+    erase_bin: int = CMD_ERASE_BIN,
+) -> bytes:
+    """Wrap stock erase: handler with guard-denied and erase start/OK telemetry."""
+    s = _sym_va_map(prof, alias)
+    cur_time = s["current_time"]
+    src = f"""
+mt6991_usb_erase_wrap:
+    .word 0xD503233F                     // paciasp (BTI landing pad + sign)
+    stp x29, x30, [sp, #-0x50]!
+    mov x29, sp
+    stp x19, x20, [sp, #0x10]
+    stp x21, x22, [sp, #0x20]
+    mov x19, x0                          // part name
+    bl #{alias + guard_bin}
+    cbnz w0, we_allow
+    mov w4, w1                           // denial reason
+    mov w5, #0
+    mov w0, #6                           // USB_OP_DENIED
+    mov x1, #0
+    mov x2, #0
+    mov x3, x19
+    bl #{alias + emit_bin}
+    mov x0, x19
+    bl #{alias + erase_bin}
+    b we_ret
+we_allow:
+    bl #{cur_time}
+    mov w20, w0
+    mov w0, #4                           // USB_OP_ERASING
+    mov x1, #0
+    mov x2, #0
+    mov x3, x19
+    mov w4, #0
+    mov w5, #0
+    bl #{alias + emit_bin}
+    mov x0, x19
+    bl #{alias + erase_bin}
+    mov w21, w0
+    bl #{cur_time}
+    sub w5, w0, w20
+    mov w0, #5                           // USB_OP_FLASH_OK (total=0, erase done)
+    mov x1, #0
+    mov x2, #0
+    mov x3, x19
+    mov w4, #0
+    bl #{alias + emit_bin}
+    mov w0, w21
+we_ret:
+    ldp x21, x22, [sp, #0x20]
+    ldp x19, x20, [sp, #0x10]
+    ldp x29, x30, [sp], #0x50
+    .word 0xD50323BF                     // autiasp
+    ret
+"""
+    enc, _cnt = _KS.asm(src, alias + entry_bin)
+    if enc is None:
+        raise RuntimeError("failed to assemble mt6991 USB erase wrapper")
+    return bytes(enc)
+
+
+def build_mt6991_usb_download_wrap(
+    prof: Mapping[str, Any],
+    *,
+    alias: int = ALIAS,
+    entry_bin: int = USB_DOWNLOAD_WRAP_BIN,
+    emit_bin: int = USB_EMIT_BIN,
+    download_bin: int = CMD_DOWNLOAD_BIN,
+) -> bytes:
+    """Wrap stock download: handler with hex length parse and start/OK/ERROR telemetry."""
+    s = _sym_va_map(prof, alias)
+    cur_time = s["current_time"]
+    src = f"""
+mt6991_usb_download_wrap:
+    .word 0xD503233F                     // paciasp (BTI landing pad + sign)
+    stp x29, x30, [sp, #-0x50]!
+    mov x29, sp
+    stp x19, x20, [sp, #0x10]
+    stp x21, x22, [sp, #0x20]
+    mov x19, x0                          // original arg string
+    mov x9, x0
+    mov w20, #0                          // parsed total bytes
+    cbz x9, wd_parsed
+    ldrb w8, [x9]
+    cmp w8, #0x30                        // optional 0x prefix
+    b.ne wd_loop
+    ldrb w10, [x9, #1]
+    cmp w10, #0x78
+    b.eq wd_skip
+    cmp w10, #0x58
+    b.ne wd_loop
+wd_skip:
+    add x9, x9, #2
+wd_loop:
+    ldrb w8, [x9], #1
+    cmp w8, #0x30
+    b.lo wd_parsed
+    cmp w8, #0x39
+    b.ls wd_dec
+    orr w8, w8, #0x20
+    cmp w8, #0x61
+    b.lo wd_parsed
+    cmp w8, #0x66
+    b.hi wd_parsed
+    sub w8, w8, #0x57
+    b wd_acc
+wd_dec:
+    sub w8, w8, #0x30
+wd_acc:
+    lsl w20, w20, #4
+    orr w20, w20, w8
+    b wd_loop
+wd_parsed:
+    bl #{cur_time}
+    mov w21, w0
+    mov w0, #1                           // USB_OP_DOWNLOADING
+    mov x1, #0
+    mov w2, w20
+    mov x3, #0
+    mov w4, #0
+    mov w5, #0
+    bl #{alias + emit_bin}
+    mov x0, x19
+    bl #{alias + download_bin}
+    mov w22, w0
+    bl #{cur_time}
+    sub w5, w0, w21
+    tbz w22, #0, wd_err
+    mov w0, #2                           // USB_OP_DOWNLOAD_OK
+    mov w1, w20
+    mov w2, w20
+    mov x3, #0
+    mov w4, #0
+    bl #{alias + emit_bin}
+    b wd_done
+wd_err:
+    mov w0, #7                           // USB_OP_ERROR
+    mov x1, #0
+    mov w2, w20
+    mov x3, #0
+    mov w4, #4                           // USB_REASON_IO_ERROR
+    bl #{alias + emit_bin}
+wd_done:
+    mov w0, w22
+    ldp x21, x22, [sp, #0x20]
+    ldp x19, x20, [sp, #0x10]
+    ldp x29, x30, [sp], #0x50
+    .word 0xD50323BF                     // autiasp
+    ret
+"""
+    enc, _cnt = _KS.asm(src, alias + entry_bin)
+    if enc is None:
+        raise RuntimeError("failed to assemble mt6991 USB download wrapper")
     return bytes(enc)
 
 
@@ -1543,6 +1880,10 @@ def emit_mt6991_minimal_patches(
         if wg
         else b""
     )
+    usb_emit = build_mt6991_usb_emit(prof)
+    usb_flash = build_mt6991_usb_flash_wrap(prof)
+    usb_erase = build_mt6991_usb_erase_wrap(prof)
+    usb_download = build_mt6991_usb_download_wrap(prof)
 
     # Layout sanity: entries are packed in address order inside the 0xD9458..0xDA000 cave.
     assert CAVE_BIN + len(loader) <= GATE_ENTRY_BIN, (hex(CAVE_BIN + len(loader)), hex(GATE_ENTRY_BIN))
@@ -1551,6 +1892,18 @@ def emit_mt6991_minimal_patches(
     )
     assert FBBOOT_REG_BIN + len(fbboot_reg) <= OEM_STG1_CAVE_END, (
         hex(FBBOOT_REG_BIN + len(fbboot_reg)), hex(OEM_STG1_CAVE_END)
+    )
+    assert USB_EMIT_BIN + len(usb_emit) <= USB_FLASH_WRAP_BIN, (
+        hex(USB_EMIT_BIN + len(usb_emit)), hex(USB_FLASH_WRAP_BIN)
+    )
+    assert USB_FLASH_WRAP_BIN + len(usb_flash) <= USB_ERASE_WRAP_BIN, (
+        hex(USB_FLASH_WRAP_BIN + len(usb_flash)), hex(USB_ERASE_WRAP_BIN)
+    )
+    assert USB_ERASE_WRAP_BIN + len(usb_erase) <= USB_DOWNLOAD_WRAP_BIN, (
+        hex(USB_ERASE_WRAP_BIN + len(usb_erase)), hex(USB_DOWNLOAD_WRAP_BIN)
+    )
+    assert USB_DOWNLOAD_WRAP_BIN + len(usb_download) <= FBBOOT_REG_BIN, (
+        hex(USB_DOWNLOAD_WRAP_BIN + len(usb_download)), hex(FBBOOT_REG_BIN)
     )
     assert FETCH_ENTRY_BIN + len(fetch) <= API_TBL_BIN, (hex(FETCH_ENTRY_BIN + len(fetch)), hex(API_TBL_BIN))
     assert API_TBL_BIN + len(api) <= TICK_ENTRY_BIN, hex(API_TBL_BIN + len(api))
@@ -1610,6 +1963,12 @@ def emit_mt6991_minimal_patches(
     getvar_write = bytes.fromhex("5f2403d5") + _enc_b(GETVAR_BODY_BIN, GETVAR_ENTRY_BIN)
     guard_expect = bytes.fromhex("20008052")  # mov w0,#1
     guard_write = _enc_b(GUARD_HOOK_BIN, GUARD_ENTRY_BIN)
+    usb_dl_reg_expect = _enc_adr(1, USB_DOWNLOAD_REG_BIN, CMD_DOWNLOAD_BIN)
+    usb_dl_reg_write = _enc_adr(1, USB_DOWNLOAD_REG_BIN, USB_DOWNLOAD_WRAP_BIN)
+    usb_fl_reg_expect = _enc_adr(1, USB_FLASH_REG_BIN, CMD_FLASH_BIN)
+    usb_fl_reg_write = _enc_adr(1, USB_FLASH_REG_BIN, USB_FLASH_WRAP_BIN)
+    usb_er_reg_expect = _enc_adr(1, USB_ERASE_REG_BIN, CMD_ERASE_BIN)
+    usb_er_reg_write = _enc_adr(1, USB_ERASE_REG_BIN, USB_ERASE_WRAP_BIN)
 
     if stock is not None:
         for name, off, blob in (
@@ -1634,6 +1993,10 @@ def emit_mt6991_minimal_patches(
             ("fetch_publish_entry", FETCH_PUBLISH_ENTRY_BIN, fetch_publish),
             ("getvar_entry", GETVAR_ENTRY_BIN, getvar),
             ("guard_entry", GUARD_ENTRY_BIN, guard),
+            ("usb_emit", USB_EMIT_BIN, usb_emit),
+            ("usb_flash_wrap", USB_FLASH_WRAP_BIN, usb_flash),
+            ("usb_erase_wrap", USB_ERASE_WRAP_BIN, usb_erase),
+            ("usb_download_wrap", USB_DOWNLOAD_WRAP_BIN, usb_download),
         ):
             seg = stock[0x200 + off : 0x200 + off + len(blob)]
             if seg != bytes(len(blob)):
@@ -1662,6 +2025,12 @@ def emit_mt6991_minimal_patches(
             raise ValueError("stock getvar handler prologue at 0xB7AC does not match paciasp/sub")
         if wg and stock[0x200 + GUARD_HOOK_BIN : 0x200 + GUARD_HOOK_BIN + 4] != guard_expect:
             raise ValueError("stock writable-check stub at 0xD04C does not match mov w0,#1")
+        if stock[0x200 + USB_DOWNLOAD_REG_BIN : 0x200 + USB_DOWNLOAD_REG_BIN + 4] != usb_dl_reg_expect:
+            raise ValueError("stock adr download handler at 0xC9FC does not match expect_bytes")
+        if stock[0x200 + USB_FLASH_REG_BIN : 0x200 + USB_FLASH_REG_BIN + 4] != usb_fl_reg_expect:
+            raise ValueError("stock adr flash handler at 0xCA18 does not match expect_bytes")
+        if stock[0x200 + USB_ERASE_REG_BIN : 0x200 + USB_ERASE_REG_BIN + 4] != usb_er_reg_expect:
+            raise ValueError("stock adr erase handler at 0xCA34 does not match expect_bytes")
 
     def cave_patch(name: str, off: int, blob: bytes, note: str) -> dict[str, str]:
         return {
@@ -1861,6 +2230,57 @@ def emit_mt6991_minimal_patches(
             getvar,
             f"{len(getvar)} B generic partition-size:<name> getvar via bio_open/bio_close",
         ),
+        {
+            "name": "mt6991_usb_download_reg_hook",
+            "container": "lk",
+            "body_off": hex(USB_DOWNLOAD_REG_BIN),
+            "file": hex(USB_DOWNLOAD_REG_BIN + 0x200),
+            "expect_bytes": usb_dl_reg_expect.hex(),
+            "write_bytes": usb_dl_reg_write.hex(),
+            "note": "adr download handler -> EVT_USB_STATUS download wrapper",
+        },
+        {
+            "name": "mt6991_usb_flash_reg_hook",
+            "container": "lk",
+            "body_off": hex(USB_FLASH_REG_BIN),
+            "file": hex(USB_FLASH_REG_BIN + 0x200),
+            "expect_bytes": usb_fl_reg_expect.hex(),
+            "write_bytes": usb_fl_reg_write.hex(),
+            "note": "adr flash handler -> EVT_USB_STATUS flash wrapper",
+        },
+        {
+            "name": "mt6991_usb_erase_reg_hook",
+            "container": "lk",
+            "body_off": hex(USB_ERASE_REG_BIN),
+            "file": hex(USB_ERASE_REG_BIN + 0x200),
+            "expect_bytes": usb_er_reg_expect.hex(),
+            "write_bytes": usb_er_reg_write.hex(),
+            "note": "adr erase handler -> EVT_USB_STATUS erase wrapper",
+        },
+        cave_patch(
+            "mt6991_usb_emit",
+            USB_EMIT_BIN,
+            usb_emit,
+            f"{len(usb_emit)} B shared EVT_USB_STATUS(8) sender (48 B USBS args)",
+        ),
+        cave_patch(
+            "mt6991_usb_flash_wrap",
+            USB_FLASH_WRAP_BIN,
+            usb_flash,
+            f"{len(usb_flash)} B flash wrapper (guard deny + FLASHING/FLASH_OK)",
+        ),
+        cave_patch(
+            "mt6991_usb_erase_wrap",
+            USB_ERASE_WRAP_BIN,
+            usb_erase,
+            f"{len(usb_erase)} B erase wrapper (guard deny + ERASING/FLASH_OK)",
+        ),
+        cave_patch(
+            "mt6991_usb_download_wrap",
+            USB_DOWNLOAD_WRAP_BIN,
+            usb_download,
+            f"{len(usb_download)} B download wrapper (hex size + DOWNLOADING/OK/ERROR)",
+        ),
     ] + (
         [
             {
@@ -1907,6 +2327,17 @@ __all__ = [
     "GETVAR_BODY_RESUME_BIN",
     "GUARD_HOOK_BIN",
     "GUARD_ENTRY_BIN",
+    "CMD_DOWNLOAD_BIN",
+    "CMD_FLASH_BIN",
+    "CMD_ERASE_BIN",
+    "GUARD_STUB_BIN",
+    "USB_DOWNLOAD_REG_BIN",
+    "USB_FLASH_REG_BIN",
+    "USB_ERASE_REG_BIN",
+    "USB_EMIT_BIN",
+    "USB_FLASH_WRAP_BIN",
+    "USB_ERASE_WRAP_BIN",
+    "USB_DOWNLOAD_WRAP_BIN",
     "TICK_INTERVAL_MS",
     "LOGO_ENTRY_BIN",
     "VINIT_CALL_BIN",
@@ -1930,6 +2361,10 @@ __all__ = [
     "build_mt6991_fetch_publish_entry",
     "build_mt6991_getvar_entry",
     "build_mt6991_write_guard",
+    "build_mt6991_usb_emit",
+    "build_mt6991_usb_flash_wrap",
+    "build_mt6991_usb_erase_wrap",
+    "build_mt6991_usb_download_wrap",
     "GATE_HOOK_BIN",
     "GATE_ENTRY_BIN",
     "TICKET_HOOK_BIN",
