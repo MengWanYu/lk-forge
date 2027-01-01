@@ -108,12 +108,14 @@ from core.mt6991_patches import (
     NOTIFY_BOOT_LINUX_ENTRY_BIN,
     FASTBOOT_CONTINUE_STATE_BIN,
     FASTBOOT_SEND_BIN,
+    FASTBOOT_OKAY_BIN,
     FASTBOOT_FAIL_BIN,
     CRC32_BIN,
     WDT_PET_BIN,
     WDT_SETLEN_BIN,
     GUARD_HOOK_BIN,
     GUARD_ENTRY_BIN,
+    OEM_STG1_ENTRY_BIN,
 )
 
 try:
@@ -989,6 +991,116 @@ def run_guard_case(
     return st
 
 
+STG1_DL_VA = 0xFFFF0000B4000000
+STG1_ARG_VA = 0xFFFF0000B5000000
+
+
+def run_stg1_case(
+    forged: bytes,
+    arg: str,
+    *,
+    payload: bytes | None = None,
+    payload_size: int = 0x4000,
+    mapping: str = "page",
+):
+    """Emulate oem stg1 q/r handler with synthesized TTBR1 tables and payload stub."""
+    if payload is None:
+        ks = Ks(KS_ARCH_ARM64, KS_MODE_LITTLE_ENDIAN)
+        enc, _ = ks.asm("mov w0, #0\nret", 0)
+        payload = b"STG1RUN\x00" + bytes(enc)
+    uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    uc.mem_map(ALIAS, MAP_SIZE)
+    uc.mem_write(ALIAS, forged[0x200:0x200 + MAP_SIZE])
+    uc.mem_map(PT_VA, PT_SIZE)
+    uc.mem_map(STACK_VA, STACK_SIZE)
+    uc.mem_map(SENTINEL, 0x1000)
+    uc.mem_write(SENTINEL, bytes.fromhex("c0035fd6"))
+    uc.mem_map(STG1_DL_VA, 0x10000)
+    uc.mem_write(STG1_DL_VA, payload.ljust(0x10000, b"\x00"))
+    uc.mem_map(STG1_ARG_VA, 0x1000)
+    uc.mem_write(STG1_ARG_VA, arg.encode("ascii") + b"\x00")
+
+    # Build TTBR1 tables at PT_VA for STG1_DL_VA
+    for lvl in range(3):
+        idx = (STG1_DL_VA >> SHIFTS[lvl]) & 0x1FF
+        nxt = (PT_PHYS + (lvl + 1) * 0x1000) | 3
+        uc.mem_write(PT_VA + lvl * 0x1000 + idx * 8, struct.pack("<Q", nxt))
+    pte_addr = None
+    if mapping == "block":
+        l2_idx = (STG1_DL_VA >> SHIFTS[2]) & 0x1FF
+        pte_addr = PT_VA + 2 * 0x1000 + l2_idx * 8
+        uc.mem_write(pte_addr, struct.pack("<Q", BLOCK_BEFORE))
+    elif mapping == "page":
+        for k in range(4):
+            idx = ((STG1_DL_VA >> 12) + k) & 0x1FF
+            uc.mem_write(PT_VA + 3 * 0x1000 + idx * 8, struct.pack("<Q", PAGE_BEFORE))
+        l3_idx = (STG1_DL_VA >> 12) & 0x1FF
+        pte_addr = PT_VA + 3 * 0x1000 + l3_idx * 8
+    else:
+        raise ValueError(mapping)
+    uc.reg_write(UC_ARM64_REG_TTBR1_EL1, TTBR1_VAL)
+
+    md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+    sys_addrs = set()
+    tcr_addr = None
+    code = forged[0x200 + OEM_STG1_ENTRY_BIN:0x200 + OEM_STG1_ENTRY_BIN + 0x280]
+    for ins in md.disasm(code, ALIAS + OEM_STG1_ENTRY_BIN):
+        if ins.mnemonic in ("dc", "dsb", "dmb", "isb", "tlbi", "ic"):
+            sys_addrs.add(ins.address)
+        if ins.mnemonic == "mrs" and "tcr_el1" in ins.op_str:
+            tcr_addr = ins.address
+    st = {
+        "okay": [], "fail": [], "returned": False, "payload_ran": False,
+        "pte_running": None, "pte_after": None,
+    }
+
+    def ret(uc, value: int):
+        uc.reg_write(UC_ARM64_REG_X0, value & 0xFFFFFFFFFFFFFFFF)
+        uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+
+    def hook(uc, address, size, _ud):
+        if address == SENTINEL:
+            st["returned"] = True
+            st["pte_after"] = struct.unpack_from(
+                "<Q", bytes(uc.mem_read(pte_addr, 8)), 0
+            )[0]
+            uc.emu_stop()
+            return
+        if address == ALIAS + FASTBOOT_OKAY_BIN:
+            st["okay"].append(_read_cstr(uc, uc.reg_read(UC_ARM64_REG_X0)))
+            ret(uc, 0)
+            return
+        if address == ALIAS + FASTBOOT_FAIL_BIN:
+            st["fail"].append(_read_cstr(uc, uc.reg_read(UC_ARM64_REG_X0)))
+            ret(uc, 0)
+            return
+        if address == STG1_DL_VA + 8:
+            st["payload_ran"] = True
+            st["pte_running"] = struct.unpack_from(
+                "<Q", bytes(uc.mem_read(pte_addr, 8)), 0
+            )[0]
+            return
+        if address == tcr_addr:
+            uc.reg_write(UC_ARM64_REG_X2, TCR_VAL)
+            uc.reg_write(UC_ARM64_REG_PC, address + 4)
+            return
+        if address in sys_addrs:
+            uc.reg_write(UC_ARM64_REG_PC, address + 4)
+            return
+
+    uc.hook_add(UC_HOOK_CODE, hook)
+    uc.reg_write(UC_ARM64_REG_SP, STACK_VA + STACK_SIZE - 0x1000)
+    uc.reg_write(UC_ARM64_REG_X30, SENTINEL)
+    uc.reg_write(UC_ARM64_REG_X0, STG1_ARG_VA)
+    uc.reg_write(UC_ARM64_REG_X1, STG1_DL_VA)
+    uc.reg_write(UC_ARM64_REG_X2, payload_size)
+    try:
+        uc.emu_start(ALIAS + OEM_STG1_ENTRY_BIN, 0, timeout=0, count=500000)
+    except Exception as exc:
+        raise RuntimeError(f"stg1 unicorn error at PC=0x{uc.reg_read(UC_ARM64_REG_PC):X}: {exc}")
+    return st
+
+
 def main() -> int:
     base_path = find_base()
     if base_path is None:
@@ -1449,7 +1561,8 @@ def main() -> int:
     want0 = ("orig", 0x4141, 1, 1)
     want1 = ("boot", ALIAS + FBBOOT_DISP_BIN, 1, 0)
     want2 = ("fetch:", ALIAS + FETCH_ENTRY_BIN, 1, 0)
-    passed = r["returned"] and r["calls"] == [want0, want1, want2]
+    want3 = ("oem stg1", ALIAS + OEM_STG1_ENTRY_BIN, 1, 0)
+    passed = r["returned"] and r["calls"] == [want0, want1, want2, want3]
     print(f"  [{'PASS' if passed else 'FAIL'}] fastboot register trampoline: calls={r['calls']}")
     ok = ok and passed
 
@@ -1563,6 +1676,45 @@ def main() -> int:
     g = run_guard_case(forged, "preloader", policy=pol_protect, read_len=0)
     passed = g["returned"] and g["w0"] == 0 and g["closes"] == 1
     print(f"  [{'PASS' if passed else 'FAIL'}] guard fail-closed on short POLICY read: w0={g['w0']}")
+    ok = ok and passed
+
+    # 49) oem stg1 handler landing pad and STG1RUN execution
+    stg1_bti = forged[0x200 + OEM_STG1_ENTRY_BIN:0x200 + OEM_STG1_ENTRY_BIN + 4] == bytes.fromhex("5f2403d5")
+    s = run_stg1_case(forged, "q")
+    passed = stg1_bti and s["returned"] and s["okay"] == [""] and s["fail"] == [] and not s["payload_ran"]
+    print(f"  [{'PASS' if passed else 'FAIL'}] oem stg1 BTI + query: bti={stg1_bti} okay={s['okay']} fail={s['fail']}")
+    ok = ok and passed
+
+    s = run_stg1_case(forged, "r")
+    passed = (
+        s["returned"] and s["payload_ran"] and s["okay"] == [""] and s["fail"] == []
+        and s["pte_running"] == PAGE_AFTER and s["pte_after"] == PAGE_BEFORE
+    )
+    print(
+        f"  [{'PASS' if passed else 'FAIL'}] oem stg1 runs page-mapped STG1RUN: "
+        f"pte_running=0x{s['pte_running'] or 0:X} pte_after=0x{s['pte_after'] or 0:X}"
+    )
+    ok = ok and passed
+
+    s = run_stg1_case(forged, "r", mapping="block")
+    passed = (
+        s["returned"] and s["payload_ran"] and s["okay"] == [""] and s["fail"] == []
+        and s["pte_running"] == BLOCK_AFTER and s["pte_after"] == BLOCK_BEFORE
+    )
+    print(
+        f"  [{'PASS' if passed else 'FAIL'}] oem stg1 runs block-mapped STG1RUN: "
+        f"pte_running=0x{s['pte_running'] or 0:X} pte_after=0x{s['pte_after'] or 0:X}"
+    )
+    ok = ok and passed
+
+    s = run_stg1_case(forged, "r", payload=b"BADMAGIC" + b"\x00" * 0x4000)
+    passed = s["returned"] and s["fail"] == ["stg1: bad"] and not s["payload_ran"] and s["pte_after"] == PAGE_BEFORE
+    print(f"  [{'PASS' if passed else 'FAIL'}] oem stg1 rejects bad magic: fail={s['fail']}")
+    ok = ok and passed
+
+    s = run_stg1_case(forged, "x")
+    passed = s["returned"] and s["fail"] == ["stg1: bad"] and not s["payload_ran"]
+    print(f"  [{'PASS' if passed else 'FAIL'}] oem stg1 rejects bad argument: fail={s['fail']}")
     ok = ok and passed
 
     print("MT6991 LOADER EMU:", "PASS" if ok else "FAIL")
