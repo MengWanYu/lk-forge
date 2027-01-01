@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Offline integrity gate (run_all)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install host-side dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y clang lld
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: One-command offline integrity gate
+        run: python verify/run_all.py

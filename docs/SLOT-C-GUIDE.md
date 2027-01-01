@@ -21,7 +21,7 @@ flowchart LR
 slot_c/
 ├── include/lk_l1_api.h    # Frozen 26-entry L1ApiTable, UiState (64 B), PolicyPage (32 B), L1ApiExtV2
 ├── link.ld                # Flat PIC linker script (.text.entry pinned at offset 0x0; zero writable .data/.bss)
-├── src/slot_universal.c   # Single-source reference module (all 8 standard events + fail-closed checks)
+├── src/slot_universal.c   # Single-source reference module (all 9 standard events + fail-closed checks)
 └── build_slot_c.py        # Dual-arch build, SLTX dual-CRC32 packing & ARM64/ARM32 Unicorn test suite
 ```
 
@@ -44,7 +44,7 @@ The mirror loader passes `L1ApiTable *api` into `slot_entry()`. The table has st
 
 ---
 
-## 3. 8-Event Dispatch Model
+## 3. 9-Event Dispatch Model
 
 The mirror calls `slot_entry(...)` at each boot milestone with an `EVT_*` event ID:
 
@@ -69,7 +69,7 @@ The mirror calls `slot_entry(...)` at each boot milestone with an `EVT_*` event 
 Requires `clang`, `lld`, and `llvm-objcopy` (on Windows, MSYS2 `mingw-w64-clang-x86_64-clang`/`lld` or official LLVM; auto-discovered via `PATH`, `LLVM_DIR`, `CLANG_DIR`, or `MSYS2_ROOT`).
 
 ```bash
-# Compile ARM64 + ARMv7, pack SLTX, and run 8-event + negative-control Unicorn suite
+# Compile ARM64 + ARMv7, pack SLTX, and run 9-event + negative-control Unicorn suite
 python slot_c/build_slot_c.py
 
 # Build ARM64 only
@@ -83,7 +83,7 @@ python slot_c/build_slot_c.py --no-emu --out-dir out/slot_c
 
 1. Compiles ARM64 and ARMv7 with `-std=c11 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -fPIC -Os -Wall -Wextra -Werror` into flat position-independent binaries.
 2. Packs both into `SLTX` containers and validates header + body CRC32 via `core.slotfmt.verify_slot_package()`.
-3. Runs all 8 events plus negative controls (bad API magic, truncated `ANDROID!`, corrupt `POLICY` CRC, corrupt `BCAB` CRC, out-of-bounds `expdb` page) in Unicorn for both ARM64 and ARM32.
+3. Runs all 9 events plus negative controls (bad API magic, truncated `ANDROID!`, corrupt `POLICY` CRC, corrupt `BCAB` CRC, out-of-bounds `expdb` page) in Unicorn for both ARM64 and ARM32.
 
 ---
 

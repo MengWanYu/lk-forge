@@ -10,6 +10,7 @@ Every LK-Forge release gets a dedicated, illustrated Markdown file here — rich
 
 | Version | Date | Notes | Highlights |
 |---|---|---|---|
+| [v2.5.1](./v2.5.1.md) | 2027-01-01 | [EN](./v2.5.1.md) / [中文](./v2.5.1_zh-CN.md) | Docs parity (ARMv7 status, 9-event model), minimal CI on PRs, repo hygiene |
 | [v2.5.0](./v2.5.0.md) | 2026-12-31 | [EN](./v2.5.0.md) / [中文](./v2.5.0_zh-CN.md) | ARMv7 vivo Y7s (MT6768) support, 60 FPS Aurora micro-animations, capability matrix, community templates |
 | [v2.4.0](./v2.4.0.md) | 2026-12-29 | [EN](./v2.4.0.md) / [中文](./v2.4.0_zh-CN.md) | Initial public release — the two-zone platform, RAM `fastboot boot`, dual-theme UI, cross-arch C slot SDK |
 

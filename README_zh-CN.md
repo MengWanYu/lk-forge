@@ -40,7 +40,7 @@
 
 动手之前，先花半分钟确认三件事：
 
-1. **架构区别**：一键镜区构建与移植向导目前面向 **ARM64 MediaTek LK2** 设备。如果你手上的是 **ARMv7（32 位）** 老机型，可以用 [`slot_c/`](./docs/SLOT-C-GUIDE_zh-CN.md) 编写跨架构 C 槽区模块，但镜区侧需要按目标固件单独适配。
+1. **架构区别**：一键镜区构建与移植向导面向 **ARM64 MediaTek LK2** 设备；**ARMv7（32 位）非 A/B** 机型自 v2.5.0 起已由 vivo Y7s（MT6768）真机验证完整支持。其他 ARMv7 机型可逐步移植，[`slot_c/`](./docs/SLOT-C-GUIDE_zh-CN.md) 模块双架构通用。
 2. **现成机型 vs 移植新机**：仓库已完整适配并在真机验证 **iQOO Z8（MT6896）**。其他 MediaTek ARM64 设备可以通过内置移植向导逐步适配，切勿把其他机型的产物直接刷进自己的设备。
 3. **必备前提**：你需要先提取到当前固件对应的**原厂 `lk.img`**，确认 Preloader 能启动修改（或重签）后的镜像，并保留一个原厂未改动的 A/B 兜底槽。完整判断标准见 [**设备兼容性判断指南**](./docs/COMPATIBILITY_zh-CN.md)。
 
@@ -53,7 +53,7 @@
 3. [**运作原理**](./docs/HOW-IT-WORKS_zh-CN.md) — MediaTek 启动链、为什么不硬塞 LK 空洞，以及两区架构如何解耦镜区与槽区。
 4. [**上手与新机型移植手册**](./docs/PORTING_zh-CN.md) — 环境体检、安全红线、4 步新机适配、真机冷启动验货与常见排障。
 5. [**RAM `fastboot boot` 与 UEFI 交棒**](./docs/FASTBOOT-BOOT_zh-CN.md) — 免刷机内存启动内核镜像与 `.efi` 载荷的原理与验证方式。
-6. [**跨架构 C 槽区开发指南**](./docs/SLOT-C-GUIDE_zh-CN.md) — 26 项冻结 ABI、8 事件分发模型，以及用纯 C11 编写 ARM64/ARMv7 自定义模块。
+6. [**跨架构 C 槽区开发指南**](./docs/SLOT-C-GUIDE_zh-CN.md) — 26 项冻结 ABI、9 事件分发模型，以及用纯 C11 编写 ARM64/ARMv7 自定义模块。
 7. [**构想与历程**](./docs/JOURNEY_zh-CN.md) — LK-Forge 从几个小补丁长成模块化平台的故事，以及来自 [Kaeru](https://github.com/R0rt1z2/kaeru) 的启发。
 
 版本与更新：精简版 [CHANGELOG](./CHANGELOG.md) · 图文版更新日志 [`changelog/`](./changelog/README_zh-CN.md) · [GitHub Releases](https://github.com/MengWanYu/lk-forge/releases)

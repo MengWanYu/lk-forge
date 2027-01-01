@@ -1,6 +1,6 @@
 # slot_c/ — 跨架构裸机 C 槽区 SDK
 
-一份 freestanding C11 源码，同时编译出适用于 ARM64 与 ARMv7 的位置无关 `SLTX` 模块，并在 Unicorn（ARM64 与 ARM32）中完成全部 8 个标准事件与负控制验证。
+一份 freestanding C11 源码，同时编译出适用于 ARM64 与 ARMv7 的位置无关 `SLTX` 模块，并在 Unicorn（ARM64 与 ARM32）中完成全部 9 个标准事件与负控制验证。
 
 ```bash
 python slot_c/build_slot_c.py

@@ -9,6 +9,20 @@ For illustrated, in-depth release notes (screenshots, animations, real-hardware 
 
 ## [Unreleased]
 
+## [2.5.1] - 2027-01-01
+
+Illustrated notes: [EN](./changelog/v2.5.1.md) / [中文](./changelog/v2.5.1_zh-CN.md)
+
+### Fixed
+- **Documentation parity with v2.5.0 features**: corrected the ARMv7 support status in README & COMPATIBILITY (vivo Y7s is hardware-verified since v2.5.0, not "manual bring-up") and the event-model count (9 events including `EVT_USB_STATUS`, previously documented as 8) across README / HOW-IT-WORKS / SLOT-C-GUIDE / `slot_c` README — in both languages.
+
+### Added
+- **Minimal CI**: GitHub Actions workflow running the one-command offline integrity gate (`verify/run_all.py`) on pushes to `main` and all pull requests — public PRs now get automated verification.
+
+### Changed
+- Repository metadata & hygiene: About description and topics updated for the dual-architecture (ARM64 & ARMv7) scope; `main` branch protection enabled (no force pushes, conversations must be resolved before merge).
+
+
 ## [2.5.0] - 2026-12-31
 
 Illustrated notes: [EN](./changelog/v2.5.0.md) / [中文](./changelog/v2.5.0_zh-CN.md) · GitHub Release: [v2.5.0](https://github.com/MengWanYu/lk-forge/releases/tag/v2.5.0)
