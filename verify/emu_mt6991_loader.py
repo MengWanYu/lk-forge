@@ -993,6 +993,7 @@ def run_guard_case(
 
 STG1_DL_VA = 0xFFFF0000B4000000
 STG1_ARG_VA = 0xFFFF0000B5000000
+STG1_SLOT_STUB_VA = 0xFFFF0000B6000000
 
 
 def run_stg1_case(
@@ -1002,6 +1003,7 @@ def run_stg1_case(
     payload: bytes | None = None,
     payload_size: int = 0x4000,
     mapping: str = "page",
+    slot_ret: int = 1,
 ):
     """Emulate oem stg1 q/r handler with synthesized TTBR1 tables and payload stub."""
     if payload is None:
@@ -1019,6 +1021,14 @@ def run_stg1_case(
     uc.mem_write(STG1_DL_VA, payload.ljust(0x10000, b"\x00"))
     uc.mem_map(STG1_ARG_VA, 0x1000)
     uc.mem_write(STG1_ARG_VA, arg.encode("ascii") + b"\x00")
+    uc.mem_map(STG1_SLOT_STUB_VA, 0x1000)
+    uc.mem_write(STG1_SLOT_STUB_VA, bytes.fromhex("c0035fd6"))
+    ui = bytearray(0x40)
+    struct.pack_into("<I", ui, 0x00, 1)
+    struct.pack_into("<Q", ui, 0x20, 0xFFFF0000A0000000)
+    struct.pack_into("<Q", ui, 0x28, STG1_SLOT_STUB_VA)
+    struct.pack_into("<I", ui, 0x30, 0x1234)
+    uc.mem_write(ALIAS + UI_STATE_BIN, bytes(ui))
 
     # Build TTBR1 tables at PT_VA for STG1_DL_VA
     for lvl in range(3):
@@ -1052,6 +1062,7 @@ def run_stg1_case(
     st = {
         "okay": [], "fail": [], "returned": False, "payload_ran": False,
         "pte_running": None, "pte_after": None,
+        "slot_calls": [],
     }
 
     def ret(uc, value: int):
@@ -1065,6 +1076,16 @@ def run_stg1_case(
                 "<Q", bytes(uc.mem_read(pte_addr, 8)), 0
             )[0]
             uc.emu_stop()
+            return
+        if address == STG1_SLOT_STUB_VA:
+            st["slot_calls"].append((
+                uc.reg_read(UC_ARM64_REG_X0),
+                uc.reg_read(UC_ARM64_REG_X1) & 0xFFFFFFFF,
+                uc.reg_read(UC_ARM64_REG_X2),
+                uc.reg_read(UC_ARM64_REG_X3) & 0xFFFFFFFF,
+                uc.reg_read(UC_ARM64_REG_X4) & 0xFFFFFFFF,
+            ))
+            ret(uc, slot_ret)
             return
         if address == ALIAS + FASTBOOT_OKAY_BIN:
             st["okay"].append(_read_cstr(uc, uc.reg_read(UC_ARM64_REG_X0)))
@@ -1715,6 +1736,34 @@ def main() -> int:
     s = run_stg1_case(forged, "x")
     passed = s["returned"] and s["fail"] == ["stg1: bad"] and not s["payload_ran"]
     print(f"  [{'PASS' if passed else 'FAIL'}] oem stg1 rejects bad argument: fail={s['fail']}")
+    ok = ok and passed
+
+    # 50) oem stg1 remote <hex> dispatches EVT_REMOTE_CMD (7) to the resident slot
+    s = run_stg1_case(forged, "remote 0x1")
+    want_call = (
+        0xFFFF0000A0000000, 0x1234, ALIAS + API_TBL_BIN, 7, 1
+    )
+    passed = (
+        s["returned"] and s["okay"] == [""] and s["fail"] == []
+        and s["slot_calls"] == [want_call]
+    )
+    print(f"  [{'PASS' if passed else 'FAIL'}] oem stg1 remote dispatch: calls={s['slot_calls']}")
+    ok = ok and passed
+
+    s = run_stg1_case(forged, "remote 0x103")
+    passed = s["returned"] and s["slot_calls"] and s["slot_calls"][0][4] == 0x103
+    print(f"  [{'PASS' if passed else 'FAIL'}] oem stg1 remote expdb arg: calls={s['slot_calls']}")
+    ok = ok and passed
+
+    for arg in ("remote", "remote 0x100000000", "remote xyz"):
+        s = run_stg1_case(forged, arg)
+        passed = s["returned"] and s["fail"] == ["stg1: bad"] and s["slot_calls"] == []
+        print(f"  [{'PASS' if passed else 'FAIL'}] oem stg1 remote rejects {arg!r}: fail={s['fail']}")
+        ok = ok and passed
+
+    s = run_stg1_case(forged, "remote 0x1", slot_ret=0)
+    passed = s["returned"] and s["fail"] == ["stg1: bad"] and s["okay"] == []
+    print(f"  [{'PASS' if passed else 'FAIL'}] oem stg1 remote fail propagates: fail={s['fail']}")
     ok = ok and passed
 
     print("MT6991 LOADER EMU:", "PASS" if ok else "FAIL")
