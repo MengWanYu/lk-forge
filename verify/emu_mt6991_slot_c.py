@@ -34,6 +34,7 @@ from unicorn.arm64_const import (  # noqa: E402
     UC_ARM64_REG_X2,
     UC_ARM64_REG_X3,
     UC_ARM64_REG_X4,
+    UC_ARM64_REG_X5,
 )
 
 from core.layout import layout_from_profile  # noqa: E402
@@ -91,6 +92,15 @@ def _run_variant(
     FB = 0x20000000
     LOG_BASE = 0x30000000
     ALLOC_BASE = 0x40000000
+    STAGE_RAW = BASE + 0x20000
+    DL_ADDR_EP = BASE + 0x50000
+    BUF_ADDR = BASE + 0x60000
+    BDEV_BASE = DATA + 0x1000
+    EP_EXT = DATA + 0x2000
+    EP_AVB_OPS = DATA + 0x2100
+    EP_ARGS = DATA + 0x2200
+    EP_OUT = DATA + 0x2300
+    EP_PART = DATA + 0x2400
 
     INFO_STUB = STUB_BASE + 0x00
     KEY_STUB = STUB_BASE + 0x10
@@ -105,6 +115,9 @@ def _run_variant(
     CURTIME_STUB = STUB_BASE + 0xA0
     MTHALT_STUB = STUB_BASE + 0xB0
     NONRST_STUB = STUB_BASE + 0xC0
+    MBLOCK_STUB = STUB_BASE + 0xD0
+    VMM_STUB = STUB_BASE + 0xE0
+    VFREE_STUB = STUB_BASE + 0xF0
 
     gd_ptr_word = DATA + 0x100
     gd_addr = DATA + 0x200
@@ -118,14 +131,14 @@ def _run_variant(
     fb_bytes = screen_w * screen_h * 4
     fb_map = (fb_bytes + 0xFFF) & ~0xFFF
     mu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
-    mu.mem_map(BASE, 0x100000)
+    mu.mem_map(BASE, 0x210000)
     mu.mem_map(FB, fb_map)
     mu.mem_map(LOG_BASE, 0x2000)
-    mu.mem_map(ALLOC_BASE, 0x400000)
+    mu.mem_map(ALLOC_BASE - 0x1000, 0x401000)
     mu.mem_write(BASE, code)
 
     ret = struct.pack("<I", 0xD65F03C0)
-    for off in range(0, 0xD0, 0x10):
+    for off in range(0, 0x100, 0x10):
         mu.mem_write(STUB_BASE + off, ret)
 
     api_tbl = bytearray(28 * 8)
@@ -196,6 +209,10 @@ def _run_variant(
         "halts": [],
         "nonrst": [],
         "misc": _make_bcab("a", 1, 0),
+        "bdevs": [],
+        "mblock": [],
+        "vmm": [],
+        "vfree": [],
         "policy_raw": encode_policy(
             flags=FLAG_SLOT_EXEC | FLAG_UI_CLASSIC | FLAG_DEBUG_LOG,
             active_slot=0,
@@ -218,10 +235,16 @@ def _run_variant(
             uc.reg_write(UC_ARM64_REG_X0, int(state["vol_down"]))
         elif addr == OPEN_STUB:
             label = read_cstr(uc, x0, 32)
-            h = int(state["next_h"])
-            state["next_h"] = h + 1
-            state["handles"][h] = label
-            uc.reg_write(UC_ARM64_REG_X0, h)
+            if label in ("boot_a", "boot_b", "boot"):
+                b = BDEV_BASE + len(state["bdevs"]) * 0x100
+                state["bdevs"].append((label, b))
+                state["handles"][b] = label
+                uc.reg_write(UC_ARM64_REG_X0, b)
+            else:
+                h = int(state["next_h"])
+                state["next_h"] = h + 1
+                state["handles"][h] = label
+                uc.reg_write(UC_ARM64_REG_X0, h)
         elif addr == READ_STUB:
             x1 = uc.reg_read(UC_ARM64_REG_X1)
             off = uc.reg_read(UC_ARM64_REG_X2)
@@ -268,6 +291,19 @@ def _run_variant(
                                     uc.reg_read(UC_ARM64_REG_X1) & 0xFFFFFFFF))
         elif addr == NONRST_STUB:
             state["nonrst"].append(uc.reg_read(UC_ARM64_REG_X0) & 0xFFFFFFFF)
+        elif addr == MBLOCK_STUB:
+            state["mblock"].append((x0, uc.reg_read(UC_ARM64_REG_X1),
+                                    read_cstr(uc, uc.reg_read(UC_ARM64_REG_X5), 32)))
+            uc.reg_write(UC_ARM64_REG_X0, 0x50000000)
+        elif addr == VMM_STUB:
+            state["vmm"].append((x0, read_cstr(uc, uc.reg_read(UC_ARM64_REG_X1), 32),
+                                 uc.reg_read(UC_ARM64_REG_X2), uc.reg_read(UC_ARM64_REG_X4),
+                                 uc.reg_read(UC_ARM64_REG_X5)))
+            uc.mem_write(uc.reg_read(UC_ARM64_REG_X3), struct.pack("<Q", STAGE_RAW))
+            uc.reg_write(UC_ARM64_REG_X0, 0)
+        elif addr == VFREE_STUB:
+            state["vfree"].append((x0, uc.reg_read(UC_ARM64_REG_X1)))
+            uc.reg_write(UC_ARM64_REG_X0, 0)
         elif addr == DISP_STUB:
             state["flushes"] = int(state["flushes"]) + 1
         elif addr in (CLOSE_STUB, CURTIME_STUB):
@@ -275,7 +311,7 @@ def _run_variant(
                 state["now"] = int(state["now"]) + int(state["clock_step"])
                 uc.reg_write(UC_ARM64_REG_X0, state["now"])
 
-    mu.hook_add(UC_HOOK_CODE, hook, begin=STUB_BASE, end=STUB_BASE + 0xD0)
+    mu.hook_add(UC_HOOK_CODE, hook, begin=STUB_BASE, end=STUB_BASE + 0x100)
 
     def call(event: int, arg: int = 0) -> int:
         state["infos"].clear()
@@ -295,6 +331,135 @@ def _run_variant(
         mu.emu_start(BASE, SENTINEL, count=300_000_000)
         assert mu.reg_read(UC_ARM64_REG_PC) == SENTINEL, f"{style}: call did not return"
         return mu.reg_read(UC_ARM64_REG_X0)
+
+    def invoke(fn: int, x0: int = 0, x1: int = 0, x2: int = 0, x3: int = 0, x4: int = 0) -> int:
+        mu.reg_write(UC_ARM64_REG_SP, STACK)
+        mu.reg_write(UC_ARM64_REG_LR, SENTINEL)
+        for reg, val in ((UC_ARM64_REG_X0, x0), (UC_ARM64_REG_X1, x1),
+                         (UC_ARM64_REG_X2, x2), (UC_ARM64_REG_X3, x3), (UC_ARM64_REG_X4, x4)):
+            mu.reg_write(reg, val)
+        mu.emu_start(fn, SENTINEL, count=300_000_000)
+        assert mu.reg_read(UC_ARM64_REG_PC) == SENTINEL, f"invoke 0x{fn:X} did not return"
+        return mu.reg_read(UC_ARM64_REG_X0)
+
+    def run_ramboot_checks() -> None:
+        src_len = 0x2000
+        payload = bytearray(b"ANDROID!" + b"\x00" * (src_len - 8))
+        for i in range(8, src_len):
+            payload[i] = (i * 7) & 0xFF
+        struct.pack_into("<I", payload, 0x24, 0x800)
+        mu.mem_write(DL_ADDR_EP, bytes(payload))
+        ext_boot = struct.pack(
+            "<II7Q6I", 0x3258454C, 88,
+            MBLOCK_STUB, VMM_STUB, EP_AVB_OPS, 0x12345678, VFREE_STUB, 0, 0,
+            0x4000, 0x20000, 0x70, 0x78, 0x10000, 1,
+        )
+        mu.mem_write(EP_EXT, ext_boot)
+        mu.mem_write(EP_AVB_OPS, b"\x00" * 0x40)
+        mu.mem_write(EP_ARGS, struct.pack("<QQIIQ", DL_ADDR_EP, src_len, 0x32414246, 0, EP_EXT))
+
+        def ep_call() -> int:
+            state["bdevs"] = []
+            state["mblock"] = []
+            state["vmm"] = []
+            state["vfree"] = []
+            return call(5, EP_ARGS)
+
+        assert ep_call() == 1 and state["infos"] == ["C-SLOT:FBBOOT_OK"], (state["infos"], state["fails"])
+        assert len(state["mblock"]) == 1, state["mblock"]
+        msize, malign, mname = state["mblock"][0]
+        assert malign == 0x10000 and msize % 0x10000 == 0 and mname == "fb_boot", state["mblock"]
+        assert len(state["vmm"]) == 1 and state["vmm"][0][1] == "fb_boot", state["vmm"]
+        assert state["vfree"] == [(0x12345678, STAGE_RAW)], state["vfree"]
+        # Deferred mapping leaves stage_va (state+0x10) zero until first use.
+        assert struct.unpack_from("<I", mu.mem_read(BASE + 0x200100, 4))[0] == 0x424D4152
+        assert struct.unpack_from("<Q", mu.mem_read(BASE + 0x200100 + 0x10, 8))[0] == 0
+        assert [l for l, _ in state["bdevs"]] == ["boot_a", "boot_b", "boot"], state["bdevs"]
+        hooks = []
+        for _label, b in state["bdevs"]:
+            rp = struct.unpack_from("<Q", mu.mem_read(b + 0x70, 8))[0]
+            bp = struct.unpack_from("<Q", mu.mem_read(b + 0x78, 8))[0]
+            assert BASE <= rp < BASE + len(code) and BASE <= bp < BASE + len(code), (hex(rp), hex(bp))
+            hooks.append((b, rp, bp))
+        avb_pre = struct.unpack_from("<Q", mu.mem_read(EP_AVB_OPS + 0x20, 8))[0]
+        assert BASE <= avb_pre < BASE + len(code), hex(avb_pre)
+
+        # First bdev read lazily remaps the staged VA, then serves zeros past dl.
+        b, rp, bp = hooks[0]
+        state["vmm"].clear()
+        rlen = 0x4000
+        assert invoke(rp, b, BUF_ADDR, 0, rlen) == rlen
+        assert len(state["vmm"]) == 1, state["vmm"]
+        assert struct.unpack_from("<Q", mu.mem_read(BASE + 0x200100 + 0x10, 8))[0] == STAGE_RAW + 0x1000
+        got = bytes(mu.mem_read(BUF_ADDR, rlen))
+        assert got[:src_len] == bytes(payload), "staged payload mismatch"
+        assert got[src_len:0x2000] == bytes(0x2000 - src_len), "tail was not zero-filled"
+        assert got[0x2000:0x2004] == b"AVB0", got[0x2000:0x2008]
+        assert got[0x3FC0:0x3FC4] == b"AVBf", got[0x3FC0:0x3FC8]
+        assert struct.unpack_from(">Q", got, 0x2000 + 0x100 + 0x10)[0] == src_len
+        # block read shifts block index << 12.
+        state["vmm"].clear()
+        assert invoke(bp, b, BUF_ADDR, 0, 1) == 0x1000 and len(state["vmm"]) == 0
+        assert bytes(mu.mem_read(BUF_ADDR, 8)) == b"ANDROID!"
+        # Reads past stage_size return zeros.
+        assert invoke(rp, b, BUF_ADDR, 0x3FF0, 0x20) == 0x20
+        tail = bytes(mu.mem_read(BUF_ADDR, 0x20))
+        assert tail[:16] == got[0x3FF0:0x4000] and tail[16:] == bytes(16), tail.hex()
+
+        # AvbOps->get_preloaded_partition: boot/boot_a/boot_b hit; others miss.
+        for part, hit in (("boot", True), ("boot_a", True), ("boot_b", True), ("vendor_boot", False)):
+            mu.mem_write(EP_PART, part.encode() + b"\x00")
+            mu.mem_write(EP_OUT, b"\xAA" * 16)
+            rc = invoke(avb_pre, EP_AVB_OPS, EP_PART, rlen, EP_OUT, EP_OUT + 8)
+            out_ptr, out_len = struct.unpack("<QQ", bytes(mu.mem_read(EP_OUT, 16)))
+            assert rc == 0, (part, rc)
+            if hit:
+                assert out_ptr == STAGE_RAW + 0x1000 and out_len == rlen, (part, hex(out_ptr), out_len)
+            else:
+                assert out_ptr == 0 and out_len == 0, (part, hex(out_ptr), out_len)
+        mu.mem_write(EP_PART, b"boot\x00")
+        rc = invoke(avb_pre, EP_AVB_OPS, EP_PART, 0x4001, EP_OUT, EP_OUT + 8)
+        assert rc == 0 and struct.unpack("<QQ", bytes(mu.mem_read(EP_OUT, 16))) == (0, 0)
+
+        # Existing AVBf footer in the payload is preserved byte-for-byte.
+        keep_len = 0x3FE0
+        keep = bytearray(b"ANDROID!" + b"\x11" * (keep_len - 8))
+        struct.pack_into("<I", keep, 0x24, 0x800)
+        keep[0x3FC0:0x3FC4] = b"AVBf"
+        mu.mem_write(DL_ADDR_EP, bytes(keep))
+        mu.mem_write(EP_ARGS, struct.pack("<QQIIQ", DL_ADDR_EP, keep_len, 0x32414246, 0, EP_EXT))
+        assert ep_call() == 1, (state["infos"], state["fails"])
+        assert bytes(mu.mem_read(STAGE_RAW + 0x1000 + 0x2000, 4)) != b"AVB0"
+        assert bytes(mu.mem_read(STAGE_RAW + 0x1000 + 0x3FC0, 4)) == b"AVBf"
+
+        # Oversized bare image (dl > stage_size - 0x2000) must not be overwritten.
+        over_len = 0x3000
+        over = bytearray(b"ANDROID!" + b"\x22" * (over_len - 8))
+        struct.pack_into("<I", over, 0x24, 0x800)
+        mu.mem_write(DL_ADDR_EP, bytes(over))
+        mu.mem_write(EP_ARGS, struct.pack("<QQIIQ", DL_ADDR_EP, over_len, 0x32414246, 0, EP_EXT))
+        assert ep_call() == 1, (state["infos"], state["fails"])
+        assert bytes(mu.mem_read(STAGE_RAW + 0x1000 + 0x2000, 4)) == b"\x22" * 4
+        assert bytes(mu.mem_read(STAGE_RAW + 0x1000 + 0x3FC0, 4)) == bytes(4)
+
+        # Missing ext -> old memalign path still works for Android boot images.
+        mu.mem_write(EP_ARGS, struct.pack("<QQIIQ", DL_ADDR_EP, over_len, 0, 0, 0))
+        assert ep_call() == 1 and state["infos"] == ["C-SLOT:FBBOOT_OK"]
+        # Invalid ext magic fails closed before staging.
+        bad_ext = bytearray(ext_boot)
+        bad_ext[0] ^= 0xFF
+        mu.mem_write(EP_EXT, bytes(bad_ext))
+        mu.mem_write(EP_ARGS, struct.pack("<QQIIQ", DL_ADDR_EP, over_len, 0x32414246, 0, EP_EXT))
+        state["mblock"] = []
+        assert ep_call() == 0 and state["fails"] == ["c-slot:bad-ext"] and not state["mblock"]
+        # Missing RAM boot primitive fails closed.
+        mu.mem_write(EP_EXT, ext_boot[:8] + bytes(8) + ext_boot[16:])
+        mu.mem_write(EP_ARGS, struct.pack("<QQIIQ", DL_ADDR_EP, over_len, 0x32414246, 0, EP_EXT))
+        assert ep_call() == 0 and state["fails"] == ["c-slot:no-ramboot"]
+        mu.mem_write(EP_EXT, ext_boot)
+        mu.mem_write(EP_ARGS, struct.pack("<QQIIQ", DL_ADDR_EP, over_len, 0x32414246, 0, EP_EXT))
+        print("[PASS] MT6991 C slot RAM fastboot boot: mblock/vmm staging, AVB synth/preserve, bdev+AvbOps hooks")
+
 
     def px(x: int, y: int) -> int:
         return struct.unpack("<I", mu.mem_read(FB + (y * screen_w + x) * 4, 4))[0]
@@ -816,6 +981,9 @@ def _run_variant(
             f"[PASS] MT6991 C slot ({style}): missing AMBA -> Classic fallback "
             f"(drawn={drawn & 0xF})"
         )
+
+    if deep:
+        run_ramboot_checks()
 
     print(
         f"[PASS] MT6991 C slot ({style}): GD/stride, keys, policy 0x{policy_off:X}, "

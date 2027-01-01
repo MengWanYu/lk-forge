@@ -54,7 +54,7 @@ Android boot v3/v4 涉及 `vendor_boot`、DTBO、bootconfig 与 AVB 校验；如
    - 槽区返回 `1` 后，镜区直接尾跳原厂 `cmd_continue`，原汁原味地走完原厂 `vendor_boot`、DTBO、bootconfig、命令行与 `boot_linux_fdt` 流程，闪存中的 `boot_a` / `boot_b` 一字节都不会被改写。
 
 > [!NOTE]
-> `slot_c/src/slot_universal.c` 中的 `handle_fastboot_boot()` 是供二次开发参考的最小骨架（仅校验魔数并通过 `api->memalign` 拷贝），**不包含**上述完整的 `mblock` / `AvbOps` / `bdev->read` / 自动 AVB 尾重定向逻辑。
+> **C 槽实现（MT6991 路线）**：`slot_c/include/slot_ramboot.h` 已按上述方案实现完整 RAM 引导链（`mblock_alloc` + `vmm_alloc_physical` 暂存、延迟映射、自动 AVB 尾、`bdev->read` 与 `AvbOps->get_preloaded_partition` 重定向），由 MT6991 镜区在 `EVT_FASTBOOT_BOOT` 中通过 `L1ApiExtV2` 传入平台函数。MT6991 尚无 UEFI 固件，因此 `fastboot boot` 对 `.efi` 载荷 fail-closed。旧 ARMv7/Y7s 构建不启用该链，仍保留 `api->memalign` 的最简拷贝路径。
 
 ---
 

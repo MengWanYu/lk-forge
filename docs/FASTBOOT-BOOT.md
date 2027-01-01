@@ -54,7 +54,7 @@ When the slot detects an `ANDROID!` (8-byte magic) boot image, it performs three
    - Once the slot returns `1`, the mirror tail-jumps to stock `cmd_continue`, running the native `vendor_boot`, DTBO, bootconfig, cmdline, and `boot_linux_fdt` pipeline with zero flash writes.
 
 > [!NOTE]
-> `handle_fastboot_boot()` in `slot_c/src/slot_universal.c` is a minimal reference skeleton (`api->memalign` + copy only) and does **not** include the full `mblock` / `AvbOps` / `bdev->read` / auto-AVB footer implementation described above.
+> **C-slot implementation (MT6991 route)**: `slot_c/include/slot_ramboot.h` implements the full chain described above (`mblock_alloc` + `vmm_alloc_physical` staging, deferred mapping, auto-AVB footer, `bdev->read` and `AvbOps->get_preloaded_partition` redirection), with platform primitives passed from the MT6991 mirror via `L1ApiExtV2` on `EVT_FASTBOOT_BOOT`. MT6991 has no UEFI firmware yet, so `.efi` payloads fail closed. Legacy ARMv7/Y7s builds keep the minimal `api->memalign` copy path and do not enable this chain.
 
 ---
 

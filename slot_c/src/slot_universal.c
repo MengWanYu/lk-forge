@@ -14,8 +14,10 @@
  *   - EVT_BOOT_BANNER (4):    emits boot banner tag when POLICY_FLAG_MODE_BANNER or
  *                             POLICY_FLAG_BOOT_BANNER is enabled.
  *   - EVT_FASTBOOT_BOOT (5):  validates full 8-byte "ANDROID!" boot.img OR PE/COFF "MZ"+"PE\0\0"
- *                             .efi payload, copies to isolated 4 KiB-aligned buffer via
- *                             api->memalign(), and fails closed (with api->fastboot_fail) on error.
+ *                             .efi payload. With SLOT_RAMBOOT and a valid L1ApiExtV2 it stages into
+ *                             mblock, synthesizes AVB0/AVBf for bare images and redirects boot*
+ *                             bdev reads + AvbOps preload (MT6991 route); otherwise it copies to a
+ *                             memalign buffer. Fails closed on error; .efi is rejected (no UEFI).
  *   - EVT_ISSUE_TICKET (6):   read-verify-increment-write one-shot boot_ticket in POLICY page
  *                             (work slot @ 0x7F0000) with fail-closed IEEE CRC32 check.
  *   - EVT_REMOTE_CMD (7):     host USB remote toolkit:
@@ -27,6 +29,7 @@
 #include "lk_l1_api.h"
 #include "abl_fbui.h"
 #include "ambient_fbui.h"
+#include "slot_ramboot.h"
 
 #define FBBOOT_MAX_SIZE (128u * 1024u * 1024u)
 
@@ -176,6 +179,17 @@ static uint32_t handle_fastboot_boot(const L1ApiTable *api, const FastbootBootAr
         fail_reason(api, "c-slot:bad-magic");
         return 0u;
     }
+#if SLOT_RAMBOOT && defined(__aarch64__)
+    if (is_android && args->magic == FBBOOT_ARGS_MAGIC && args->ext != 0u) {
+        const L1ApiExtV2 *ext = (const L1ApiExtV2 *)args->ext;
+        if (ext->ext_magic == LK_L1_API_EXT_MAGIC &&
+            ext->size >= (uint32_t)sizeof(L1ApiExtV2)) {
+            return slot_rb_handle(api, args, src, (uint32_t)args->dl_size, is_efi);
+        }
+        fail_reason(api, "c-slot:bad-ext");
+        return 0u;
+    }
+#endif
 #if defined(__arm__)
     /* On ARMv7 LK1 (e.g. MT6768), LK heap is ~3.4 MiB while the fastboot download
      * buffer (0x4E000000, 128 MiB) is static and disjoint from kernel/ramdisk/mblock.
@@ -196,21 +210,24 @@ static uint32_t handle_fastboot_boot(const L1ApiTable *api, const FastbootBootAr
     }
     return 1u;
 #else
+    if (is_efi) {
+        fail_reason(api, "c-slot:efi-unsupported");
+        return 0u;
+    }
     if (!api->memalign) {
         fail_reason(api, "c-slot:no-memalign");
         return 0u;
     }
-    uint32_t ho_kind = is_android ? LK_HANDOFF_RAM_BOOT : LK_HANDOFF_UEFI;
-    slot_draw_handoff_screen(api, ho_kind, (uint32_t)args->dl_size, 1u);
+    slot_draw_handoff_screen(api, LK_HANDOFF_RAM_BOOT, (uint32_t)args->dl_size, 1u);
     uint8_t *buf = (uint8_t *)api->memalign(0x1000u, (size_t)args->dl_size);
     if (!buf) {
         fail_reason(api, "c-slot:oom");
         return 0u;
     }
     byte_copy(buf, src, (size_t)args->dl_size);
-    slot_draw_handoff_screen(api, ho_kind, (uint32_t)args->dl_size, 2u);
+    slot_draw_handoff_screen(api, LK_HANDOFF_RAM_BOOT, (uint32_t)args->dl_size, 2u);
     if (api->info) {
-        api->info(is_android ? "C-SLOT:FBBOOT_OK" : "C-SLOT:FBBOOT_EFI_OK");
+        api->info("C-SLOT:FBBOOT_OK");
     }
     return 1u;
 #endif

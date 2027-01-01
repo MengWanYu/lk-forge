@@ -130,7 +130,13 @@ typedef struct {
 typedef struct {
     uintptr_t dl_base;
     uintptr_t dl_size;
+    uint32_t  magic;      /* +0x10: FBBOOT_ARGS_MAGIC when ext is valid (v2 arg) */
+    uint32_t  reserved;
+    uintptr_t ext;        /* +0x18: L1ApiExtV2* (platform RAM boot primitives) */
 } FastbootBootArgs;
+
+#define FBBOOT_ARGS_MAGIC        0x32414246u /* "FBA2" */
+#define RAMBOOT_FLAG_DEFER_MAP   (1u << 0)   /* free staging VA, remap on demand */
 
 /* 64-byte shared UI_STATE (must match core/v24_patches.py::VA_UI_STATE layout) */
 typedef struct {
@@ -298,13 +304,36 @@ static inline uint32_t slot_key_power(const L1ApiTable *api) {
 #define SLOT_BANNER_TOP_PAD        0u
 #endif
 
+/* Full RAM `fastboot boot` chain (mblock staging, AVB footer synthesis, bdev and
+ * AvbOps preload redirection). Only built for ARM64 profiles whose mirror passes
+ * a valid L1ApiExtV2; disabled by default to keep legacy builds under 64 KiB. */
+#ifndef SLOT_RAMBOOT
+#define SLOT_RAMBOOT               0
+#endif
+
 typedef struct {
     uint32_t  ext_magic;
     uint32_t  size;
     uintptr_t mblock_alloc;
     uintptr_t vmm_alloc_physical;
     uintptr_t avb_ops;
+    /* v3 RAM-boot fields (all zero when unsupported by the mirror) */
+    uintptr_t kernel_aspace;
+    uintptr_t vmm_free_region;
+    uintptr_t efi_mailbox_va;
+    uintptr_t uefi_launch;
+    uint32_t  stage_min;
+    uint32_t  stage_max;
+    uint32_t  bdev_read_off;
+    uint32_t  bdev_read_block_off;
+    uint32_t  mblock_align;
+    uint32_t  ramboot_flags;
 } L1ApiExtV2;
+
+#if defined(__aarch64__) && defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
+_Static_assert(sizeof(FastbootBootArgs) == 32u, "FastbootBootArgs must be 32 bytes on A64");
+_Static_assert(sizeof(L1ApiExtV2) == 88u, "L1ApiExtV2 must be 88 bytes on A64");
+#endif
 
 /* Optional UI/asset extension passed via event arg for EVT_FASTBOOT_LOGO / EVT_FASTBOOT_TICK */
 typedef struct {

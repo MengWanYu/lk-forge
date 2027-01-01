@@ -457,7 +457,7 @@ def _emu_verify_arch(
     mu.mem_write(DL_ADDR, efi_img)
     mu.mem_write(ARGS_ADDR, struct.pack(pair_fmt, DL_ADDR, len(efi_img)))
     if is_a64:
-        assert call(5, ARGS_ADDR) == 1 and state["infos"] == ["C-SLOT:FBBOOT_EFI_OK"]
+        assert call(5, ARGS_ADDR) == 0 and state["fails"] == ["c-slot:efi-unsupported"]
     else:
         assert call(5, ARGS_ADDR) == 0 and state["fails"] == ["c-slot:efi-unsupported-a32"]
         # Negative: invalid Android page_size on ARM32 fails closed

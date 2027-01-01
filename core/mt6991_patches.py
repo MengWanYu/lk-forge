@@ -27,7 +27,8 @@ one-shot boot_ticket (CRC-recomputed write-back) or honors FLAG_AUTO_BOOT, other
 redirects to notify_enter_fastboot (fail-closed);
 (b) reboot-fastboot/recovery set_nonrst2(2) dispatches EVT_ISSUE_TICKET;
 (c) the fastboot 'boot' command is registered and forwards EVT_FASTBOOT_BOOT
-with (dl_base, dl_size), then tails to the stock continue handler;
+with (dl_base, dl_size) plus the static L1ApiExtV2 RAM-boot descriptor, then
+tails to the stock continue handler;
 (d) the gate allow path dispatches EVT_BOOT_BANNER(4) via SlotUiExt.ui_sub_sel
     (stock boot_mode | one-shot-ticket flag in bit8); the VINIT/LOGO hooks also
     route through wrappers that initialize SlotUiExt and pass it in x4;
@@ -43,6 +44,8 @@ from typing import Any, Mapping
 
 from keystone import KS_ARCH_ARM64, KS_MODE_LITTLE_ENDIAN, Ks
 
+from core.bdevmap import bdev_layout_from_profile
+from core.fastbootcfg import fastboot_stage_layout_from_profile
 from core.layout import SlotLayout
 from core.policy import CAP_WRITE_GUARD
 from core.slot_c_build import slot_c_ui_ext_off_from_profile
@@ -75,6 +78,14 @@ TICKER_ENTRY_BIN = 0x1900
 TICKER_EVENT_BIN = 0x1B5D74
 TICKER_STARTED_BIN = 0x1B5DB8
 TICKER_PAUSE_BIN = 0x1B5DBC
+# Static L1ApiExtV2 (88 B) for the C-slot RAM fastboot-boot chain, placed in the
+# verified data zero run 0x1B5D74..0x1B5E98 (writable, readable, NX).
+RAMBOOT_EXT_BIN = 0x1B5DC0
+RAMBOOT_EXT_SIZE = 88
+RAMBOOT_EXT_RUN_END = 0x1B5E98
+FBBOOT_STAGE_MIN = 0x6000000
+FBBOOT_STAGE_MAX = 0x8000000
+RAMBOOT_FLAG_DEFER_MAP = 1
 LOGO_ENTRY_BIN = 0xD9E08
 DPUT_ENTRY_BIN = 0xD9E7C
 TICKET_ENTRY_BIN = 0xD9F1C
@@ -750,6 +761,49 @@ ticket_done:
     return bytes(enc)
 
 
+def build_mt6991_ramboot_ext(
+    prof: Mapping[str, Any],
+    *,
+    alias: int = ALIAS,
+) -> bytes:
+    """Serialize the static L1ApiExtV2 for the C-slot RAM boot chain."""
+    s = _sym_va_map(prof, alias)
+    required = (
+        "mblock_alloc",
+        "vmm_alloc_physical",
+        "avb_ops",
+        "kernel_aspace",
+        "vmm_free_region",
+    )
+    missing = [k for k in required if not s.get(k)]
+    if missing:
+        raise ValueError(f"missing MT6991 RAM boot symbols: {', '.join(missing)}")
+    fb = fastboot_stage_layout_from_profile(prof)
+    bdev = bdev_layout_from_profile(prof)
+    flags = RAMBOOT_FLAG_DEFER_MAP if fb.defer_stage_map else 0
+    raw = struct.pack(
+        "<II7Q6I",
+        0x3258454C,  # LK_L1_API_EXT_MAGIC ("LEX2")
+        RAMBOOT_EXT_SIZE,
+        s["mblock_alloc"],
+        s["vmm_alloc_physical"],
+        s["avb_ops"],
+        s["kernel_aspace"],
+        s["vmm_free_region"],
+        0,  # efi_mailbox_va (MT6991 has no EFI1 consumer)
+        0,  # uefi_launch
+        FBBOOT_STAGE_MIN,
+        FBBOOT_STAGE_MAX,
+        bdev.read_off,
+        bdev.read_block_off,
+        fb.mblock_align,
+        flags,
+    )
+    if len(raw) != RAMBOOT_EXT_SIZE:
+        raise ValueError(f"ramboot ext size {len(raw)} != {RAMBOOT_EXT_SIZE}")
+    return raw
+
+
 def build_mt6991_fbboot_dispatch(
     prof: Mapping[str, Any],
     *,
@@ -759,8 +813,9 @@ def build_mt6991_fbboot_dispatch(
     fail_bin: int = FASTBOOT_FAIL_BIN,
     pause_bin: int = TICKER_PAUSE_BIN,
     state_fn_bin: int = FASTBOOT_USB_STATE_FN_BIN,
+    ramboot_ext_bin: int = RAMBOOT_EXT_BIN,
 ) -> bytes:
-    """Assemble the fastboot 'boot' handler at 0xD9A80 (EVT_FASTBOOT_BOOT forwarder)."""
+    """Assemble the fastboot 'boot' forwarder: EVT_FASTBOOT_BOOT + extended args."""
     s = _sym_va_map(prof, alias)
     ui_state = s["ui_state"]
     current_time = s["current_time"]
@@ -770,6 +825,13 @@ mt6991_fbboot_dispatch:
     stp x29, x30, [sp, #-0x40]!
     stp x19, x20, [sp, #0x10]
     stp x1, x2, [sp, #0x20]              // (dl_base, dl_size) event pair
+    movz w9, #0x4246
+    movk w9, #0x3241, lsl #16            // "FBA2" args magic
+    str  w9, [sp, #0x30]
+    str  wzr, [sp, #0x34]
+    adrp x9, #{(alias + ramboot_ext_bin) & ~0xFFF}
+    add  x9, x9, #{(alias + ramboot_ext_bin) & 0xFFF}
+    str  x9, [sp, #0x38]                  // ext = static L1ApiExtV2
     adrp x9, #{(alias + pause_bin) & ~0xFFF}
     add  x9, x9, #{(alias + pause_bin) & 0xFFF}
     mov  w8, #1
@@ -2189,6 +2251,7 @@ def emit_mt6991_minimal_patches(
     usb_download = build_mt6991_usb_download_wrap(prof)
     banner = build_mt6991_banner_dispatch(prof)
     usb_progress = build_mt6991_usb_read_progress(prof)
+    ramboot_ext = build_mt6991_ramboot_ext(prof)
 
     # Layout sanity: entries are packed in address order inside the 0xD9458..0xDA000 cave.
     assert CAVE_BIN + len(loader) <= GATE_ENTRY_BIN, (hex(CAVE_BIN + len(loader)), hex(GATE_ENTRY_BIN))
@@ -2253,6 +2316,11 @@ def emit_mt6991_minimal_patches(
     )
     assert TICKER_EVENT_BIN + 0x40 <= TICKER_STARTED_BIN, hex(TICKER_EVENT_BIN)
     assert TICKER_STARTED_BIN + 4 <= 0x1B6E88, hex(TICKER_STARTED_BIN)
+    assert RAMBOOT_EXT_BIN >= TICKER_PAUSE_BIN + 4, hex(RAMBOOT_EXT_BIN)
+    assert RAMBOOT_EXT_BIN + RAMBOOT_EXT_SIZE <= RAMBOOT_EXT_RUN_END, (
+        hex(RAMBOOT_EXT_BIN + RAMBOOT_EXT_SIZE),
+        hex(RAMBOOT_EXT_RUN_END),
+    )
     assert LOGO_ENTRY_BIN + len(logo) <= DPUT_ENTRY_BIN, hex(LOGO_ENTRY_BIN + len(logo))
     assert DPUT_ENTRY_BIN + len(dput) <= TICKET_ENTRY_BIN, hex(DPUT_ENTRY_BIN + len(dput))
     assert TICKET_ENTRY_BIN + len(ticket) <= CRC32_BIN, hex(TICKET_ENTRY_BIN + len(ticket))
@@ -2303,6 +2371,7 @@ def emit_mt6991_minimal_patches(
             ("ticker_event", TICKER_EVENT_BIN, bytes(0x40)),
             ("ticker_started", TICKER_STARTED_BIN, bytes(4)),
             ("ticker_pause", TICKER_PAUSE_BIN, bytes(4)),
+            ("ramboot_ext", RAMBOOT_EXT_BIN, ramboot_ext),
             ("post_okay_delay", POST_OKAY_DELAY_BIN, post_okay),
             ("logo_entry", LOGO_ENTRY_BIN, logo),
             ("dputc_entry", DPUT_ENTRY_BIN, dput),
@@ -2511,6 +2580,12 @@ def emit_mt6991_minimal_patches(
             FBBOOT_DISP_BIN,
             fbboot_disp,
             f"{len(fbboot_disp)} B fastboot boot -> EVT_FASTBOOT_BOOT forwarder",
+        ),
+        cave_patch(
+            "mt6991_ramboot_ext",
+            RAMBOOT_EXT_BIN,
+            ramboot_ext,
+            f"{RAMBOOT_EXT_SIZE} B static L1ApiExtV2 (mblock/vmm/avb + MT6991 staging layout)",
         ),
         cave_patch(
             "mt6991_fastboot_fetch_entry",

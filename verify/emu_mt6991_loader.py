@@ -79,7 +79,10 @@ from core.fbui_pro_parts.symbols import FbuiProSymbols
 from core.slot_c_build import slot_c_ui_ext_off_from_profile
 from core.mt6991_patches import (
     emit_mt6991_minimal_patches,
+    build_mt6991_ramboot_ext,
     ALIAS,
+    RAMBOOT_EXT_BIN,
+    RAMBOOT_EXT_SIZE,
     TICK_INTERVAL_MS,
     CAVE_BIN,
     API_TBL_BIN,
@@ -955,7 +958,7 @@ def run_fbboot_case(forged: bytes, *, loaded: int, slot_ret: int, dl_base: int =
     struct.pack_into("<Q", ui, 0x28, ARENA_VA)
     struct.pack_into("<I", ui, 0x30, 4)
     uc.mem_write(ALIAS + UI_STATE_BIN, bytes(ui))
-    st = {"slot": [], "pair": None, "continue": 0, "fail": [], "returned": False, "wdt_setlen": [], "wdt_pet": 0,
+    st = {"slot": [], "pair": None, "args": None, "ext": None, "continue": 0, "fail": [], "returned": False, "wdt_setlen": [], "wdt_pet": 0,
           "raw_okay": [], "state4": 0, "notify": 0, "time_calls": 0}
 
     def hook(uc, address, size, _ud):
@@ -974,6 +977,10 @@ def run_fbboot_case(forged: bytes, *, loaded: int, slot_ret: int, dl_base: int =
         if address == ARENA_VA:
             x4 = uc.reg_read(UC_ARM64_REG_X4)
             st["pair"] = struct.unpack("<QQ", bytes(uc.mem_read(x4, 16)))
+            st["args"] = struct.unpack("<QQIIQ", bytes(uc.mem_read(x4, 32)))
+            ext_ptr = st["args"][4]
+            if ext_ptr:
+                st["ext"] = bytes(uc.mem_read(ext_ptr, RAMBOOT_EXT_SIZE))
             st["slot"].append((
                 uc.reg_read(UC_ARM64_REG_X0),
                 uc.reg_read(UC_ARM64_REG_X1) & 0xFFFFFFFF,
@@ -1987,14 +1994,17 @@ def main() -> int:
     # 34) loaded=1 + slot success -> EVT_FASTBOOT_BOOT with pair, then continue.
     f = run_fbboot_case(forged, loaded=1, slot_ret=1)
     want_fb = (ARENA_VA, 4, ALIAS + API_TBL_BIN, 5)
+    want_args = (0x12340000, 0x5000, 0x32414246, 0, ALIAS + RAMBOOT_EXT_BIN)
     passed = (
         f["returned"] and len(f["slot"]) == 1 and f["slot"][0][:4] == want_fb
         and f["pair"] == (0x12340000, 0x5000) and f["notify"] == 1 and f["fail"] == []
+        and f["args"] == want_args
+        and f["ext"] == build_mt6991_ramboot_ext(prof)
         and f["raw_okay"] == [("OKAY", 4)] and f["state4"] == 1
         and f["wdt_setlen"] == [0x78] and f["wdt_pet"] >= 1
         and f["regs_ok"]
     )
-    detail = f"slot={f['slot']} pair={f['pair']} notify={f['notify']} okay={f['raw_okay']} state4={f['state4']} fail={f['fail']} wdt={f['wdt_setlen']}/{f['wdt_pet']} regs_ok={f['regs_ok']}"
+    detail = f"slot={f['slot']} args={f['args']} ext_ok={f['ext'] == build_mt6991_ramboot_ext(prof)} notify={f['notify']} okay={f['raw_okay']} state4={f['state4']} fail={f['fail']} wdt={f['wdt_setlen']}/{f['wdt_pet']} regs_ok={f['regs_ok']}"
     print(f"  [{'PASS' if passed else 'FAIL'}] fastboot boot dispatch success: {detail}")
     ok = ok and passed
 

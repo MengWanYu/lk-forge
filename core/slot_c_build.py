@@ -130,6 +130,7 @@ def slot_c_extra_defines(prof: Mapping[str, Any], *, style: str) -> list[str]:
     ]
     if key_scheme == KEY_SCHEME_MT6991:
         defines.append("SLOT_KEY_SCHEME_MT6991=1")
+        defines.append("SLOT_RAMBOOT=1")
     if log_use_hdr:
         defines.append("SLOT_LOG_USE_HDR=1")
     if style == "pro":
