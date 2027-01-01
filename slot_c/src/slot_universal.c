@@ -27,6 +27,7 @@
 #include "lk_l1_api.h"
 #include "abl_fbui.h"
 #include "ambient_fbui.h"
+#include "fb_boot.h"
 
 #define FBBOOT_MAX_SIZE (128u * 1024u * 1024u)
 
@@ -155,7 +156,7 @@ static uint32_t handle_boot_banner(const L1ApiTable *api, uintptr_t arg) {
     return amb_on_boot_banner(api, (SlotUiExt *)arg);
 }
 
-static uint32_t handle_fastboot_boot(const L1ApiTable *api, const FastbootBootArgs *args) {
+static __attribute__((unused)) uint32_t handle_fastboot_boot(const L1ApiTable *api, const FastbootBootArgs *args) {
     if (!args || !args->dl_base || args->dl_size < 0x100u || args->dl_size > FBBOOT_MAX_SIZE) {
         fail_reason(api, "c-slot:bad-args");
         return 0u;
@@ -390,7 +391,12 @@ uint32_t slot_entry(void *base, uint32_t len, const L1ApiTable *api,
         case EVT_BOOT_BANNER:
             return handle_boot_banner(api, arg);
         case EVT_FASTBOOT_BOOT:
+#if defined(LK_FORGE_FB_BOOT_SYMS)
+            /* Full Z8-class staging: mblock + VMM + AVB preloaded hook + EFI1 mailbox. */
+            return fb_boot_handle(api, (uintptr_t)base, (const FastbootBootArgs *)arg);
+#else
             return handle_fastboot_boot(api, (const FastbootBootArgs *)arg);
+#endif
         case EVT_ISSUE_TICKET:
             return handle_issue_ticket(api, arg);
         case EVT_REMOTE_CMD:
