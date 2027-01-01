@@ -101,5 +101,6 @@ fastboot boot /path/to/app.efi
   - `python verify/emu_fbboot.py`: verifies `"boot"` registration, fail-closed checks, and `dputc_cb` preservation.
   - `python verify/emu_fbboot_avb.py`: runs 8 test cases (single 32 B shim heap allocation, `mblock_alloc` + `vmm_alloc_physical` staging, `AvbOps->get_preloaded_partition` hit/miss controls, UAF guard, OOM fail-closed, bare-image `AVB0`/`AVBf` synthesis with `stage_size` bound, existing `AVBf` preservation, and oversized bare-image guard).
 - **Hardware verification**: Verified end-to-end on the reference iQOO Z8 for both AVB-signed stock boot images and unsigned bare `boot.img` images, with zero flash writes to `boot_a`.
+- **C-slot route on hardware (MT6991)**: On the OnePlus Ace 5 Ultra (PLC110 / MT6991), the complete chain in `slot_c/include/slot_ramboot.h` was verified with `fastboot boot boot_a.img` (64 MiB image): the device returned `C-SLOT:FBBOOT_OK` and continued the stock boot flow. Only the work slot `lk_a` was written; `boot_a`/`boot_b` were untouched.
 
 For slot policy rules and device setup, see [**Getting Started & Device Porting**](./PORTING.md).
