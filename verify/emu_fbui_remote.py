@@ -13,7 +13,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from core.layout import layout_from_profile
-from core.profile_loader import load_profile
+from core.profile_loader import feature_enabled, load_profile
 from core.fbui_pro import build_fbui_pro_module
 from core.fbui_ambient import build_fbui_ambient_module
 from core.fbui_pro_parts.symbols import FbuiProSymbols
@@ -156,8 +156,8 @@ def main() -> int:
         print(f"  [{'PASS' if cond else 'FAIL'}] {name}: {detail}")
 
     bodies = {
-        "pro": build_fbui_pro_module(symbols=syms, policy_off=lay.policy_off, expdb_ring_off=lay.expdb_ring_off, expdb_ring_size=lay.expdb_ring_size),
-        "ambient": build_fbui_ambient_module(symbols=syms, policy_off=lay.policy_off, expdb_ring_off=lay.expdb_ring_off, expdb_ring_size=lay.expdb_ring_size),
+        "pro": build_fbui_pro_module(symbols=syms, policy_off=lay.policy_off, expdb_ring_off=lay.expdb_ring_off, expdb_ring_size=lay.expdb_ring_size, remote_cmd=feature_enabled(prof, "remote_cmd")),
+        "ambient": build_fbui_ambient_module(symbols=syms, policy_off=lay.policy_off, expdb_ring_off=lay.expdb_ring_off, expdb_ring_size=lay.expdb_ring_size, remote_cmd=feature_enabled(prof, "remote_cmd")),
     }
     for label, body in bodies.items():
         r = run_remote(body, 1)

@@ -206,6 +206,21 @@ def load_profile(path: Path | str) -> dict[str, Any]:
     return doc
 
 
+def feature_enabled(prof: dict[str, Any] | None, name: str, *, default: bool = False) -> bool:
+    """Read a boolean [features] flag with fail-closed type validation."""
+    if not isinstance(prof, dict):
+        return default
+    feats = prof.get("features")
+    if feats is None:
+        return default
+    if not isinstance(feats, dict):
+        raise ValueError("[features] must be a table")
+    val = feats.get(name, default)
+    if not isinstance(val, bool):
+        raise ValueError(f"[features].{name} must be a bool, got {val!r}")
+    return val
+
+
 def parse_profile_identity(
     path: Path,
     prof: dict[str, Any] | None = None,

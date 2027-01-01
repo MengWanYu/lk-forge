@@ -281,6 +281,8 @@ def build_ambient_install_plan(
     defer_stage_map=False,
     expdb_ring_off: int = 0x7E00000,
     expdb_ring_size: int = 0x200000,
+    remote_cmd: bool = False,
+    filter_platform_product: bool = False,
 ) -> list[tuple[str, int, bytes]]:
     """Build ordered (label, offset, stg1_payload) writes for Ambient v9.2 (AMBA@asset_off + SLTX@0x700000).
 
@@ -313,6 +315,8 @@ def build_ambient_install_plan(
         defer_stage_map=defer_stage_map,
         expdb_ring_off=expdb_ring_off,
         expdb_ring_size=expdb_ring_size,
+        remote_cmd=remote_cmd,
+        filter_platform_product=filter_platform_product,
     )
     pkg = pack_slot_module(body)
     plan.append((f"SLTX module ({len(pkg)} B)", slot_off, build_slotwrite_payload(syms, slot_off, pkg, part=work_slot)))
@@ -387,7 +391,7 @@ def main(argv: list[str] | None = None) -> int:
         f"profile={profile.name}{ov_tag}"
     )
     from core.layout import layout_from_profile
-    from core.profile_loader import load_profile
+    from core.profile_loader import feature_enabled, load_profile
     from core.fbstride import stride_align_from_profile
     from core.keymap import key_scheme_from_profile
     from core.logmap import log_layout_from_profile
@@ -401,6 +405,8 @@ def main(argv: list[str] | None = None) -> int:
         log_layout = log_layout_from_profile(_lp)
         bdev_layout = bdev_layout_from_profile(_lp)
         fb_stage = fastboot_stage_layout_from_profile(_lp)
+        remote_cmd = feature_enabled(_lp, "remote_cmd")
+        filter_platform_product = feature_enabled(_lp, "filter_platform_product")
         syms = load_syms_from_profile(profile, overlay_path=overlay)
     except (ValueError, FileNotFoundError) as exc:
         print(f"ERROR: {exc}")
@@ -451,6 +457,8 @@ def main(argv: list[str] | None = None) -> int:
                 defer_stage_map=fb_stage.defer_stage_map,
                 expdb_ring_off=layout.expdb_ring_off,
                 expdb_ring_size=layout.expdb_ring_size,
+                remote_cmd=remote_cmd,
+                filter_platform_product=filter_platform_product,
             )
             for label, off, step_pl in plan:
                 print(f"[slot_ctl] install-fbui(ambient) {label} -> {work_slot}@0x{off:X} ({len(step_pl)} B)")
@@ -460,7 +468,7 @@ def main(argv: list[str] | None = None) -> int:
                     return rc
             return 0
         if a.style == "pro":
-            body = build_fbui_pro_module(interactive_ms=max(0, a.wait_ms), work_slot=work_slot, symbols=syms, policy_off=layout.policy_off, stride_align_px=stride_align, key_scheme=key_scheme, log_layout=log_layout, bdev_layout=bdev_layout, mblock_align=fb_stage.mblock_align, defer_stage_map=fb_stage.defer_stage_map, expdb_ring_off=layout.expdb_ring_off, expdb_ring_size=layout.expdb_ring_size)
+            body = build_fbui_pro_module(interactive_ms=max(0, a.wait_ms), work_slot=work_slot, symbols=syms, policy_off=layout.policy_off, stride_align_px=stride_align, key_scheme=key_scheme, log_layout=log_layout, bdev_layout=bdev_layout, mblock_align=fb_stage.mblock_align, defer_stage_map=fb_stage.defer_stage_map, expdb_ring_off=layout.expdb_ring_off, expdb_ring_size=layout.expdb_ring_size, remote_cmd=remote_cmd)
         elif a.style == "abl":
             body = build_fbui_abl_module(stride_align_px=stride_align)
         else:

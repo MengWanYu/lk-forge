@@ -49,10 +49,19 @@ def emit_ambient_event_loop(
     policy_off: int = 0x7F0000,
     stride_align_px: int = 32,
     key_scheme: str = "legacy",
+    remote_cmd: bool = False,
 ) -> str:
     """Emit unified entry dispatcher, AMBA fail-closed guard, Ambient+Classic key loops, and early events."""
     stride_src = stride_bytes_asm(stride_align_px)
     key_scheme = validate_key_scheme(key_scheme)
+    if not isinstance(remote_cmd, bool):
+        raise ValueError(f"remote_cmd must be a bool, got {remote_cmd!r}")
+    remote_dispatch = (
+        "    cmp w3, #7                         // EVT_REMOTE_CMD (host USB remote toolkit)\n"
+        "    b.eq evt_remote_cmd\n"
+        if remote_cmd
+        else ""
+    )
     if key_scheme == KEY_SCHEME_MT6991:
         key_poll_src = f"""    ldr x9, [x19, #{API_KEY_PRESSED}]
     cbz x9, amb_res_pwr
@@ -104,8 +113,7 @@ amb_vdn_done:
     b.eq evt_fastboot_boot
     cmp w3, #6                         // EVT_ISSUE_TICKET
     b.eq evt_issue_ticket
-    cmp w3, #7                         // EVT_REMOTE_CMD (host USB remote toolkit)
-    b.eq evt_remote_cmd
+{remote_dispatch}
 
     // Validate display geometry via L1 API
     ldr x8, [x19, #{API_GD_PTR}]

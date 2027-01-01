@@ -61,6 +61,7 @@ from core.profile_loader import (
     discover_profiles,
     find_profile_by_sha256,
     load_profile_with_meta,
+    feature_enabled,
     resolve_profile_spec,
     sha256_file,
 )
@@ -913,6 +914,8 @@ def cmd_build_verify(args: argparse.Namespace) -> int:
             dev_model = str(dev_info["model"])
             dev_soc = str(dev_info["soc"])
             amba_off_display = layout.asset_off
+            remote_cmd = feature_enabled(prof, "remote_cmd")
+            filter_platform_product = feature_enabled(prof, "filter_platform_product")
 
             amb_body = build_fbui_ambient_module(
                 work_slot=work_slot,
@@ -929,6 +932,8 @@ def cmd_build_verify(args: argparse.Namespace) -> int:
                 defer_stage_map=fb_stage.defer_stage_map,
                 expdb_ring_off=layout.expdb_ring_off,
                 expdb_ring_size=layout.expdb_ring_size,
+                remote_cmd=remote_cmd,
+                filter_platform_product=filter_platform_product,
             )
             amb_pkg = pack_slot_module(amb_body)
             v_amb = verify_slot_package(amb_pkg)
@@ -945,7 +950,7 @@ def cmd_build_verify(args: argparse.Namespace) -> int:
             amba_path.write_bytes(amba_blob)
             artifacts.append(("slot_amba_v2", amba_path, len(amba_blob), _sha256_bytes(amba_blob)))
 
-            pro_body = build_fbui_pro_module(work_slot=work_slot, symbols=syms, policy_off=layout.policy_off, stride_align_px=stride_align, key_scheme=key_scheme, log_layout=log_layout, bdev_layout=bdev_layout, mblock_align=fb_stage.mblock_align, defer_stage_map=fb_stage.defer_stage_map, expdb_ring_off=layout.expdb_ring_off, expdb_ring_size=layout.expdb_ring_size)
+            pro_body = build_fbui_pro_module(work_slot=work_slot, symbols=syms, policy_off=layout.policy_off, stride_align_px=stride_align, key_scheme=key_scheme, log_layout=log_layout, bdev_layout=bdev_layout, mblock_align=fb_stage.mblock_align, defer_stage_map=fb_stage.defer_stage_map, expdb_ring_off=layout.expdb_ring_off, expdb_ring_size=layout.expdb_ring_size, remote_cmd=remote_cmd)
             pro_pkg = pack_slot_module(pro_body)
             v_pro = verify_slot_package(pro_pkg)
             if not v_pro["valid"]:

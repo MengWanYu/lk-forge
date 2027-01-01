@@ -61,8 +61,36 @@ from core.fbui_pro_parts.symbols import (
 )
 
 
-def emit_ambient_screens(log_start_off: int = 0x48, log_len_off: int = 0x4C) -> str:
+def emit_ambient_screens(
+    log_start_off: int = 0x48,
+    log_len_off: int = 0x4C,
+    filter_platform_product: bool = False,
+) -> str:
     """Emit all Ambient v9.2 screen drawing routines + amb_cfg_items table."""
+    if not isinstance(filter_platform_product, bool):
+        raise ValueError(f"invalid filter_platform_product: {filter_platform_product!r}")
+    product_filter_src = (
+        "    // Reject MTK platform-style ids: 'k' + digit, or \"mt\".\n"
+        "    orr w8, w8, #0x20\n"
+        "    mov x9, x0\n"
+        "    cmp w8, #0x6b                       // 'k'\n"
+        "    b.ne ardm_chk_mt\n"
+        "    ldrb w11, [x9, #1]\n"
+        "    sub w11, w11, #0x30\n"
+        "    cmp w11, #9\n"
+        "    b.ls ardm_fb\n"
+        "    b ardm_unknown\n"
+        "ardm_chk_mt:\n"
+        "    cmp w8, #0x6d                       // 'm'\n"
+        "    b.ne ardm_unknown\n"
+        "    ldrb w11, [x9, #1]\n"
+        "    orr w11, w11, #0x20\n"
+        "    cmp w11, #0x74                      // 't'\n"
+        "    b.eq ardm_fb\n"
+        "ardm_unknown:\n"
+        if filter_platform_product
+        else ""
+    )
     return f"""
 // ============================================================================
 // Boot Config item descriptor table (16 bytes per entry; +4 = bit_idx for event_loop.py!)
@@ -169,24 +197,7 @@ amb_resolve_device_model:
     cbz x0, ardm_fb
     ldrb w8, [x0]
     cbz w8, ardm_fb
-    // Reject MTK platform-style ids: 'k' + digit, or "mt".
-    orr w8, w8, #0x20
-    mov x9, x0
-    cmp w8, #0x6b                       // 'k'
-    b.ne ardm_chk_mt
-    ldrb w11, [x9, #1]
-    sub w11, w11, #0x30
-    cmp w11, #9
-    b.ls ardm_fb
-    b ardm_unknown
-ardm_chk_mt:
-    cmp w8, #0x6d                       // 'm'
-    b.ne ardm_unknown
-    ldrb w11, [x9, #1]
-    orr w11, w11, #0x20
-    cmp w11, #0x74                      // 't'
-    b.eq ardm_fb
-ardm_unknown:
+{product_filter_src}
     // Case-insensitive compare against s_unknown ("unknown")
     mov x9, x0
     adr x10, s_unknown

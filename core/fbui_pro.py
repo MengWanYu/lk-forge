@@ -114,6 +114,7 @@ def build_fbui_pro_module(
     defer_stage_map: bool = False,
     expdb_ring_off: int = 0x7E00000,
     expdb_ring_size: int = 0x200000,
+    remote_cmd: bool = False,
 ) -> bytes:
     """Assemble the full PIC 8x16 ABL fbui + first-screen logo overlay + ticket handler.
 
@@ -140,6 +141,8 @@ def build_fbui_pro_module(
         raise ValueError(f"unsupported mblock_align: {mblock_align!r}")
     if not isinstance(defer_stage_map, bool):
         raise ValueError(f"invalid defer_stage_map: {defer_stage_map!r}")
+    if not isinstance(remote_cmd, bool):
+        raise ValueError(f"invalid remote_cmd: {remote_cmd!r}")
 
     # Stack frame layout (0x340 bytes):
     #   +0x00..+0x5F  saved x29..x30, x19..x28
@@ -159,20 +162,26 @@ def build_fbui_pro_module(
     #   +0x204  u32 misc_valid
     #   +0x208..+0x27F 120 B log single-line scratch buffer
     #   +0x280  u64 rw_arena (slot_base + 0x200000 if resident, else 0)
-    src = "".join(
-        (
-            emit_entry_and_event_loop(
-                interactive_ms=interactive_ms,
-                hard_cap_ms=hard_cap_ms,
-                force_demo_dialog=force_demo_dialog,
-                stride_align_px=stride_align_px,
-                key_scheme=key_scheme,
-            ),
+    sections = [
+        emit_entry_and_event_loop(
+            interactive_ms=interactive_ms,
+            hard_cap_ms=hard_cap_ms,
+            force_demo_dialog=force_demo_dialog,
+            stride_align_px=stride_align_px,
+            key_scheme=key_scheme,
+            remote_cmd=remote_cmd,
+        )
+    ]
+    if remote_cmd:
+        sections.append(
             emit_remote_command_handler(
                 expdb_ring_off=expdb_ring_off,
                 expdb_ring_size=expdb_ring_size,
                 ui_ok_msg="UI:CLASSIC_OK",
-            ),
+            )
+        )
+    sections.extend(
+        (
             emit_uefi_launch(syms),
             emit_fb_boot(syms, work_slot, bdev_read_off=bdev_layout.read_off, bdev_read_block_off=bdev_layout.read_block_off, mblock_align=mblock_align, defer_stage_map=defer_stage_map),
             emit_early_events(policy_off=policy_off),
@@ -181,6 +190,7 @@ def build_fbui_pro_module(
             emit_rodata(work_slot),
         )
     )
+    src = "".join(sections)
     enc, _cnt = _KS.asm(src, 0)
     if enc is None:
         raise RuntimeError("failed to assemble fbui_pro")

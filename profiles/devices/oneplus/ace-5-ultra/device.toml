@@ -10,6 +10,8 @@ fallback = "lk_b"
 
 [features]
 write_guard = true
+remote_cmd = true
+filter_platform_product = true
 
 [device]
 vendor = "oneplus"
