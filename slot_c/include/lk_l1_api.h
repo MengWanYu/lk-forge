@@ -111,7 +111,9 @@ typedef struct {
 #ifndef SLOT_EXPDB_RING_OFF
 #define SLOT_EXPDB_RING_OFF        0x7E00000u
 #endif
+#ifndef SLOT_EXPDB_RING_SIZE
 #define SLOT_EXPDB_RING_SIZE       0x200000u
+#endif
 #define SLOT_EXPDB_PAGE_SIZE       64u
 #define SLOT_EXPDB_MAX_PAGES       (SLOT_EXPDB_RING_SIZE / SLOT_EXPDB_PAGE_SIZE)
 
@@ -200,6 +202,13 @@ typedef struct {
  */
 #define LK_L1_API_EXT_MAGIC        0x3258454Cu /* "LEX2" */
 #define LK_SLOT_EXT_UI_MAGIC       0x3345584Cu /* "LXE3" */
+
+/* Default SlotUiExt placement relative to UiState (override with -DSLOT_UI_EXT_OFF=...).
+ * Legacy Y7s mirrors place the ext at UiState+0x80; profiles with a tighter spare
+ * run (e.g. MT6991 at UiState+0x40) override it at build time. */
+#ifndef SLOT_UI_EXT_OFF
+#define SLOT_UI_EXT_OFF            0x80u
+#endif
 
 typedef struct {
     uint32_t  ext_magic;

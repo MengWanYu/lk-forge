@@ -25,7 +25,7 @@ import hashlib
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from core.paths import LK_FORGE_ROOT, resolve_path
 
@@ -204,6 +204,23 @@ def load_profile(path: Path | str) -> dict[str, Any]:
     """Load a TOML profile (supports both three-tier `extends` and legacy flat profiles)."""
     doc, _chain = load_profile_with_meta(path)
     return doc
+
+
+def feature_enabled(
+    prof: Mapping[str, Any] | None, name: str, *, default: bool = False
+) -> bool:
+    """Read a boolean [features] flag with fail-closed type validation."""
+    if not isinstance(prof, Mapping):
+        return default
+    feats = prof.get("features")
+    if feats is None:
+        return default
+    if not isinstance(feats, Mapping):
+        raise ValueError("[features] must be a table")
+    val = feats.get(name, default)
+    if not isinstance(val, bool):
+        raise ValueError(f"[features].{name} must be a bool, got {val!r}")
+    return val
 
 
 def parse_profile_identity(

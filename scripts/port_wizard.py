@@ -902,6 +902,7 @@ def cmd_build_verify(args: argparse.Namespace) -> int:
             from core.logmap import log_layout_from_profile
             from core.bdevmap import bdev_layout_from_profile
             from core.fastbootcfg import fastboot_stage_layout_from_profile
+            from core.slot_c_build import build_slot_c_body, slot_c_enabled
 
             syms = FbuiProSymbols.from_profile(prof_path)
             stride_align = stride_align_from_profile(prof)
@@ -914,22 +915,26 @@ def cmd_build_verify(args: argparse.Namespace) -> int:
             dev_soc = str(dev_info["soc"])
             amba_off_display = layout.asset_off
 
-            amb_body = build_fbui_ambient_module(
-                work_slot=work_slot,
-                symbols=syms,
-                device_model=dev_model,
-                device_soc=dev_soc,
-                asset_off=amba_off_display,
-                policy_off=layout.policy_off,
-                stride_align_px=stride_align,
-                key_scheme=key_scheme,
-                log_layout=log_layout,
-                bdev_layout=bdev_layout,
-                mblock_align=fb_stage.mblock_align,
-                defer_stage_map=fb_stage.defer_stage_map,
-                expdb_ring_off=layout.expdb_ring_off,
-                expdb_ring_size=layout.expdb_ring_size,
-            )
+            use_slot_c = slot_c_enabled(prof)
+            if use_slot_c:
+                amb_body = build_slot_c_body(prof, style="ambient", work_slot=work_slot)
+            else:
+                amb_body = build_fbui_ambient_module(
+                    work_slot=work_slot,
+                    symbols=syms,
+                    device_model=dev_model,
+                    device_soc=dev_soc,
+                    asset_off=amba_off_display,
+                    policy_off=layout.policy_off,
+                    stride_align_px=stride_align,
+                    key_scheme=key_scheme,
+                    log_layout=log_layout,
+                    bdev_layout=bdev_layout,
+                    mblock_align=fb_stage.mblock_align,
+                    defer_stage_map=fb_stage.defer_stage_map,
+                    expdb_ring_off=layout.expdb_ring_off,
+                    expdb_ring_size=layout.expdb_ring_size,
+                )
             amb_pkg = pack_slot_module(amb_body)
             v_amb = verify_slot_package(amb_pkg)
             if not v_amb["valid"]:
@@ -945,7 +950,10 @@ def cmd_build_verify(args: argparse.Namespace) -> int:
             amba_path.write_bytes(amba_blob)
             artifacts.append(("slot_amba_v2", amba_path, len(amba_blob), _sha256_bytes(amba_blob)))
 
-            pro_body = build_fbui_pro_module(work_slot=work_slot, symbols=syms, policy_off=layout.policy_off, stride_align_px=stride_align, key_scheme=key_scheme, log_layout=log_layout, bdev_layout=bdev_layout, mblock_align=fb_stage.mblock_align, defer_stage_map=fb_stage.defer_stage_map, expdb_ring_off=layout.expdb_ring_off, expdb_ring_size=layout.expdb_ring_size)
+            if use_slot_c:
+                pro_body = build_slot_c_body(prof, style="pro", work_slot=work_slot)
+            else:
+                pro_body = build_fbui_pro_module(work_slot=work_slot, symbols=syms, policy_off=layout.policy_off, stride_align_px=stride_align, key_scheme=key_scheme, log_layout=log_layout, bdev_layout=bdev_layout, mblock_align=fb_stage.mblock_align, defer_stage_map=fb_stage.defer_stage_map, expdb_ring_off=layout.expdb_ring_off, expdb_ring_size=layout.expdb_ring_size)
             pro_pkg = pack_slot_module(pro_body)
             v_pro = verify_slot_package(pro_pkg)
             if not v_pro["valid"]:

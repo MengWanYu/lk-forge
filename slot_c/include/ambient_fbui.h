@@ -17,6 +17,16 @@
 #include "lk_l1_api.h"
 #include "abl_fbui.h"
 
+/* Build-time UI lock: SLOT_FORCE_CLASSIC builds the Classic-only ("pro") variant
+ * while keeping the same source. The default (unified) build follows POLICY bit10. */
+#ifdef SLOT_FORCE_CLASSIC
+#define AMB_UI_CLASSIC(ui)  (1)
+#define AMB_UI_ASSETS       0
+#else
+#define AMB_UI_CLASSIC(ui)  (((ui)->policy_flags & POLICY_FLAG_UI_CLASSIC) != 0u)
+#define AMB_UI_ASSETS       1
+#endif
+
 #define AMB_AMBA_MAGIC     0x41424D41u /* "AMBA" */
 #define AMB_AMBA_VER       2u
 #define AMB_AMBA_MAX_LEN   0xC0000u    /* 768 KiB safety ceiling */
@@ -2032,10 +2042,10 @@ static void slot_draw_handoff_screen(const L1ApiTable *api, uint32_t kind, uint3
         abl_aod_set_idle(ui, 0u);
     }
 
-    if (ui && (ui->policy_flags & POLICY_FLAG_UI_CLASSIC) == 0u &&
+    if (ui && !AMB_UI_CLASSIC(ui) &&
         (ui->drawn & ABL_DRAWN_MODE_MASK) == 2u) {
-        /* Mirror places SlotUiExt ("LXE3") at ui_state + 0x80 inside the same runtime page */
-        const SlotUiExt *cand = (const SlotUiExt *)((const uint8_t *)ui + 0x80u);
+        /* Mirror places SlotUiExt ("LXE3") at UiState + SLOT_UI_EXT_OFF inside the same runtime page */
+        const SlotUiExt *cand = (const SlotUiExt *)((const uint8_t *)ui + SLOT_UI_EXT_OFF);
         if (amb_ext_valid(cand) && cand->asset_state == 1u && cand->asset_cache != NULL) {
             AmbCtx ctx;
             if (amb_init_ctx(api, cand, &ctx)) {
@@ -2309,9 +2319,9 @@ static uint32_t amb_on_usb_status(const L1ApiTable *api, const UsbStatusArgs *st
     if (!ui || (ui->policy_flags & POLICY_FLAG_SLOT_EXEC) == 0u) {
         return 0u;
     }
-    if ((ui->policy_flags & POLICY_FLAG_UI_CLASSIC) == 0u &&
+    if (!AMB_UI_CLASSIC(ui) &&
         (ui->drawn & ABL_DRAWN_MODE_MASK) == 2u) {
-        const SlotUiExt *ext = (const SlotUiExt *)((const uint8_t *)ui + 0x80u);
+        const SlotUiExt *ext = (const SlotUiExt *)((const uint8_t *)ui + SLOT_UI_EXT_OFF);
         if (amb_ext_valid(ext) && ext->asset_state == 1u && ext->asset_cache != NULL) {
             AmbCtx ctx;
             if (amb_init_ctx(api, ext, &ctx)) {
@@ -2981,7 +2991,7 @@ static uint32_t amb_on_boot_banner(const L1ApiTable *api, SlotUiExt *ext) {
 
         int32_t cx = (int32_t)(fb.w / 2u);
         AmbCtx ctx;
-        int has_amba = (amb_ensure_assets(api, ext) && amb_init_ctx(api, ext, &ctx));
+        int has_amba = (AMB_UI_ASSETS && amb_ensure_assets(api, ext) && amb_init_ctx(api, ext, &ctx));
         if (!has_amba) {
             ctx.api = api;
             ctx.ext = ext;
@@ -3076,7 +3086,7 @@ static __attribute__((noinline)) uint32_t amb_on_fastboot_logo(const L1ApiTable 
     if (!ui || (ui->policy_flags & POLICY_FLAG_SLOT_EXEC) == 0u) {
         return 0u;
     }
-    if ((ui->policy_flags & POLICY_FLAG_UI_CLASSIC) != 0u || !amb_ensure_assets(api, ext)) {
+    if (AMB_UI_CLASSIC(ui) || !amb_ensure_assets(api, ext)) {
         return abl_on_fastboot_logo(api);
     }
 
@@ -3113,7 +3123,7 @@ static __attribute__((noinline)) uint32_t amb_handle_classic_tick(const L1ApiTab
         if (amb_ext_valid(ext) && ext->asset_state == 2u) {
             ext->asset_state = 0u; /* retry AMBA v2 in case assets were staged live */
         }
-        if ((ui->policy_flags & POLICY_FLAG_UI_CLASSIC) == 0u && amb_ensure_assets(api, ext)) {
+        if (!AMB_UI_CLASSIC(ui) && amb_ensure_assets(api, ext)) {
             (void)amb_on_fastboot_logo(api, ext);
         } else {
             ui->drawn |= ABL_DRAWN_NO_MODERN;
@@ -3129,7 +3139,7 @@ static __attribute__((noinline)) uint32_t amb_handle_classic_tick(const L1ApiTab
 
 static __attribute__((noinline)) uint32_t amb_on_fastboot_tick(const L1ApiTable *api, SlotUiExt *ext) {
     UiState *ui = (UiState *)api->ui_state;
-    if (!ui || (ui->policy_flags & POLICY_FLAG_UI_CLASSIC) != 0u) {
+    if (!ui || AMB_UI_CLASSIC(ui)) {
         return amb_handle_classic_tick(api, ui, ext);
     }
     int was_unloaded = (amb_ext_valid(ext) && ext->asset_state == 0u) ? 1 : 0;

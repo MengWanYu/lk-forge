@@ -32,6 +32,7 @@ from core.fbui_ambient import (
     validate_ambient_asset_off,
 )
 from core.fbui_pro import build_fbui_pro_module
+from core.slot_c_build import build_slot_c_body, slot_c_enabled
 from core.m3_payloads import (
     build_fbui_abl_module,
     build_fbui_min_module,
@@ -281,6 +282,7 @@ def build_ambient_install_plan(
     defer_stage_map=False,
     expdb_ring_off: int = 0x7E00000,
     expdb_ring_size: int = 0x200000,
+    body: bytes | None = None,
 ) -> list[tuple[str, int, bytes]]:
     """Build ordered (label, offset, stg1_payload) writes for Ambient v9.2 (AMBA@asset_off + SLTX@0x700000).
 
@@ -297,23 +299,24 @@ def build_ambient_install_plan(
         off = asset_off + start
         pl = build_slotwrite_payload(syms, off, chunk, part=work_slot)
         plan.append((f"AMBA chunk {idx + 1}/{total_chunks} ({len(chunk)} B)", off, pl))
-    body = build_fbui_ambient_module(
-        interactive_ms=max(0, wait_ms),
-        work_slot=work_slot,
-        symbols=syms,
-        device_model=device_model,
-        device_soc=device_soc,
-        asset_off=asset_off,
-        policy_off=policy_off,
-        stride_align_px=stride_align_px,
-        key_scheme=key_scheme,
-        log_layout=log_layout,
-        bdev_layout=bdev_layout,
-        mblock_align=mblock_align,
-        defer_stage_map=defer_stage_map,
-        expdb_ring_off=expdb_ring_off,
-        expdb_ring_size=expdb_ring_size,
-    )
+    if body is None:
+        body = build_fbui_ambient_module(
+            interactive_ms=max(0, wait_ms),
+            work_slot=work_slot,
+            symbols=syms,
+            device_model=device_model,
+            device_soc=device_soc,
+            asset_off=asset_off,
+            policy_off=policy_off,
+            stride_align_px=stride_align_px,
+            key_scheme=key_scheme,
+            log_layout=log_layout,
+            bdev_layout=bdev_layout,
+            mblock_align=mblock_align,
+            defer_stage_map=defer_stage_map,
+            expdb_ring_off=expdb_ring_off,
+            expdb_ring_size=expdb_ring_size,
+        )
     pkg = pack_slot_module(body)
     plan.append((f"SLTX module ({len(pkg)} B)", slot_off, build_slotwrite_payload(syms, slot_off, pkg, part=work_slot)))
     return plan
@@ -434,6 +437,11 @@ def main(argv: list[str] | None = None) -> int:
     elif a.cmd == "install-fbui":
         if a.style == "ambient":
             dev_info = _load_merged_device_info(profile, overlay)
+            body = (
+                build_slot_c_body(_lp, style="ambient", work_slot=work_slot)
+                if slot_c_enabled(_lp)
+                else None
+            )
             plan = build_ambient_install_plan(
                 syms,
                 work_slot=work_slot,
@@ -451,6 +459,7 @@ def main(argv: list[str] | None = None) -> int:
                 defer_stage_map=fb_stage.defer_stage_map,
                 expdb_ring_off=layout.expdb_ring_off,
                 expdb_ring_size=layout.expdb_ring_size,
+                body=body,
             )
             for label, off, step_pl in plan:
                 print(f"[slot_ctl] install-fbui(ambient) {label} -> {work_slot}@0x{off:X} ({len(step_pl)} B)")
@@ -460,7 +469,10 @@ def main(argv: list[str] | None = None) -> int:
                     return rc
             return 0
         if a.style == "pro":
-            body = build_fbui_pro_module(interactive_ms=max(0, a.wait_ms), work_slot=work_slot, symbols=syms, policy_off=layout.policy_off, stride_align_px=stride_align, key_scheme=key_scheme, log_layout=log_layout, bdev_layout=bdev_layout, mblock_align=fb_stage.mblock_align, defer_stage_map=fb_stage.defer_stage_map, expdb_ring_off=layout.expdb_ring_off, expdb_ring_size=layout.expdb_ring_size)
+            if slot_c_enabled(_lp):
+                body = build_slot_c_body(_lp, style="pro", work_slot=work_slot)
+            else:
+                body = build_fbui_pro_module(interactive_ms=max(0, a.wait_ms), work_slot=work_slot, symbols=syms, policy_off=layout.policy_off, stride_align_px=stride_align, key_scheme=key_scheme, log_layout=log_layout, bdev_layout=bdev_layout, mblock_align=fb_stage.mblock_align, defer_stage_map=fb_stage.defer_stage_map, expdb_ring_off=layout.expdb_ring_off, expdb_ring_size=layout.expdb_ring_size)
         elif a.style == "abl":
             body = build_fbui_abl_module(stride_align_px=stride_align)
         else:

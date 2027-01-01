@@ -10,6 +10,13 @@ fallback = "lk_b"
 
 [features]
 write_guard = true
+slot_c = true
+
+[slot_c]
+# SlotUiExt ("LXE3") offset relative to UiState (bin 0x1BA420 -> 0x1BA460).
+# 72 B fits inside the all-zero run 0x1BA458..0x1BA4D0 and avoids the dead
+# 8-byte `bti c; b .` stubs at 0x1BA450/0x1BA4D0/0x1BA550 (see core/slot_c_build.py).
+ui_ext_off = 0x40
 
 [device]
 vendor = "oneplus"

@@ -90,6 +90,7 @@ def compile_arch(
     work_part: str = "lk_a",
     policy_off: int = POLICY_DEFAULT_OFF,
     expdb_ring_off: int = 0x7E00000,
+    extra_defines: list[str] | None = None,
 ) -> tuple[bytes, bytes]:
     clang = _find_tool("clang")
     lld = _find_tool("lld")
@@ -122,6 +123,17 @@ def compile_arch(
         f"-DPOLICY_DEFAULT_OFF=0x{policy_off:X}u",
         f"-DSLOT_EXPDB_RING_OFF=0x{expdb_ring_off:X}u",
     ]
+    for extra in extra_defines or []:
+        if not isinstance(extra, str) or not extra:
+            raise ValueError(f"invalid extra define: {extra!r}")
+        name = extra.split("=", 1)[0]
+        if (
+            not name
+            or not (name[0].isalpha() or name[0] == "_")
+            or not all(ch.isalnum() or ch == "_" for ch in name)
+        ):
+            raise ValueError(f"invalid extra define name: {extra!r}")
+        define_flags.append(f"-D{extra}")
 
     cmd_cc = [
         clang,
