@@ -22,6 +22,8 @@ from typing import Any, Mapping
 DEFAULT_SLOT_OFF = 0x700000
 DEFAULT_ASSET_OFF = 0x720000
 DEFAULT_POLICY_OFF = 0x7F0000
+DEFAULT_EXPDB_RING_OFF = 0x7E00000
+DEFAULT_EXPDB_RING_SIZE = 0x200000
 SLOT_REGION_MAX = 0x10000      # SLTX header (32 B) + max body (64 KiB)
 ASSET_REGION_MAX = 0xC0000     # AMBA v2 safety ceiling (see assets.py)
 POLICY_REGION_SIZE = 0x1000    # one owned 4 KiB page
@@ -33,6 +35,8 @@ class SlotLayout:
     slot_off: int = DEFAULT_SLOT_OFF
     asset_off: int = DEFAULT_ASSET_OFF
     policy_off: int = DEFAULT_POLICY_OFF
+    expdb_ring_off: int = DEFAULT_EXPDB_RING_OFF
+    expdb_ring_size: int = DEFAULT_EXPDB_RING_SIZE
 
     def validate(self) -> "SlotLayout":
         vals = (self.slot_off, self.asset_off, self.policy_off)
@@ -63,6 +67,16 @@ class SlotLayout:
             raise ValueError(
                 f"[layout].policy_off 0x{self.policy_off:X} page exceeds 16 MiB partition"
             )
+        for name, v in (
+            ("expdb_ring_off", self.expdb_ring_off),
+            ("expdb_ring_size", self.expdb_ring_size),
+        ):
+            if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+                raise ValueError(f"[layout].{name} must be a non-negative int, got {v!r}")
+        if self.expdb_ring_size <= 0 or self.expdb_ring_size % 64:
+            raise ValueError(
+                f"[layout].expdb_ring_size must be a positive multiple of 64, got 0x{self.expdb_ring_size:X}"
+            )
         return self
 
 
@@ -78,6 +92,8 @@ def layout_from_profile(prof: Mapping[str, Any]) -> SlotLayout:
         slot_off=int(sec.get("slot_off", DEFAULT_SLOT_OFF)),
         asset_off=int(sec.get("asset_off", DEFAULT_ASSET_OFF)),
         policy_off=int(sec.get("policy_off", DEFAULT_POLICY_OFF)),
+        expdb_ring_off=int(sec.get("expdb_ring_off", DEFAULT_EXPDB_RING_OFF)),
+        expdb_ring_size=int(sec.get("expdb_ring_size", DEFAULT_EXPDB_RING_SIZE)),
     ).validate()
 
 

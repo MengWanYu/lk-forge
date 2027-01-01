@@ -927,6 +927,8 @@ def cmd_build_verify(args: argparse.Namespace) -> int:
                 bdev_layout=bdev_layout,
                 mblock_align=fb_stage.mblock_align,
                 defer_stage_map=fb_stage.defer_stage_map,
+                expdb_ring_off=layout.expdb_ring_off,
+                expdb_ring_size=layout.expdb_ring_size,
             )
             amb_pkg = pack_slot_module(amb_body)
             v_amb = verify_slot_package(amb_pkg)
@@ -943,7 +945,7 @@ def cmd_build_verify(args: argparse.Namespace) -> int:
             amba_path.write_bytes(amba_blob)
             artifacts.append(("slot_amba_v2", amba_path, len(amba_blob), _sha256_bytes(amba_blob)))
 
-            pro_body = build_fbui_pro_module(work_slot=work_slot, symbols=syms, policy_off=layout.policy_off, stride_align_px=stride_align, key_scheme=key_scheme, log_layout=log_layout, bdev_layout=bdev_layout, mblock_align=fb_stage.mblock_align, defer_stage_map=fb_stage.defer_stage_map)
+            pro_body = build_fbui_pro_module(work_slot=work_slot, symbols=syms, policy_off=layout.policy_off, stride_align_px=stride_align, key_scheme=key_scheme, log_layout=log_layout, bdev_layout=bdev_layout, mblock_align=fb_stage.mblock_align, defer_stage_map=fb_stage.defer_stage_map, expdb_ring_off=layout.expdb_ring_off, expdb_ring_size=layout.expdb_ring_size)
             pro_pkg = pack_slot_module(pro_body)
             v_pro = verify_slot_package(pro_pkg)
             if not v_pro["valid"]:

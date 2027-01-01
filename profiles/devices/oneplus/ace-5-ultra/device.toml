@@ -24,6 +24,8 @@ key_scheme = "mt6991"   # Vol-Up=key_pressed(6); Vol-Down=L1 API 0xD0 (vol_down_
 slot_off   = 0xB00000   # SLTX header+body (<= 64 KiB body)
 asset_off  = 0xB20000   # AMBA v2 asset pack (<= 0xC0000)
 policy_off = 0xBF0000   # 32 B POLICY page
+expdb_ring_off  = 0x7C00000   # expdb ring starts near the 128 MiB tail
+expdb_ring_size = 0x3FF000    # ring body before header @0x7FFF000
 
 [screen]
 width       = 1272
