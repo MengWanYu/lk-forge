@@ -45,6 +45,13 @@ When cutting a new release:
 
 1. **Create `vX.Y.Z.md` + `vX.Y.Z_zh-CN.md`** here (both languages, keep them in sync). Structure: intro → highlights (with visuals) → porting & ABI impact → links.
 2. **Assets**: put release-note-only images in `changelog/assets/`, named `vX.Y.Z-<topic>.<ext>` (e.g. `v2.6.0-aurora-menu.png`). Images shared with the docs live in [`docs/assets/`](../docs/assets/) instead — reference them with relative paths (`../docs/assets/...`).
+   **Release cover banner**: generate it with the reusable, data-driven tool — never edit images by hand:
+   ```bash
+   python scripts/make_banner.py --version X.Y.Z \
+       --summary "Keyword · Keyword · Keyword" \
+       --summary-en "Keyword · Keyword · Keyword"
+   ```
+   Rules: the subtitle is the release summary in **keyword phrases only — at most 3 groups joined by ` · `, no sentences**. Output follows the naming convention (`vX.Y.Z-hero.png` + `vX.Y.Z-hero-zh.png`); embed it at the top of that version's illustrated notes. The text-free base (`hero-base.png`) and the chip logo (up-arrow variant, rendered programmatically) are shared across all releases. Layout is customized via the constants at the top of `scripts/make_banner.py`.
 3. **Videos / large media**: do **not** commit them. Upload via the GitHub Release editor (drag & drop produces a permanent `github.com/user-attachments/...` URL) and hotlink that URL from the notes.
 4. **GitHub Release body**: paste a **bilingual** body — top line `**English** · [**简体中文**](#简体中文)` as jump anchors, then the English section, a `---` divider, and the Chinese section (GitHub Releases have no native language switch; one tag = one body). In release bodies, convert relative image links to absolute URLs (`https://github.com/MengWanYu/lk-forge/raw/main/changelog/assets/...`) — relative paths are not always rendered there. `user-attachments` URLs work as-is.
 5. **Update this index** and add a condensed entry to [`CHANGELOG.md`](../CHANGELOG.md) (Keep-a-Changelog style) linking to the detailed file.
