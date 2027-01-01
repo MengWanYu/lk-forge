@@ -12,6 +12,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import os
 import shutil
@@ -226,6 +227,35 @@ def _find_tool(name: str) -> str:
     )
 
 
+@functools.lru_cache(maxsize=None)
+def _tool_takes_posix_paths(tool: str) -> bool:
+    """True if `tool` is a Cygwin-target MSYS2 build that rejects Windows-style
+    absolute paths (C:\\...) as file arguments.
+
+    Discriminator: cygwin-variant LLVM tools live in the MSYS2 `usr/bin` tree,
+    next to cygpath.exe; native ucrt64/mingw64/clang64 builds do not and accept
+    Windows paths as-is.
+    """
+    if os.name != "nt":
+        return False
+    try:
+        return (Path(tool).resolve().parent / "cygpath.exe").is_file()
+    except OSError:
+        return False
+
+
+def _tool_arg(tool: str, p) -> str:
+    """Convert a file argument to the path style `tool` understands.
+
+    Cygwin-target tools need POSIX style (/c/...); native tools keep Windows
+    paths. Relative paths pass through unchanged (both styles accept them).
+    """
+    s = str(p)
+    if _tool_takes_posix_paths(tool) and len(s) >= 3 and s[1] == ":" and s[2] in "\\/":
+        return "/" + s[0].lower() + s[2:].replace("\\", "/")
+    return s
+
+
 def compile_arch(
     arch: str,
     src: Path,
@@ -299,11 +329,11 @@ def compile_arch(
         "-Wextra",
         "-Werror",
         "-I",
-        str(ROOT / "include"),
+        _tool_arg(clang, ROOT / "include"),
         "-c",
-        str(src),
+        _tool_arg(clang, src),
         "-o",
-        str(obj),
+        _tool_arg(clang, obj),
     ]
     r = subprocess.run(cmd_cc, cwd=str(ROOT), capture_output=True, text=True, env=env)
     if r.returncode != 0:
@@ -316,19 +346,19 @@ def compile_arch(
         "-m",
         ld_emul,
         "-T",
-        str(ROOT / "link.ld"),
+        _tool_arg(lld, ROOT / "link.ld"),
         "--no-dynamic-linker",
         "-Bstatic",
-        str(obj),
+        _tool_arg(lld, obj),
         "-o",
-        str(elf),
+        _tool_arg(lld, elf),
     ]
     r_ld = subprocess.run(cmd_ld, cwd=str(ROOT), capture_output=True, text=True, env=env)
     if r_ld.returncode != 0:
         raise RuntimeError(f"ld.lld ({arch}) failed:\n{r_ld.stdout}\n{r_ld.stderr}")
 
     r2 = subprocess.run(
-        [objcopy, "-O", "binary", str(elf), str(raw)],
+        [objcopy, "-O", "binary", _tool_arg(objcopy, elf), _tool_arg(objcopy, raw)],
         cwd=str(ROOT),
         capture_output=True,
         text=True,
@@ -474,7 +504,9 @@ def _emu_verify_arch(
         struct.pack_into("<I", hdr, 32, udp)           # dtb_pa
         struct.pack_into("<I", hdr, 36, 0x800)         # blob_size (gz)
         hdr[48:56] = b"RAWBOOT-"
-        dtb = struct.pack(">II", 0xEDFE0DD0, 0x100) + b"\xD1" * 0xF8
+        # FDT magic 0xd00dfeed is stored BIG-endian in the blob (bytes D0 0D FE ED);
+        # the code LE-loads it as 0xEDFE0DD0 (same check as uefi_boot.py).
+        dtb = struct.pack(">II", 0xD00DFEED, 0x100) + b"\xD1" * 0xF8
         uefi_img = bytes(hdr) + b"\x99" * 0x800 + dtb
         state_extra: dict[str, object] = {
             "uefi_img": uefi_img,

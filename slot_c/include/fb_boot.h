@@ -453,8 +453,13 @@ static uint32_t fb_boot_handle(const L1ApiTable *api, uintptr_t arena_base,
         if (!chunk) {
             return 0u;
         }
+        /* NB: pointer arithmetic, not array indexing — `chunk[-0x10u + i]`
+         * would wrap the index to 0xfffffff0u in 32-bit unsigned and then
+         * zero-extend to a wild 64-bit offset. */
+        const uint8_t *chunk_hdr = chunk - 0x10;
+        uint8_t *stage_hdr = stage_va - 0x10;
         for (uint32_t i = 0u; i < 16u; i++) {
-            stage_va[-0x10u + (int32_t)i] = chunk[-0x10u + (int32_t)i];
+            stage_hdr[i] = chunk_hdr[i];
         }
     }
 
