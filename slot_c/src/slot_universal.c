@@ -280,10 +280,48 @@ static uint32_t handle_reset_ab_retry(const L1ApiTable *api) {
     intptr_t wr = api->bio_write(h, buf, 0x800, sizeof(buf));
     api->bio_close(h);
     if (wr == (intptr_t)sizeof(buf) && api->info) {
-        api->info("TOOL:RETRY_RESET_OK");
+        api->info("FBUI:RESET_TRIES");
     }
     return (wr == (intptr_t)sizeof(buf)) ? 1u : 0u;
 }
+
+#if defined(LK_FORGE_AB_SLOTS)
+/* Switch active slot in misc@0x800 (BCAB), mirroring the Python amb_switch_active_slot
+ * (core/fbui_ambient_parts/event_loop.py:1894): flip slot_suffix @+1, then set both
+ * slot_info bytes absolutely -- active slot retry=7/prio=15 (0x7F), inactive retry=7/prio=14
+ * (0x7E). Fail-closed on magic or CRC mismatch (no write). */
+static uint32_t handle_switch_active_slot(const L1ApiTable *api) {
+    if (!api->bio_open || !api->bio_read || !api->bio_write || !api->bio_close) {
+        return 0u;
+    }
+    uint8_t buf[32];
+    void *h = api->bio_open("misc");
+    if (!h) {
+        return 0u;
+    }
+    if (api->bio_read(h, buf, 0x800, sizeof(buf)) != (intptr_t)sizeof(buf)) {
+        api->bio_close(h);
+        return 0u;
+    }
+    uint32_t magic = read_le32(buf + 4u);
+    if ((magic != 0x41434200u && magic != 0x42414300u) ||
+        read_le32(buf + 28u) != ieee_crc32(buf, 28u)) {
+        api->bio_close(h);
+        return 0u; /* fail-closed on invalid or corrupted BCAB */
+    }
+    uint32_t to_b = (buf[1u] != (uint8_t)'b'); /* 'b' -> switch to 'a'; anything else -> 'b' */
+    buf[1u] = (uint8_t)(to_b ? 'b' : 'a');
+    buf[0x0C] = (uint8_t)(to_b ? 0x7Eu : 0x7Fu);
+    buf[0x0E] = (uint8_t)(to_b ? 0x7Fu : 0x7Eu);
+    write_le32(buf + 28u, ieee_crc32(buf, 28u));
+    intptr_t wr = api->bio_write(h, buf, 0x800, sizeof(buf));
+    api->bio_close(h);
+    if (wr == (intptr_t)sizeof(buf) && api->info) {
+        api->info(to_b ? "FBUI:SLOT_SWITCH_B" : "FBUI:SLOT_SWITCH_A");
+    }
+    return (wr == (intptr_t)sizeof(buf)) ? 1u : 0u;
+}
+#endif /* LK_FORGE_AB_SLOTS */
 
 /* Read one bounds-checked 64-byte page from expdb 2 MiB tail ring & emit printable ASCII */
 static uint32_t handle_expdb_page(const L1ApiTable *api, uint32_t page_idx) {

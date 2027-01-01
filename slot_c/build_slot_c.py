@@ -72,6 +72,7 @@ from core.buildinfo import (  # noqa: E402
     version_line_utf8,
 )
 from core.fbui_ambient_parts.assets import load_device_info_from_profile  # noqa: E402
+from core.profile_loader import load_profile  # noqa: E402
 from core.fbui_pro_parts.symbols import (  # noqa: E402
     FbuiProSymbols,
     SymbolConfigError,
@@ -141,6 +142,16 @@ def profile_defines(profile_path: Path, arch: str) -> tuple[list[str], dict[str,
     ]
     if arch != "arm64":
         return defines, None
+    # [features] ab_slots: A/B slot tools (switch active slot + reset retries) in the
+    # Ambient UI. arm64-only for now -- the ARMv7 slot budget (64 KiB hard cap) cannot
+    # hold it, and current ARMv7 targets (Y7s) are non-A/B anyway.
+    if profile_path.is_file():
+        try:
+            feats = load_profile(profile_path).get("features") or {}
+            if isinstance(feats, dict) and feats.get("ab_slots"):
+                defines.append("-DLK_FORGE_AB_SLOTS")
+        except (OSError, ValueError):
+            pass
     try:
         syms = FbuiProSymbols.from_profile(profile_path)
     except (SymbolConfigError, ValueError, FileNotFoundError):
@@ -409,6 +420,7 @@ def _emu_verify_arch(
     policy_off: int = POLICY_DEFAULT_OFF,
     expdb_ring_off: int = 0x7E00000,
     fb_syms: dict[str, int] | None = None,
+    ab_slots_ui: bool = False,
 ) -> None:
     is_a64 = arch == "arm64"
     BASE = 0x10000000
@@ -873,6 +885,96 @@ def _emu_verify_arch(
     # Negative: out-of-bounds expdb page (>= 32768) rejected fail-closed
     assert call(7, 0x100 + 32768) == 0 and not state["infos"]
 
+    # 9. Ambient Tools UI (LK_FORGE_AB_SLOTS builds): slot-switch & reset-retries modals.
+    #    Headless drive of the Ambient key state machine (drawing skipped, logic real):
+    #    fake SlotUiExt with assets "loaded" -> Tools row 0/4 -> confirm modal -> misc write.
+    if ab_slots_ui and is_a64:
+        EXT_ADDR = 0x10086000
+        CACHE_ADDR = 0x10087000  # fake asset cache ptr (state=1 + len>=64 passes ensure_assets)
+
+        def make_ext(screen: int, sub_sel: int) -> None:
+            e = bytearray(72)
+            struct.pack_into("<I", e, 0x00, 0x3345584C)  # "LXE3"
+            struct.pack_into("<I", e, 0x04, 72)          # size >= sizeof(SlotUiExt)
+            struct.pack_into("<Q", e, 0x18, CACHE_ADDR)  # asset_cache
+            struct.pack_into("<I", e, 0x20, 64)          # asset_cache_len
+            struct.pack_into("<I", e, 0x24, 1)           # asset_state = loaded
+            struct.pack_into("<I", e, 0x38, screen)      # ui_screen
+            struct.pack_into("<I", e, 0x3C, sub_sel)     # ui_sub_sel
+            struct.pack_into("<I", e, 0x40, 0)           # ui_flags
+            mu.mem_write(EXT_ADDR, bytes(e))
+
+        def rd_ext(off: int) -> int:
+            return struct.unpack_from("<I", bytes(mu.mem_read(EXT_ADDR + off, 4)))[0]
+
+        ui2 = bytearray(64)
+        struct.pack_into("<I", ui2, 0x00, 1)             # loaded
+        struct.pack_into("<I", ui2, 0x1C, 2)             # drawn = Ambient
+        struct.pack_into("<I", ui2, 0x34, FLAG_SLOT_EXEC)  # SLOT_EXEC on, UI_CLASSIC off
+        mu.mem_write(UI_STATE, bytes(ui2))
+
+        # 9a. Tools row 0 (switch active slot) opens confirm modal with act=5, prev=Tools
+        make_ext(1, 0)
+        state["keys"] = {1: 0, 2: 0, 3: 1}               # PWR rising edge
+        assert call(3, EXT_ADDR) == 1
+        assert rd_ext(0x38) == 4                         # AMB_SCR_MODAL
+        fl = rd_ext(0x40)
+        assert (fl >> 24) & 0xF == 5 and (fl >> 28) & 1 == 1  # act=5, PREV_TOOLS
+        # Confirm (dlg_choice=1) on a second PWR edge -> handle_switch_active_slot
+        state["keys"] = {1: 0, 2: 0, 3: 0}
+        assert call(3, EXT_ADDR) == 0                    # release tick, no edge
+        struct.pack_into("<I", ui2, 0x0C, 1)             # dlg_choice = Confirm
+        mu.mem_write(UI_STATE, bytes(ui2))
+        state["misc_bcab"] = _make_bcab(1, 0)            # suffix byte @+1 = 0 -> switch to 'b'
+        state["keys"] = {1: 0, 2: 0, 3: 1}
+        assert call(3, EXT_ADDR) == 1
+        assert state["infos"] == ["FBUI:SLOT_SWITCH_B"], state["infos"]
+        assert len(state["writes"]) == 1
+        lbl, off, out_bcab = state["writes"][0]
+        assert lbl == "misc" and off == 0x800, (lbl, off)
+        assert out_bcab[1] == ord("b") and out_bcab[0x0C] == 0x7E and out_bcab[0x0E] == 0x7F
+        assert struct.unpack_from("<I", out_bcab, 28)[0] == (zlib.crc32(out_bcab[:28]) & 0xFFFFFFFF)
+        assert rd_ext(0x38) == 1                          # back on Tools
+        assert struct.unpack_from("<I", bytes(mu.mem_read(UI_STATE, 64)), 0x0C)[0] == 0
+
+        # 9b. Tools row 4 (reset retries) -> modal act=6 -> handle_reset_ab_retry
+        make_ext(1, 4)
+        state["keys"] = {1: 0, 2: 0, 3: 0}
+        call(3, EXT_ADDR)                                 # clear PWR edge state
+        state["keys"] = {1: 0, 2: 0, 3: 1}
+        assert call(3, EXT_ADDR) == 1
+        assert rd_ext(0x38) == 4 and (rd_ext(0x40) >> 24) & 0xF == 6
+        state["keys"] = {1: 0, 2: 0, 3: 0}
+        call(3, EXT_ADDR)
+        struct.pack_into("<I", ui2, 0x0C, 1)              # Confirm
+        mu.mem_write(UI_STATE, bytes(ui2))
+        state["misc_bcab"] = _make_bcab(1, 0)             # tries 1/0 -> restored to 7/7
+        state["keys"] = {1: 0, 2: 0, 3: 1}
+        assert call(3, EXT_ADDR) == 1
+        assert state["infos"] == ["FBUI:RESET_TRIES"], state["infos"]
+        assert len(state["writes"]) == 1
+        lbl, off, out_bcab = state["writes"][0]
+        assert lbl == "misc" and off == 0x800
+        assert (out_bcab[0x0C] >> 4) & 7 == 7 and (out_bcab[0x0E] >> 4) & 7 == 7
+        assert out_bcab[0x0C] & 0x0F == 7 and out_bcab[0x0E] & 0x0F == 6  # prio bits preserved
+        assert struct.unpack_from("<I", out_bcab, 28)[0] == (zlib.crc32(out_bcab[:28]) & 0xFFFFFFFF)
+
+        # 9c. Negative: corrupted BCAB CRC -> confirm executes but fail-closes (no write)
+        make_ext(1, 0)
+        state["keys"] = {1: 0, 2: 0, 3: 0}
+        call(3, EXT_ADDR)
+        state["keys"] = {1: 0, 2: 0, 3: 1}
+        assert call(3, EXT_ADDR) == 1 and rd_ext(0x38) == 4
+        state["keys"] = {1: 0, 2: 0, 3: 0}
+        call(3, EXT_ADDR)
+        struct.pack_into("<I", ui2, 0x0C, 1)
+        mu.mem_write(UI_STATE, bytes(ui2))
+        state["misc_bcab"] = _make_bcab(1, 0, corrupt_crc=True)
+        state["keys"] = {1: 0, 2: 0, 3: 1}
+        assert call(3, EXT_ADDR) == 1
+        assert not state["writes"] and not state["infos"]  # silent fail-closed
+        assert rd_ext(0x38) == 1                          # modal still closes back to Tools
+
     print(f"[EMU-{tag}] PASS: all 8 events + negative controls verified (ARM64/ARM32 parity)")
 
 
@@ -922,6 +1024,7 @@ def main(argv: list[str] | None = None) -> int:
                 policy_off=policy_off,
                 expdb_ring_off=expdb_ring_off,
                 fb_syms=fb_syms,
+                ab_slots_ui=("-DLK_FORGE_AB_SLOTS" in (extra_defines or [])),
             )
 
     print(f"CROSS-ARCH FREESTANDING C SLTX: ALL PASS ({' + '.join(arches)})")

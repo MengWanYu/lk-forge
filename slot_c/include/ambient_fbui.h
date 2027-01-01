@@ -1505,6 +1505,38 @@ static __attribute__((noinline)) void amb_draw_debug_console(const AmbCtx *c, in
 }
 
 /* ---- Crash Summary Card (v9.2 Crimson) ---- */
+#if defined(LK_FORGE_AB_SLOTS)
+/* Live A/B slot readout from misc@0x800 (BCAB), fail-closed on magic/CRC mismatch.
+ * Returns 1 with the active slot suffix ('a'/'b', raw byte) and its tries_remaining. */
+static int amb_read_slot_state(const L1ApiTable *api, uint8_t *suffix_out, uint8_t *tries_out) {
+    uint8_t buf[32];
+    if (!api || !api->bio_open || !api->bio_read || !api->bio_close) {
+        return 0;
+    }
+    void *h = api->bio_open("misc");
+    if (!h) {
+        return 0;
+    }
+    intptr_t got = api->bio_read(h, buf, 0x800, (size_t)sizeof(buf));
+    api->bio_close(h);
+    if (got != (intptr_t)sizeof(buf)) {
+        return 0;
+    }
+    uint32_t magic = ((uint32_t)buf[4]) | ((uint32_t)buf[5] << 8) |
+                     ((uint32_t)buf[6] << 16) | ((uint32_t)buf[7] << 24);
+    uint32_t stored = ((uint32_t)buf[28]) | ((uint32_t)buf[29] << 8) |
+                      ((uint32_t)buf[30] << 16) | ((uint32_t)buf[31] << 24);
+    if ((magic != 0x41434200u && magic != 0x42414300u) ||
+        stored != abl_crc32_ieee(buf, 28u)) {
+        return 0; /* fail-closed on invalid or corrupted BCAB */
+    }
+    *suffix_out = buf[1u];
+    uint8_t info = (buf[1u] == (uint8_t)'b') ? buf[0x0Eu] : buf[0x0Cu];
+    *tries_out = (uint8_t)((info >> 4) & 7u);
+    return 1;
+}
+#endif
+
 static __attribute__((noinline)) void amb_draw_crash_card(const AmbCtx *c, int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
     int32_t w = x1 - x0;
     int32_t h = y1 - y0;
@@ -1530,7 +1562,30 @@ static __attribute__((noinline)) void amb_draw_crash_card(const AmbCtx *c, int32
 
     amb_draw_text_vc(c, "\xE6\xA7\xBD\xE4\xBD\x8D\xE4\xB8\x8E\xE9\x87\x8D\xE8\xAF\x95", /* 槽位与重试 */
                      rcol, y0 + 132, AMB_FN_DESC_22, 0xFFC0848Au);
+#if defined(LK_FORGE_AB_SLOTS)
+    /* Live readout from misc@0x800 BCAB (fail-closed -> "Slot N/A" on any mismatch). */
+    {
+        static const char tpl[] = {'S', 'l', 'o', 't', ' ', 0, ' ', 0xC2, 0xB7, ' ', 0, '/', '7', 0};
+        char line[16];
+        uint8_t sfx = 0u;
+        uint8_t tries = 7u;
+        if (amb_read_slot_state(c->api, &sfx, &tries) && (sfx == 'a' || sfx == 'b')) {
+            for (uint32_t i = 0u; i < sizeof(tpl); i++) {
+                line[i] = tpl[i];
+            }
+            line[5] = (char)sfx;
+            line[10] = (char)('0' + (tries & 7u));
+        } else {
+            const char *na = "Slot N/A";
+            for (uint32_t i = 0u; i < 9u; i++) {
+                line[i] = na[i];
+            }
+        }
+        amb_draw_text_vc(c, line, rcol, y0 + 168, AMB_FN_PILL_23B, 0xFFFFC274u);
+    }
+#else
     amb_draw_text_vc(c, "Slot A \xC2\xB7 7/7", rcol, y0 + 168, AMB_FN_PILL_23B, 0xFFFFC274u);
+#endif
 
     /* Boot reason hex readout */
     uint32_t br = (c->api && c->api->boot_reason_ptr)
@@ -1857,7 +1912,9 @@ static __attribute__((noinline)) void amb_draw_modal_card_step(const AmbCtx *c, 
     amb_grad_rrect_v(c, cx0, cy0, cw, ch, 42, 0xFF182134u, 0xFF0E131Eu);
     amb_stroke_rrect_a(c, cx0, cy0, cw, ch, 42, 0xFF94B8F0u,
                        (p_q8 >= 256u) ? 88u : ((88u * ca + 128u) >> 8), 2);
-    const char *title = (act < 4u) ? amb_main_label(act) : amb_tools_label(4u);
+    /* act 5 = Tools row 0 (switch active slot), act 6 = Tools row 4 (reset retries) */
+    const char *title = (act < 4u) ? amb_main_label(act)
+                                  : amb_tools_label((act == 5u) ? 0u : 4u);
     amb_draw_text_center_a(c, title, cx, 1016 + dy_shift, AMB_FN_MENU_46B, 0xFFF8FAFFu, ca);
     amb_draw_modal_btns_ex(c, cx0 + 52, 1094 + dy_shift, cw - 104, choice ? 256u : 0u, ca);
     if (p_q8 >= 256u) {
@@ -2065,6 +2122,12 @@ static void slot_draw_handoff_screen(const L1ApiTable *api, uint32_t kind, uint3
 /* Full resident UEFI launcher; defined in fb_boot.h (included after this header). */
 static uint32_t fb_boot_uefi_launch(const L1ApiTable *api);
 #endif
+/* misc@0x800 BCAB handlers; defined in slot_universal.c (after this header is included).
+ * handle_reset_ab_retry backs both EVT_REMOTE_CMD(2) and the Tools UI row. */
+static uint32_t handle_reset_ab_retry(const L1ApiTable *api);
+#if defined(LK_FORGE_AB_SLOTS)
+static uint32_t handle_switch_active_slot(const L1ApiTable *api);
+#endif
 
 static void amb_execute_action(const L1ApiTable *api, const AmbCtx *c, uint32_t act) {
     if (!api) return;
@@ -2097,6 +2160,14 @@ static void amb_execute_action(const L1ApiTable *api, const AmbCtx *c, uint32_t 
             if (api->set_nonrst2) api->set_nonrst2(1u);
             if (api->mtk_halt) api->mtk_halt(1u, 0u);
             break;
+#if defined(LK_FORGE_AB_SLOTS)
+        case 5u: /* Tools: switch active slot (misc@0x800 BCAB, fail-closed) */
+            (void)handle_switch_active_slot(api);
+            break;
+        case 6u: /* Tools: reset A/B retry counters (misc@0x800 BCAB, fail-closed) */
+            (void)handle_reset_ab_retry(api);
+            break;
+#endif
         default:
             break;
     }
@@ -3399,7 +3470,29 @@ static __attribute__((noinline)) uint32_t amb_on_fastboot_tick(const L1ApiTable 
                             (void)amb_flip_policy_bit(api, ui, POLICY_FLAG_UI_CLASSIC);
                             if (api->info) api->info("SLTX-C:THEME_CLASSIC");
                             (void)abl_on_fastboot_logo(api);
-                        } else if (ext->ui_sub_sel == 5u) {
+                        }
+#if defined(LK_FORGE_AB_SLOTS)
+                        else if (ext->ui_sub_sel == 0u || ext->ui_sub_sel == 4u) {
+                            /* Row 0 = switch active slot (act 5), Row 4 = reset A/B retries (act 6):
+                             * open the shared confirm modal, safe default Cancel. */
+                            uint32_t tool_act = (ext->ui_sub_sel == 0u) ? 5u : 6u;
+                            ext->ui_flags = (ext->ui_flags & ~(0x0Fu << 24) & ~AMB_UIF_PREV_TOOLS) |
+                                            (tool_act << 24) | AMB_UIF_PREV_TOOLS;
+                            ui->dlg_choice = 0u; /* safe default: Cancel */
+                            ext->ui_screen = AMB_SCR_MODAL;
+                            if (has_ctx) {
+                                amb_anim_cancel_ext(ext);
+                                amb_draw_tools_screen(&ctx, ui, ext->ui_sub_sel);
+                                amb_dim_screen(&ctx, 92u);
+                                amb_anim_start(&ctx, ext, ui, AMB_ANIM_MODAL_IN, 0u, 0u,
+                                               0, 256, AMB_ANIM_DUR_MODAL_MS,
+                                               tool_act, 0u, 1);
+                                abl_flush(api, &ctx.fb);
+                                started_anim = 1;
+                            }
+                        }
+#endif
+                        else if (ext->ui_sub_sel == 5u) {
                             ext->ui_screen = AMB_SCR_MAIN;
                             if (has_ctx) { amb_anim_start_page(&ctx, ext, ui, -1); started_anim = 1; }
                         }

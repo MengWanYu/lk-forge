@@ -19,6 +19,9 @@ fallback = "lk_b"
 [features]
 # Optional public Block 3A POLICY-aware write guard (sets runtime CAP_WRITE_GUARD in L1ApiTable).
 write_guard = true
+# Enable the A/B slot tools (switch active slot + reset retry counters) in the Ambient UI.
+# ARMv7 non-A/B devices (e.g. Y7s) leave this off -- the slot budget has no room for it.
+ab_slots = true
 
 [device]
 # Optional display metadata injected into Ambient FBUI (runtime getvar("product") overrides model when present).
