@@ -294,6 +294,24 @@ static const char *abl_find_var(const L1ApiTable *api, const char *key) {
     return NULL;
 }
 
+/* Module-facing key ABI is PER-ROUTE (see ambient_fbui.h for the verified
+ * references): v64 Z8 = Vol-Dn key 6 + pwr_seq counter power; ARMv7 Y7s mirror
+ * normalizes to 1/2/3 via adapter_key_pressed. */
+#if defined(LK_FORGE_RW_EXT)
+#define ABL_KEY_VOL_UP 1u
+#define ABL_KEY_VOL_DN 6u
+#else
+#define ABL_KEY_VOL_UP 1u
+#define ABL_KEY_VOL_DN 2u
+#endif
+
+static __attribute__((unused, noinline)) uint32_t abl_pwr_seq_now(const L1ApiTable *api) {
+    if (api && api->pwr_seq_ptr) {
+        return *(const volatile uint32_t *)(uintptr_t)api->pwr_seq_ptr;
+    }
+    return 0u;
+}
+
 static int abl_resolve_fb(const L1ApiTable *api, AblFb *out) {
     out->fb = NULL;
     out->w = 0u;
@@ -605,10 +623,12 @@ static uint32_t abl_log_line_color(const char *s, uint32_t n) {
     return ABL_COL_LOG_SAGE;
 }
 
-static int abl_log_region(const L1ApiTable *api, const char **out_buf, uint32_t *out_len) {
+static int abl_resolve_log_window(const L1ApiTable *api, const char **out_buf, uint32_t *out_len) {
     if (!api || !api->log_buf_ptr || !out_buf || !out_len) {
         return 0;
     }
+    *out_buf = NULL;
+    *out_len = 0u;
     const char *base = NULL;
 #if defined(__aarch64__)
     base = *(const char *const *)(uintptr_t)api->log_buf_ptr;
@@ -637,8 +657,33 @@ static int abl_log_region(const L1ApiTable *api, const char **out_buf, uint32_t 
     if (len == 0u || start > size || len > (size - start)) {
         return 0;
     }
+    if (len > 8192u) {
+        start += (len - 8192u);
+        len = 8192u;
+    }
     *out_buf = base + start;
     *out_len = len;
+    return 1;
+#elif defined(__aarch64__)
+    uint32_t max_len = 32768u;
+    if (api->log_hdr_ptr) {
+        const uint8_t *hdr = *(const uint8_t *const *)(uintptr_t)api->log_hdr_ptr;
+        if (hdr) {
+            uint32_t off_lk = *(const volatile uint32_t *)(hdr + 0x48u);
+            uint32_t sz_lk = *(const volatile uint32_t *)(hdr + 0x4Cu);
+            if (off_lk < 0x400000u && sz_lk > 0u && sz_lk <= 0x400000u) {
+                base += off_lk;
+                if (sz_lk > 65536u) {
+                    base += (sz_lk - 65536u);
+                    max_len = 65536u;
+                } else {
+                    max_len = sz_lk;
+                }
+            }
+        }
+    }
+    *out_buf = base;
+    *out_len = max_len;
     return 1;
 #else
     *out_buf = base;
@@ -647,40 +692,37 @@ static int abl_log_region(const L1ApiTable *api, const char **out_buf, uint32_t 
 #endif
 }
 
+static inline int abl_log_region(const L1ApiTable *api, const char **out_buf, uint32_t *out_len) {
+    return abl_resolve_log_window(api, out_buf, out_len);
+}
+
 static void abl_draw_debug_log(const L1ApiTable *api, const AblFb *f) {
     if (!api || f->h < 1400u) {
         return;
     }
     const char *buf = NULL;
-    uint32_t log_len = 0u;
-    int have_log = abl_log_region(api, &buf, &log_len);
+    uint32_t max_len = 0u;
+    int have_log = abl_resolve_log_window(api, &buf, &max_len);
     uint32_t box_w = (f->w > 48u) ? (f->w - 48u) : f->w;
     abl_fill_rect(f, 24u, (uint32_t)abl_vs(f, 1124), box_w, 2u, ABL_COL_RULE);
     abl_draw_ascii(f, 24u, (uint32_t)abl_vs(f, 1192), 2u, ABL_COL_SLATE, "LK BOOT DEBUG LOG");
 
-    if (!have_log || !buf) {
+    if (!have_log || !buf || max_len == 0u) {
         abl_draw_ascii(f, 24u, (uint32_t)abl_vs(f, 1236), 2u, ABL_COL_DIM, "(log_store unavailable)");
         return;
     }
 
-#if SLOT_LOG_USE_HDR
-    if (log_len > 8192u) {
-        buf += (log_len - 8192u);
-        log_len = 8192u;
-    }
-#endif
-
-    /* Collect last 16 meaningful lines (skip key/usb/ddspam), bounded scan of 32 KiB */
+    /* Collect last 16 meaningful lines (skip key/usb/ddspam) */
     const char *lines[16];
     uint32_t lens[16];
     uint32_t total = 0u;
     uint32_t i = 0u;
-    while (i < log_len && buf[i] != '\0') {
-        while (i < log_len && (buf[i] == '\r' || buf[i] == '\n')) {
+    while (i < max_len) {
+        while (i < max_len && (buf[i] == '\r' || buf[i] == '\n' || buf[i] == '\0')) {
             i++;
         }
         uint32_t start = i;
-        while (i < log_len && buf[i] != '\0' && buf[i] != '\r' && buf[i] != '\n') {
+        while (i < max_len && buf[i] != '\0' && buf[i] != '\r' && buf[i] != '\n') {
             i++;
         }
         uint32_t ln = i - start;

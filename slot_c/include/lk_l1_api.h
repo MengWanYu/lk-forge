@@ -117,6 +117,22 @@ typedef struct {
 #define SLOT_EXPDB_PAGE_SIZE       64u
 #define SLOT_EXPDB_MAX_PAGES       (SLOT_EXPDB_RING_SIZE / SLOT_EXPDB_PAGE_SIZE)
 
+/*
+ * v64 L0 loader arena layout (core/v24_patches.py): the loader memaligns a
+ * 2 MiB-aligned arena of 0x210000 bytes; [base, base+0x200000) is flipped RO+X
+ * for the module image, and [base+0x200000, base+0x210000) is 64 KiB of
+ * EXCLUSIVE RW scratch owned by the slot module -- the ONLY persistent writable
+ * storage a module has (its own image pages are read-only, so .data/.bss are
+ * unusable). The v64 dispatch stubs set only x0..x3: x4 (arg) is register
+ * residue -- or a small INTEGER such as the boot_mode for EVT_BOOT_BANNER /
+ * EVT_ISSUE_TICKET -- and is NEVER a pointer. A v64 module must therefore
+ * (a) never dereference `arg` and (b) keep its SlotUiExt in this RW window.
+ * ARMv7 differs: the Y7s mirror always passes a valid SlotUiExt in r4.
+ */
+#define LK_SLOT_RW_SCRATCH_OFF     0x200000u
+#define LK_SLOT_RW_SCRATCH_LEN    0x10000u
+
+
 /* Cross-architecture EFI1 Mailbox (one-shot PE/COFF .efi handoff to optional UEFI) */
 #define EFI1_MAILBOX_MAGIC         0x31494645u /* "EFI1" */
 
@@ -229,6 +245,28 @@ static inline uint32_t slot_key_vol_up(const L1ApiTable *api) {
 static inline uint32_t slot_key_vol_down(const L1ApiTable *api) {
     const L1ApiTableMt6991 *ext = (const L1ApiTableMt6991 *)api;
     return (api && ext->vol_down_key_check && ext->vol_down_key_check()) ? 1u : 0u;
+}
+static inline uint32_t slot_key_power(const L1ApiTable *api) {
+    if (!api || !api->pwr_seq_ptr) {
+        return 0u;
+    }
+    return *(const volatile uint32_t *)(uintptr_t)api->pwr_seq_ptr;
+}
+#define SLOT_KEY_PWR_EDGE(cur, prev) ((uint32_t)(cur) != (uint32_t)(prev))
+#define SLOT_KEY_ANY(vu, vd, pw, edge) ((vu) || (vd) || (edge))
+#elif defined(LK_FORGE_RW_EXT)
+#define SLOT_BOOTMODE_NORMAL        0u
+#define SLOT_BOOTMODE_RECOVERY      2u
+#define SLOT_BOOTMODE_BOOTLOADER    1u
+#define SLOT_HALT_RESET_ACTION      1u
+#define SLOT_HALT_RESET_REASON      0u
+#define SLOT_HALT_POWEROFF_ACTION   0u
+#define SLOT_HALT_POWEROFF_REASON   0u
+static inline uint32_t slot_key_vol_up(const L1ApiTable *api) {
+    return (api && api->key_pressed && api->key_pressed(1u)) ? 1u : 0u;
+}
+static inline uint32_t slot_key_vol_down(const L1ApiTable *api) {
+    return (api && api->key_pressed && api->key_pressed(6u)) ? 1u : 0u;
 }
 static inline uint32_t slot_key_power(const L1ApiTable *api) {
     if (!api || !api->pwr_seq_ptr) {

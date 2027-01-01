@@ -59,6 +59,15 @@
 #ifndef LK_SYM_SMC_BOOT_FID
 #define LK_SYM_SMC_BOOT_FID 0xC2000115u
 #endif
+#ifndef LK_SYM_BDEV_READ_OFF
+#define LK_SYM_BDEV_READ_OFF 0x68u
+#endif
+#ifndef LK_SYM_BDEV_READ_BLK_OFF
+#define LK_SYM_BDEV_READ_BLK_OFF (LK_SYM_BDEV_READ_OFF + 8u)
+#endif
+#ifndef LK_SYM_MBLOCK_ALIGN
+#define LK_SYM_MBLOCK_ALIGN 0x1000u
+#endif
 
 /* Stock LK signatures (verified on MT6896 OS5 lk; parameterized per profile). */
 typedef uintptr_t (*fb_mblock_alloc_fn)(size_t size, size_t align, int64_t limit,
@@ -434,7 +443,7 @@ static uint32_t fb_boot_handle(const L1ApiTable *api, uintptr_t arena_base,
     uint64_t alloc_size = stage_size + 0x1000u; /* extra 4 KiB header page below stage_va */
 
     uintptr_t stage_pa = ((fb_mblock_alloc_fn)FB_SYM_MBLOCK_ALLOC)(
-        (size_t)alloc_size, 0x1000u, -1, 0u, 0u, s_mbk);
+        (size_t)alloc_size, (size_t)LK_SYM_MBLOCK_ALIGN, -1, 0u, 0u, s_mbk);
     if (stage_pa == 0u) {
         return 0u;
     }
@@ -507,15 +516,14 @@ static uint32_t fb_boot_handle(const L1ApiTable *api, uintptr_t arena_base,
         st[2] = stage_size;
     }
 
-    /* Hook boot_a / boot_b / boot bdev read pointers (+0x68 read, +0x70 read_block). */
+    /* Hook boot_a / boot_b / boot bdev read pointers (default +0x68/+0x70; overridable per SoC). */
     {
         static const char *const parts[3] = {"boot_a", "boot_b", "boot"};
         for (uint32_t i = 0u; i < 3u; i++) {
             void *bdev = api->bio_open(parts[i]);
             if (bdev) {
-                volatile uintptr_t *fns = (volatile uintptr_t *)((uint8_t *)bdev + 0x68u);
-                fns[0] = (uintptr_t)&fb_ram_bdev_read;
-                fns[1] = (uintptr_t)&fb_ram_bdev_read_block;
+                *(volatile uintptr_t *)((uint8_t *)bdev + LK_SYM_BDEV_READ_OFF) = (uintptr_t)&fb_ram_bdev_read;
+                *(volatile uintptr_t *)((uint8_t *)bdev + LK_SYM_BDEV_READ_BLK_OFF) = (uintptr_t)&fb_ram_bdev_read_block;
             }
         }
     }

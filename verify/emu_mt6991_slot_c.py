@@ -588,7 +588,7 @@ def _run_variant(
     assert call(6, 0) == 1 and len(state["writes"]) == 1, state["writes"]
     label, off, data = state["writes"][0]
     assert label == "lk_a" and off == policy_off, (label, hex(off))
-    assert decode_policy(data)["boot_ticket"] == 3
+    assert decode_policy(data)["boot_ticket"] == 1
     corrupt = bytearray(state["policy_raw"])
     corrupt[28] ^= 0xFF
     state["policy_raw"] = bytes(corrupt)
@@ -614,7 +614,7 @@ def _run_variant(
 
     # EVT_REMOTE_CMD 2: BCAB validation + reset both slots to tries=7.
     state["misc"] = _make_bcab("a", 1, 0)
-    assert call(7, 2) == 1 and state["infos"] == ["TOOL:RETRY_RESET_OK"], state["infos"]
+    assert call(7, 2) == 1 and state["infos"] == ["FBUI:RESET_TRIES"], state["infos"]
     md = state["misc"]
     assert ((md[0x0C] >> 4) & 7) == 7 and ((md[0x0E] >> 4) & 7) == 7
     assert struct.unpack_from("<I", md, 28)[0] == (zlib.crc32(md[:28]) & 0xFFFFFFFF)

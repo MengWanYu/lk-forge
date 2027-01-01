@@ -130,33 +130,108 @@ static int api_magic_valid(const L1ApiTable *api) {
     return api != NULL && (api->magic & LK_API_MAGIC_NATIVE_MASK) == LK_API_MAGIC_NATIVE;
 }
 
+#if defined(LK_FORGE_RW_EXT)
+/* v64 L0 dispatch stubs (core/v24_patches.py) set only x0..x3: x4 is register
+ * residue (real-device expdb: x4=0xffff7ffe at EVT_FASTBOOT_LOGO -> data abort
+ * in amb_ext_valid). The module therefore NEVER dereferences `arg` on v64 and
+ * keeps its persistent SlotUiExt in the loader's exclusive RW scratch window
+ * [base+0x200000, base+0x210000) -- the only writable storage a module owns.
+ * Defaults come from -D (build_slot_c.py injects the profile's work part,
+ * ambient_asset_off, model and SoC, mirroring how the Python mainline bakes
+ * them in at build time). */
+#ifndef AMB_ASSET_PART
+#define AMB_ASSET_PART SLOT_DEFAULT_WORK_PART
+#endif
+#ifndef AMB_ASSET_OFF
+#define AMB_ASSET_OFF 0x720000u
+#endif
+#ifndef AMB_ASSET_MODEL
+#define AMB_ASSET_MODEL ""
+#endif
+#ifndef AMB_ASSET_SOC
+#define AMB_ASSET_SOC ""
+#endif
+static void slot_rw_ext_init(SlotUiExt *ext) {
+    uint8_t *p = (uint8_t *)ext;
+    for (uint32_t i = 0u; i < (uint32_t)sizeof(*ext); i++) {
+        p[i] = 0u;
+    }
+    ext->ext_magic = LK_SLOT_EXT_UI_MAGIC;
+    ext->size = (uint32_t)sizeof(SlotUiExt);
+    ext->asset_part = AMB_ASSET_PART;
+    ext->asset_off = (uint32_t)AMB_ASSET_OFF;
+    ext->device_model = AMB_ASSET_MODEL;
+    ext->device_soc = AMB_ASSET_SOC;
+    ext->asset_state = 0u; /* first use loads + CRC-verifies the AMBA v2 pack */
+}
+
+static SlotUiExt *slot_resolve_ext(uintptr_t base) {
+    SlotUiExt *ext = (SlotUiExt *)(base + LK_SLOT_RW_SCRATCH_OFF);
+    if (ext->ext_magic != LK_SLOT_EXT_UI_MAGIC || ext->size < (uint32_t)sizeof(SlotUiExt)) {
+        slot_rw_ext_init(ext);
+    }
+    return ext;
+}
+#endif /* LK_FORGE_RW_EXT */
+
 static void fail_reason(const L1ApiTable *api, const char *reason) {
     if (api && api->fastboot_fail) {
         api->fastboot_fail(reason);
     }
 }
 
-static uint32_t handle_early_init(const L1ApiTable *api) {
+static uint32_t handle_early_init(const L1ApiTable *api, uintptr_t base) {
+#if !defined(LK_FORGE_RW_EXT)
+    (void)base; /* armv7 route: ext comes from the mirror's r4, not from base */
+#endif
     UiState *ui = (UiState *)api->ui_state;
     if (ui) {
         ui->drawn = 0u;
     }
+#if defined(LK_FORGE_RW_EXT)
+    /* Re-init the RW ext EVERY boot. Warm reboots preserve RAM: a stale-but-
+     * valid-looking LXE3 block from the previous boot would otherwise make the
+     * module trust heap pointers (asset cache / LUT) that belong to a previous
+     * heap layout -> wild reads on the first draw (real-device expdb: data
+     * fault at amb_add_radial_glow+0x138, FAR=stale-LUT). EARLY_INIT is the
+     * boot-scoped anchor: the L0 loader dispatches it exactly once per boot,
+     * BEFORE any logo/banner/tick. */
+    slot_rw_ext_init((SlotUiExt *)(base + LK_SLOT_RW_SCRATCH_OFF));
+#endif
     if (api->info) {
         api->info("SLTX-C:EARLY_INIT");
     }
     return 1u;
 }
 
-static uint32_t handle_fastboot_logo(const L1ApiTable *api, uintptr_t arg) {
+static uint32_t handle_fastboot_logo(const L1ApiTable *api, uintptr_t base, uintptr_t arg) {
+#if defined(LK_FORGE_RW_EXT)
+    (void)arg; /* v64: x4 is residue -- never a pointer */
+    return amb_on_fastboot_logo(api, slot_resolve_ext(base));
+#else
+    (void)base; /* arm32 mirror always passes a valid SlotUiExt in r4 */
     return amb_on_fastboot_logo(api, (SlotUiExt *)arg);
+#endif
 }
 
-static uint32_t handle_fastboot_tick(const L1ApiTable *api, uintptr_t arg) {
+static uint32_t handle_fastboot_tick(const L1ApiTable *api, uintptr_t base, uintptr_t arg) {
+#if defined(LK_FORGE_RW_EXT)
+    (void)arg; /* v64: x4 is residue -- never a pointer */
+    return amb_on_fastboot_tick(api, slot_resolve_ext(base));
+#else
+    (void)base;
     return amb_on_fastboot_tick(api, (SlotUiExt *)arg);
+#endif
 }
 
-static uint32_t handle_boot_banner(const L1ApiTable *api, uintptr_t arg) {
+static uint32_t handle_boot_banner(const L1ApiTable *api, uintptr_t base, uintptr_t arg) {
+#if defined(LK_FORGE_RW_EXT)
+    /* v64 banner dispatch passes the boot_mode INTEGER in x4 -- never a pointer. */
+    return amb_on_boot_banner_arg(api, slot_resolve_ext(base), (uint32_t)arg);
+#else
+    (void)base; /* arm32 mirror: r4 = valid ext, mode in ext->ui_sub_sel */
     return amb_on_boot_banner(api, (SlotUiExt *)arg);
+#endif
 }
 
 static __attribute__((unused)) uint32_t handle_fastboot_boot(const L1ApiTable *api, const FastbootBootArgs *args) {
@@ -240,10 +315,15 @@ static __attribute__((unused)) uint32_t handle_fastboot_boot(const L1ApiTable *a
 
 /* Fail-closed read-verify-increment-write of POLICY.boot_ticket at work_slot@0x7F0000 */
 static uint32_t handle_issue_ticket(const L1ApiTable *api, uintptr_t arg) {
+    /* Python parity (core/fbui_pro_parts/early_events.py issue_boot_ticket): always
+     * the work slot, boot_ticket SET to 1. The L0 dispatch passes the reboot mode
+     * INTEGER in arg (reboot_ticket_dispatch: "mov w0, w19" mode 2) -- never a
+     * partition name pointer; it must not be dereferenced. */
+    (void)arg;
     if (!api->bio_open || !api->bio_read || !api->bio_write || !api->bio_close) {
         return 0u;
     }
-    const char *part = arg ? (const char *)arg : SLOT_DEFAULT_WORK_PART;
+    const char *part = SLOT_DEFAULT_WORK_PART;
     uint8_t buf[32];
     void *h = api->bio_open(part);
     if (!h) {
@@ -260,8 +340,8 @@ static uint32_t handle_issue_ticket(const L1ApiTable *api, uintptr_t arg) {
         return 0u; /* fail-closed on invalid or corrupted POLICY page */
     }
     uint32_t ticket = read_le32(buf + 16u);
-    if (ticket < POLICY_MAX_TICKET) {
-        ticket += 1u;
+    if (ticket != 1u) {
+        ticket = 1u; /* one-shot ticket: SET to 1 (Python issue_boot_ticket semantics) */
     }
     write_le32(buf + 16u, ticket);
     write_le32(buf + 28u, ieee_crc32(buf, 28u));
@@ -301,10 +381,48 @@ static uint32_t handle_reset_ab_retry(const L1ApiTable *api) {
     intptr_t wr = api->bio_write(h, buf, 0x800, sizeof(buf));
     api->bio_close(h);
     if (wr == (intptr_t)sizeof(buf) && api->info) {
-        api->info("TOOL:RETRY_RESET_OK");
+        api->info("FBUI:RESET_TRIES");
     }
     return (wr == (intptr_t)sizeof(buf)) ? 1u : 0u;
 }
+
+#if defined(LK_FORGE_AB_SLOTS)
+/* Switch active slot in misc@0x800 (BCAB), mirroring the Python amb_switch_active_slot
+ * (core/fbui_ambient_parts/event_loop.py:1894): flip slot_suffix @+1, then set both
+ * slot_info bytes absolutely -- active slot retry=7/prio=15 (0x7F), inactive retry=7/prio=14
+ * (0x7E). Fail-closed on magic or CRC mismatch (no write). */
+static uint32_t handle_switch_active_slot(const L1ApiTable *api) {
+    if (!api->bio_open || !api->bio_read || !api->bio_write || !api->bio_close) {
+        return 0u;
+    }
+    uint8_t buf[32];
+    void *h = api->bio_open("misc");
+    if (!h) {
+        return 0u;
+    }
+    if (api->bio_read(h, buf, 0x800, sizeof(buf)) != (intptr_t)sizeof(buf)) {
+        api->bio_close(h);
+        return 0u;
+    }
+    uint32_t magic = read_le32(buf + 4u);
+    if ((magic != 0x41434200u && magic != 0x42414300u && magic != 0x42414342u) ||
+        read_le32(buf + 28u) != ieee_crc32(buf, 28u)) {
+        api->bio_close(h);
+        return 0u; /* fail-closed on invalid or corrupted BCAB */
+    }
+    uint32_t to_b = (buf[1u] != (uint8_t)'b'); /* 'b' -> switch to 'a'; anything else -> 'b' */
+    buf[1u] = (uint8_t)(to_b ? 'b' : 'a');
+    buf[0x0C] = (uint8_t)(to_b ? 0x7Eu : 0x7Fu);
+    buf[0x0E] = (uint8_t)(to_b ? 0x7Fu : 0x7Eu);
+    write_le32(buf + 28u, ieee_crc32(buf, 28u));
+    intptr_t wr = api->bio_write(h, buf, 0x800, sizeof(buf));
+    api->bio_close(h);
+    if (wr == (intptr_t)sizeof(buf) && api->info) {
+        api->info(to_b ? "FBUI:SLOT_SWITCH_B" : "FBUI:SLOT_SWITCH_A");
+    }
+    return (wr == (intptr_t)sizeof(buf)) ? 1u : 0u;
+}
+#endif /* LK_FORGE_AB_SLOTS */
 
 /* Read one bounds-checked 64-byte page from expdb 2 MiB tail ring & emit printable ASCII */
 static uint32_t handle_expdb_page(const L1ApiTable *api, uint32_t page_idx) {
@@ -404,13 +522,13 @@ uint32_t slot_entry(void *base, uint32_t len, const L1ApiTable *api,
             }
             return 1u;
         case EVT_EARLY_INIT:
-            return handle_early_init(api);
+            return handle_early_init(api, (uintptr_t)base);
         case EVT_FASTBOOT_LOGO:
-            return handle_fastboot_logo(api, arg);
+            return handle_fastboot_logo(api, (uintptr_t)base, arg);
         case EVT_FASTBOOT_TICK:
-            return handle_fastboot_tick(api, arg);
+            return handle_fastboot_tick(api, (uintptr_t)base, arg);
         case EVT_BOOT_BANNER:
-            return handle_boot_banner(api, arg);
+            return handle_boot_banner(api, (uintptr_t)base, arg);
         case EVT_FASTBOOT_BOOT:
 #if defined(LK_FORGE_FB_BOOT_SYMS)
             /* Full Z8-class staging: mblock + VMM + AVB preloaded hook + EFI1 mailbox. */
