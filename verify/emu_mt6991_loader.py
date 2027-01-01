@@ -22,7 +22,7 @@ Closed-loop B (accept path):
 
 Fastboot tick wait wrapper (bin@0xE534 event_wait call -> tick entry):
   9. event signaled immediately -> no slot call, returns 0
- 10. two timeouts then event -> slot tick twice, event_wait called with 50 ms each time,
+ 10. two timeouts then event -> slot tick twice, event_wait called with 30 ms each time,
      args = (slot_base, slot_len, &api_tbl, EVT_FASTBOOT_TICK=3), return 0
  11. non-timeout error (-5) -> propagated unchanged, no slot call
  12. loaded=2 -> timeouts still wait, no slot call
@@ -80,6 +80,7 @@ from core.slot_c_build import slot_c_ui_ext_off_from_profile
 from core.mt6991_patches import (
     emit_mt6991_minimal_patches,
     ALIAS,
+    TICK_INTERVAL_MS,
     CAVE_BIN,
     API_TBL_BIN,
     TICK_ENTRY_BIN,
@@ -1622,12 +1623,12 @@ def main() -> int:
         ALIAS + UI_STATE_BIN + _UI_EXT_OFF,
     )
     passed = (
-        r["wait"] == 3 and r["wait_args"] == [(exp_ev_va, 50)] * 3
+        r["wait"] == 3 and r["wait_args"] == [(exp_ev_va, TICK_INTERVAL_MS)] * 3
         and r["slot"] == 2 and all(a == want_tick_args for a in r["slot_args"])
         and r["wdt_pet"] == 2 and r["key_calls"] == [2, 2]
     )
     detail = (
-        f"wait={r['wait']} args_ok={r['wait_args'] == [(exp_ev_va, 50)] * 3} "
+        f"wait={r['wait']} args_ok={r['wait_args'] == [(exp_ev_va, TICK_INTERVAL_MS)] * 3} "
         f"slot={r['slot']} wdt={r['wdt_pet']} keys={r['key_calls']}"
     )
     print(f"  [{'PASS' if passed else 'FAIL'}] ticker thread loop ticks: {detail}")

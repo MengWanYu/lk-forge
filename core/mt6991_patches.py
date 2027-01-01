@@ -80,7 +80,9 @@ DPUT_ENTRY_BIN = 0xD9E7C
 TICKET_ENTRY_BIN = 0xD9F1C
 CRC32_BIN = 0xD9F74
 FETCH_PUBLISH_ENTRY_BIN = 0xD9FBC
-TICK_INTERVAL_MS = 50
+# C-slot L3 timing (AOD 60 s, pre-dim 50 s, USB card 4 s auto-clear, 60 FPS burst
+# animation stepping) is defined in 30 ms ticks; the ticker thread must match it.
+TICK_INTERVAL_MS = 30
 
 # SlotUiExt initialization + event wrappers: the free tail of the verified
 # 0x1788..0x2000 text cave (after usb_read_progress, which ends at 0x1E0C).
@@ -327,7 +329,7 @@ def build_mt6991_ticker_thread(
     event_bin: int = TICKER_EVENT_BIN,
     interval_ms: int = TICK_INTERVAL_MS,
 ) -> bytes:
-    """Ticker LK thread: wait 50 ms on a private event, then dispatch a tick forever."""
+    """Ticker LK thread: wait 30 ms on a private event, then dispatch a tick forever."""
     s = _sym_va_map(prof, alias)
     event_wait = s["event_wait"]
     ev_va = alias + event_bin
@@ -2406,7 +2408,7 @@ def emit_mt6991_minimal_patches(
             "mt6991_ticker_thread_entry",
             TICKER_ENTRY_BIN,
             ticker_thread,
-            f"{len(ticker_thread)} B independent 50 ms ticker thread loop",
+            f"{len(ticker_thread)} B independent 30 ms ticker thread loop",
         ),
         {
             "name": "mt6991_post_okay_delay_hook",

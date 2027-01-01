@@ -46,6 +46,7 @@ from core.policy import (  # noqa: E402
 )
 from core.profile_loader import load_profile  # noqa: E402
 from core.slot_c_build import build_slot_c_body  # noqa: E402
+from core.mt6991_patches import TICK_INTERVAL_MS  # noqa: E402
 
 API_MAGIC_A64 = 0x0000315650414B4C
 SCREEN_W = 1272
@@ -60,6 +61,7 @@ def _run_variant(
     code: bytes, *, style: str, layout, asset_blob: bytes = b"",
     screen_w: int = SCREEN_W, screen_h: int = SCREEN_H,
 ) -> None:
+    deep = (screen_w, screen_h) == (1272, 2800)
     policy_off = layout.policy_off
     asset_off = layout.asset_off
     expdb_ring_off = layout.expdb_ring_off
@@ -171,6 +173,9 @@ def _run_variant(
         "alloc_ptr": ALLOC_BASE,
         "asset_ok": True,
         "now": 0,
+        "clock_step": 1000,
+        "flushes": 0,
+        "reads": [],
         "policy_raw": encode_policy(
             flags=FLAG_SLOT_EXEC | FLAG_UI_CLASSIC | FLAG_DEBUG_LOG,
             active_slot=0,
@@ -217,6 +222,7 @@ def _run_variant(
             if blob:
                 blob = blob[:n]
                 uc.mem_write(x1, blob)
+            state["reads"].append((label, off, n))
             uc.reg_write(UC_ARM64_REG_X0, len(blob))
         elif addr == WRITE_STUB:
             src = uc.reg_read(UC_ARM64_REG_X1)
@@ -233,9 +239,11 @@ def _run_variant(
                 cur = (cur + align - 1) & ~(align - 1)
             state["alloc_ptr"] = cur + sz
             uc.reg_write(UC_ARM64_REG_X0, cur)
-        elif addr in (CLOSE_STUB, DISP_STUB, CURTIME_STUB):
+        elif addr == DISP_STUB:
+            state["flushes"] = int(state["flushes"]) + 1
+        elif addr in (CLOSE_STUB, CURTIME_STUB):
             if addr == CURTIME_STUB:
-                state["now"] = int(state["now"]) + 1000
+                state["now"] = int(state["now"]) + int(state["clock_step"])
                 uc.reg_write(UC_ARM64_REG_X0, state["now"])
 
     mu.hook_add(UC_HOOK_CODE, hook, begin=STUB_BASE, end=STUB_BASE + 0xB0)
@@ -244,6 +252,8 @@ def _run_variant(
         state["infos"].clear()
         state["fails"].clear()
         state["writes"].clear()
+        state["reads"].clear()
+        state["flushes"] = 0
         mu.reg_write(UC_ARM64_REG_SP, STACK)
         mu.reg_write(UC_ARM64_REG_LR, SENTINEL)
         mu.reg_write(UC_ARM64_REG_X0, BASE)
@@ -267,17 +277,33 @@ def _run_variant(
             for shift in (0, 8, 16)
         )
 
-    def tap_vd(arg: int = 0, n: int = 1) -> None:
+    def tap_vd(arg: int = 0, n: int = 1) -> list[int]:
+        counts: list[int] = []
         for _ in range(n):
             state["vol_down"] = 1
             call(3, arg)
+            counts.append(int(state["flushes"]))
             state["vol_down"] = 0
             call(3, arg)
+        return counts
 
-    def tap_power(arg: int = 0) -> None:
+    def tap_power(arg: int = 0) -> int:
         cur = struct.unpack("<I", mu.mem_read(pwrseq, 4))[0]
         mu.mem_write(pwrseq, struct.pack("<I", cur + 1))
         call(3, arg)
+        return int(state["flushes"])
+
+    def usb_args(op: int, done: int = 0, total: int = 0, elapsed: int = 0,
+                 reason: int = 0, part: bytes = b"") -> bytes:
+        raw = bytearray(48)
+        struct.pack_into("<I", raw, 0x00, 0x53425355)
+        struct.pack_into("<I", raw, 0x04, op)
+        struct.pack_into("<I", raw, 0x08, done)
+        struct.pack_into("<I", raw, 0x0C, total)
+        struct.pack_into("<I", raw, 0x10, elapsed)
+        struct.pack_into("<I", raw, 0x14, reason)
+        raw[0x18:0x18 + len(part)] = part
+        return bytes(raw)
 
     ui = bytearray(64)
     struct.pack_into(
@@ -365,8 +391,73 @@ def _run_variant(
 
     # expdb 128 MiB paging bounds: page 0 and max-1 succeed, max is rejected.
     assert call(7, 0x100) == 1 and len(state["infos"]) == 1
+    assert state["reads"][-1] == ("expdb", expdb_ring_off, 64), state["reads"]
+    assert call(7, 0x101) == 1 and state["reads"][-1] == ("expdb", expdb_ring_off + 64, 64)
     assert call(7, 0x100 + max_pages - 1) == 1 and len(state["infos"]) == 1
     assert call(7, 0x100 + max_pages) == 0 and not state["infos"]
+
+    # Restore the valid POLICY page (the CRC negative control above corrupted it).
+    state["policy_raw"] = encode_policy(
+        flags=FLAG_SLOT_EXEC | FLAG_UI_CLASSIC | FLAG_DEBUG_LOG,
+        active_slot=0, boot_ticket=2,
+    )
+
+    # EVT_REMOTE_CMD: ping / status / ui-state (Classic mode active).
+    assert call(7, 1) == 1 and state["infos"] == ["REMOTE:PONG_A64"], state["infos"]
+    assert call(7, 3) == 1 and state["infos"] == ["REMOTE:STATUS_A64"], state["infos"]
+    assert call(7, 4) == 1 and state["infos"] == ["UI:CLASSIC_OK"], state["infos"]
+
+    # EVT_USB_STATUS (8): Classic bottom bar, terminal HOLD, 133-tick auto-clear,
+    # and any-key clear. Fresh Classic UI with no pending dialog.
+    usb_addr = DATA + 0x500
+    ui_usb = bytearray(64)
+    struct.pack_into("<I", ui_usb, 0x00, 1)
+    struct.pack_into("<I", ui_usb, 0x1C, 1)
+    struct.pack_into("<I", ui_usb, 0x34, FLAG_SLOT_EXEC | FLAG_UI_CLASSIC | FLAG_DEBUG_LOG)
+    mu.mem_write(UI_STATE, bytes(ui_usb))
+    state["keys"] = {}
+    state["vol_down"] = 0
+    mu.mem_write(pwrseq, struct.pack("<I", 0))
+    mu.mem_write(usb_addr, usb_args(1, done=0x1000, total=0x400000, elapsed=250))
+    assert call(8, usb_addr) == 1
+    d = ui_word(0x1C)
+    assert (d & 0x01000000) and not (d & 0x02000000), hex(d)
+    bar_y = screen_h - 384
+    got = px(screen_w // 2, bar_y + 1)
+    assert got == 0xFF38BDF8, (hex(got), bar_y)
+    # Bad magic fails closed.
+    bad_usb = bytearray(usb_args(1))
+    bad_usb[0] ^= 0xFF
+    mu.mem_write(usb_addr, bytes(bad_usb))
+    assert call(8, usb_addr) == 0
+    # Terminal op -> USB_HOLD; 133 no-key ticks (~4 s @ 30 ms) auto-clear it.
+    mu.mem_write(usb_addr, usb_args(2))
+    assert call(8, usb_addr) == 1 and (ui_word(0x1C) & 0x02000000)
+    for k in range(132):
+        call(3, 0)
+    assert ui_word(0x1C) & 0x02000000, k
+    call(3, 0)
+    assert not (ui_word(0x1C) & 0x03000000), hex(ui_word(0x1C))
+    # Terminal card cleared by any key.
+    mu.mem_write(usb_addr, usb_args(2))
+    assert call(8, usb_addr) == 1 and (ui_word(0x1C) & 0x02000000)
+    state["keys"] = {6: 1}
+    assert call(3, 0) >= 1
+    state["keys"] = {}
+    assert not (ui_word(0x1C) & 0x03000000), hex(ui_word(0x1C))
+
+    # Pre-dim threshold: idle 1666 -> 1667 enters the 50..60 s amber warning (10 s).
+    ui_pre = bytearray(64)
+    struct.pack_into("<I", ui_pre, 0x00, 1)
+    struct.pack_into("<I", ui_pre, 0x1C, 1 | (1666 << 4))
+    struct.pack_into("<I", ui_pre, 0x34, FLAG_SLOT_EXEC | FLAG_UI_CLASSIC | FLAG_DEBUG_LOG)
+    mu.mem_write(UI_STATE, bytes(ui_pre))
+    state["keys"] = {}
+    state["vol_down"] = 0
+    mu.mem_write(pwrseq, struct.pack("<I", 0))
+    call(3, 0)
+    d = ui_word(0x1C)
+    assert (d & 0x08000000) and ((d >> 20) & 0xF) == 10, hex(d)
 
     # AOD drift box (grid pos 3 = bottom-right cell) follows the real panel height.
     ui_aod = bytearray(64)
@@ -382,6 +473,19 @@ def _run_variant(
     aod_y = 220 + (screen_h - 84 - 440)   # grid row = 3
     got = px(aod_x + 10, aod_y)
     assert got == 0xFF151D28, (hex(got), aod_x, aod_y)
+
+    # AOD drift: 332 -> 333 ticks advances the grid position by one cell.
+    ui_drift = bytearray(64)
+    struct.pack_into("<I", ui_drift, 0x00, 1)
+    struct.pack_into("<I", ui_drift, 0x1C, 1 | 0x10000000 | (332 << 4) | (3 << 16))
+    struct.pack_into("<I", ui_drift, 0x34, FLAG_SLOT_EXEC | FLAG_UI_CLASSIC | FLAG_DEBUG_LOG)
+    mu.mem_write(UI_STATE, bytes(ui_drift))
+    state["keys"] = {}
+    state["vol_down"] = 0
+    mu.mem_write(pwrseq, struct.pack("<I", 0))
+    call(3, 0)
+    d = ui_word(0x1C)
+    assert ((d >> 16) & 0xF) == 4 and ((d >> 4) & 0xFFF) == 0, hex(d)
 
     if style == "ambient" and asset_blob:
         # Aurora path: a valid SlotUiExt at UiState+SLOT_UI_EXT_OFF + the AMBA pack
@@ -420,6 +524,21 @@ def _run_variant(
         def ext_word(off: int) -> int:
             return struct.unpack("<I", mu.mem_read(ext_addr + off, 4))[0]
 
+        # Remote ui-state + USB status integration on Aurora.
+        assert call(7, 4) == 1 and state["infos"] == ["UI:AMBIENT_OK"], state["infos"]
+        usb_addr = DATA + 0x500
+        card_ty = screen_h - 332
+        before = px(screen_w // 2, card_ty + 40)
+        mu.mem_write(usb_addr, usb_args(1, done=0x2000, total=0x400000, elapsed=300))
+        assert call(8, usb_addr) == 1 and (ui_word(0x1C) & 0x01000000)
+        after = px(screen_w // 2, card_ty + 40)
+        assert after != before, (hex(before), hex(after))
+        mu.mem_write(usb_addr, usb_args(2))
+        assert call(8, usb_addr) == 1 and (ui_word(0x1C) & 0x02000000)
+        for _ in range(133):
+            call(3, ext_addr)
+        assert not (ui_word(0x1C) & 0x03000000), hex(ui_word(0x1C))
+
         # Aurora main menu sheet top border at amb_vs(496).
         got = px(screen_w // 2, vs(496))
         assert got == 0xFF222E44, (hex(got), vs(496))
@@ -427,27 +546,63 @@ def _run_variant(
             assert px(screen_w // 2, 496) != 0xFF222E44
 
         # Action confirmation modal (Power on main sel 0): card top at amb_vs(920).
-        tap_power(ext_addr)
+        f = tap_power(ext_addr)
+        if deep:
+            assert f >= 1, ("modal-in flush", f)
         assert ext_word(0x38) == 4, ext_word(0x38)
         modal_pt = px(screen_w // 2, vs(920) + 30)
         r = (modal_pt >> 16) & 0xFF
         g = (modal_pt >> 8) & 0xFF
         b = modal_pt & 0xFF
         assert r < 0x20 and g < 0x26 and b < 0x38, hex(modal_pt)
+        if deep:
+            state["clock_step"] = 16
+            c = tap_vd(ext_addr, 1)   # Cancel -> Confirm (modal button morph)
+            state["clock_step"] = 1000
+            assert c[0] >= 6, ("modal-btn frames", c)
+            c = tap_vd(ext_addr, 1)   # Confirm -> Cancel
+            assert c[0] >= 1, ("modal-btn reset", c)
         tap_power(ext_addr)   # default Cancel -> back to main
         assert ext_word(0x38) == 0, ext_word(0x38)
 
         # Tools page sheet, then Boot Config cards, then Crash page.
-        tap_vd(ext_addr, 4)
-        tap_power(ext_addr)
+        if deep:
+            state["clock_step"] = 16
+            counts = tap_vd(ext_addr, 1)
+            state["clock_step"] = 1000
+            assert counts[0] >= 6, ("main-focus frames", counts)
+            tap_vd(ext_addr, 3)
+        else:
+            tap_vd(ext_addr, 4)
+        f = tap_power(ext_addr)
+        if deep:
+            assert f >= 1, ("page push flush", f)
         assert ext_word(0x38) == 1, ext_word(0x38)
         got = px(screen_w // 2, vs(342))
         assert got == 0xFF222E44, (hex(got), vs(342))
-        tap_vd(ext_addr, 1)
-        tap_power(ext_addr)
+        if deep:
+            state["clock_step"] = 16
+            counts = tap_vd(ext_addr, 1)
+            state["clock_step"] = 1000
+            assert counts[0] >= 6, ("tools-focus frames", counts)
+        else:
+            tap_vd(ext_addr, 1)
+        f = tap_power(ext_addr)
+        if deep:
+            assert f >= 1, ("page push flush", f)
         assert ext_word(0x38) == 2, ext_word(0x38)
         got = px(screen_w // 2, vs(516))
         assert got == 0xFF222E44, (hex(got), vs(516))
+
+        if deep:
+            state["clock_step"] = 16
+            counts = tap_vd(ext_addr, 1)   # config row focus
+            state["clock_step"] = 1000
+            assert counts[0] >= 6, ("cfg-focus frames", counts)
+            state["clock_step"] = 16
+            f = tap_power(ext_addr)        # toggle AUTO_BOOT -> switch glide
+            state["clock_step"] = 1000
+            assert f >= 6, ("cfg-switch frames", f)
 
         # Dual-volume: Config -> Tools; select item 2 -> Crash page.
         state["keys"] = {6: 1}
@@ -457,8 +612,10 @@ def _run_variant(
         state["vol_down"] = 0
         call(3, ext_addr)
         assert ext_word(0x38) == 1, ext_word(0x38)
-        tap_vd(ext_addr, 2)
-        tap_power(ext_addr)
+        tap_vd(ext_addr, 1 if deep else 2)
+        f = tap_power(ext_addr)
+        if deep:
+            assert f >= 1, ("page push flush", f)
         assert ext_word(0x38) == 3, ext_word(0x38)
         got = px(screen_w // 2, vs(342))
         assert near_rgb(got, 0xFF7C323C), (hex(got), vs(342))
@@ -486,10 +643,20 @@ def _run_variant(
         got = px(aod_x + 178, aod_y)
         assert got == 0xFF151D28, (hex(got), aod_x, aod_y)
 
+        # AOD drift after 333 ticks (10 s @ 30 ms) advances the grid cell.
+        ui = bytearray(mu.mem_read(UI_STATE, 64))
+        d = struct.unpack_from("<I", ui, 0x1C)[0]
+        struct.pack_into("<I", ui, 0x1C, (d & ~0xFFF0) | (332 << 4))
+        mu.mem_write(UI_STATE, bytes(ui))
+        call(3, ext_addr)
+        d = struct.unpack("<I", mu.mem_read(UI_STATE + 0x1C, 4))[0]
+        assert ((d >> 16) & 0xF) == 4 and ((d >> 4) & 0xFFF) == 0, hex(d)
+
         print(
             f"[PASS] MT6991 C slot ({style}): SlotUiExt + AMBA load -> Aurora logo "
             f"(asset_state={asset_state}, {len(asset_blob)} B pack, "
-            f"{screen_w}x{screen_h} layout probes OK)"
+            f"{screen_w}x{screen_h} layout probes OK"
+            f"{', 16 ms cadence probes OK' if deep else ''})"
         )
 
         # Negative control: missing AMBA pack must fall back to the Classic logo.
@@ -526,6 +693,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     a = ap.parse_args(argv)
     prof = load_profile(a.profile)
+    assert TICK_INTERVAL_MS == 30, TICK_INTERVAL_MS
     layout = layout_from_profile(prof)
     asset_blob = build_ambient_asset_blob()
     # (1272x2800 is the Ace 5 Ultra panel; 1080x2388/2340 keep the legacy layout,
