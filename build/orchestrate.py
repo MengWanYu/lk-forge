@@ -178,6 +178,7 @@ def synthesize_v24_patches(
     patches = prof.get("patch") or []
     has_v24 = any(p.get("name") in _V24_DYNAMIC_NAMES for p in patches)
     gen = None
+    layout = None
     if has_v24:
         from core.layout import layout_from_profile
         from core.v24_patches import emit_all_v24_profile_patches
@@ -189,6 +190,24 @@ def synthesize_v24_patches(
             policy_off=layout.policy_off,
             slot_off=layout.slot_off,
         )
+
+    gen_mt = None
+    has_mt6991 = any(str(p.get("name", "")).startswith("mt6991_") for p in patches)
+    if has_mt6991:
+        from core.layout import layout_from_profile
+        from core.mt6991_patches import emit_mt6991_minimal_patches
+
+        if layout is None:
+            layout = layout_from_profile(prof)
+        mt_patches = emit_mt6991_minimal_patches(
+            prof,
+            layout,
+            work_slot=work_slot,
+            fallback_slot=fallback_slot,
+            stock=None,
+            enable_write_guard=enable_write_guard,
+        )
+        gen_mt = {p["name"]: p for p in mt_patches}
 
     out_patches: list[dict] = []
     skipped_feature = 0
@@ -207,6 +226,15 @@ def synthesize_v24_patches(
             updated = dict(pt)
             updated["expect_bytes"] = gen[name]["expect"]
             updated["write_bytes"] = gen[name]["write"]
+            out_patches.append(updated)
+        elif (
+            gen_mt is not None
+            and name in gen_mt
+            and int(pt.get("body_off", -1)) == int(str(gen_mt[name]["body_off"]), 0)
+        ):
+            updated = dict(pt)
+            updated["expect_bytes"] = gen_mt[name]["expect_bytes"]
+            updated["write_bytes"] = gen_mt[name]["write_bytes"]
             out_patches.append(updated)
         else:
             out_patches.append(pt)
@@ -250,29 +278,40 @@ def verify_post_build_policy(
                 f"smart_fbgate_0x7D0 尾部未嵌入声明工作槽 {work_slot!r}（实得 {seg[-16:]!r}）"
             )
 
-    if "l1_api_table_0x5B0" in applied_by_name:
-        _off, _new, pt = applied_by_name["l1_api_table_0x5B0"]
+    api_name = next(
+        (n for n in ("l1_api_table_0x5B0", "mt6991_l1_api_table") if n in applied_by_name),
+        None,
+    )
+    if api_name is not None:
+        _off, _new, pt = applied_by_name[api_name]
         off, _ = patch_write_off(pt, blob)
         cap_flags = struct.unpack_from("<H", blob, off + 6)[0]
         got_cap = bool(cap_flags & CAP_WRITE_GUARD)
         if got_cap != enable_write_guard:
             bad.append(
-                f"l1_api_table_0x5B0 CAP_WRITE_GUARD={int(got_cap)} != 期望 {int(enable_write_guard)}"
+                f"{api_name} CAP_WRITE_GUARD={int(got_cap)} != 期望 {int(enable_write_guard)}"
             )
 
-    if "guard_body_0x22D8" in applied_by_name:
+    guard_name = next(
+        (n for n in ("guard_body_0x22D8", "mt6991_guard_body") if n in applied_by_name),
+        None,
+    )
+    if guard_name is not None:
         if not enable_write_guard:
-            bad.append("write_guard=false 但 guard_body_0x22D8 被写入镜像")
+            bad.append(f"write_guard=false 但 {guard_name} 被写入镜像")
         else:
-            _off, new, pt = applied_by_name["guard_body_0x22D8"]
+            _off, new, pt = applied_by_name[guard_name]
             off, _ = patch_write_off(pt, blob)
             seg = blob[off:off + len(new)]
             if want_fb not in seg or want_work not in seg:
                 bad.append(
-                    f"guard_body_0x22D8 未嵌入声明的 fallback={fallback_slot!r}/work={work_slot!r}"
+                    f"{guard_name} 未嵌入声明的 fallback={fallback_slot!r}/work={work_slot!r}"
                 )
     elif not enable_write_guard:
-        leaked = [nm for nm in applied_by_name if nm.startswith("guard_")]
+        leaked = [
+            nm for nm in applied_by_name
+            if nm.startswith("guard_") or "_guard_" in nm
+        ]
         if leaked:
             bad.append(f"write_guard=false 但存在 guard 补丁：{', '.join(leaked)}")
 
