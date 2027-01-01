@@ -779,6 +779,8 @@ def build_mt6991_oem_stg1_entry(
     s = _sym_va_map(prof, alias)
     okay = alias + FASTBOOT_OKAY_BIN
     fail = alias + FASTBOOT_FAIL_BIN
+    ui_state_va = s["ui_state"]
+    api_tbl_va = alias + API_TBL_BIN
     src = f"""
 mt6991_oem_stg1_entry:
     .word 0xD503245F                     // bti c: fastboot handler is an indirect target
@@ -810,6 +812,11 @@ g1_classify:
     b.eq g1_query
     cmp w10, #0x72                       // 'r'
     b.ne g1_bad
+    mov x0, x19
+    adr x1, g1_remote_str
+    mov w2, #6
+    bl #{alias + STRNCMP_BIN}
+    cbz w0, g1_remote
     cbz x20, g1_bad
     cmp w21, #0x10
     b.lo g1_bad
@@ -889,6 +896,72 @@ g1_dc_done:
     blr x16
     mov x26, x0
     b g1_restore
+g1_remote:
+    add x19, x19, #6
+g1_rem_sp:
+    ldrb w10, [x19]
+    cmp w10, #0x20
+    b.ne g1_rem_pfx
+    add x19, x19, #1
+    b g1_rem_sp
+g1_rem_pfx:
+    ldrb w10, [x19]
+    cmp w10, #0x30                       // optional 0x prefix
+    b.ne g1_rem_parse
+    ldrb w11, [x19, #1]
+    cmp w11, #0x78
+    b.eq g1_rem_skip2
+    cmp w11, #0x58
+    b.ne g1_rem_parse
+g1_rem_skip2:
+    add x19, x19, #2
+g1_rem_parse:
+    mov w22, #0
+    mov w23, #0
+g1_rem_loop:
+    ldrb w10, [x19]
+    cmp w10, #0x30
+    b.lo g1_rem_done
+    cmp w10, #0x39
+    b.ls g1_rem_dec
+    orr w10, w10, #0x20
+    cmp w10, #0x61
+    b.lo g1_rem_done
+    cmp w10, #0x66
+    b.hi g1_rem_done
+    sub w10, w10, #0x57
+    b g1_rem_acc
+g1_rem_dec:
+    sub w10, w10, #0x30
+g1_rem_acc:
+    lsl w22, w22, #4
+    orr w22, w22, w10
+    add w23, w23, #1
+    add x19, x19, #1
+    cmp w23, #8
+    b.hi g1_bad
+    b g1_rem_loop
+g1_rem_done:
+    cbz w23, g1_bad
+    adrp x9, #{ui_state_va & ~0xFFF}
+    add x9, x9, #{ui_state_va & 0xFFF}
+    ldr w8, [x9]
+    cmp w8, #1
+    b.ne g1_bad
+    ldr x0, [x9, #0x20]
+    cbz x0, g1_bad
+    ldr w1, [x9, #0x30]
+    ldr x10, [x9, #0x28]
+    cbz x10, g1_bad
+    adrp x2, #{api_tbl_va & ~0xFFF}
+    add x2, x2, #{api_tbl_va & 0xFFF}
+    mov w3, #7
+    mov x4, x22
+    blr x10
+    cbz w0, g1_bad
+    adr x0, g1_empty
+    bl #{okay}
+    b g1_ok
 g1_query:
     adr x0, g1_empty
     bl #{okay}
@@ -931,6 +1004,7 @@ g1_ok:
     ret
     .balign 4
 g1_magic:   .asciz "STG1RUN"
+g1_remote_str: .asciz "remote"
 g1_msg_bad: .asciz "stg1: bad"
 g1_empty:   .asciz ""
 """
