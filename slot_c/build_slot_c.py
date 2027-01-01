@@ -202,7 +202,7 @@ def compile_arch(
 
 def _make_bcab(tries_a: int = 1, tries_b: int = 0, *, corrupt_crc: bool = False) -> bytes:
     bcab = bytearray(32)
-    bcab[4:8] = b"\x00BCA"
+    bcab[4:8] = b"BCAB"
     bcab[0x0C] = (tries_a << 4) | 7
     bcab[0x0E] = (tries_b << 4) | 6
     crc = zlib.crc32(bcab[:28]) & 0xFFFFFFFF

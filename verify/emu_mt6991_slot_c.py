@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import struct
 import sys
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,6 +56,18 @@ SCREEN_H = 1400          # >= 1400 so the Classic debug-log panel is entered
 
 def _vscale_q8(fb_h: int) -> int:
     return 256 if fb_h <= 2388 else (fb_h * 256) // 2388
+
+
+def _make_bcab(slot: str = "a", tries_a: int = 1, tries_b: int = 0) -> bytes:
+    buf = bytearray(32)
+    buf[0:4] = ("_" + slot + "\x00\x00").encode()
+    struct.pack_into("<I", buf, 4, 0x42414342)  # "BCAB"
+    buf[8] = 1
+    buf[9] = 2
+    buf[0x0C] = (tries_a << 4) | 0x0E
+    buf[0x0E] = (tries_b << 4) | 0x0F
+    struct.pack_into("<I", buf, 28, zlib.crc32(bytes(buf[:28])) & 0xFFFFFFFF)
+    return bytes(buf)
 
 
 def _run_variant(
@@ -182,6 +195,7 @@ def _run_variant(
         "reads": [],
         "halts": [],
         "nonrst": [],
+        "misc": _make_bcab("a", 1, 0),
         "policy_raw": encode_policy(
             flags=FLAG_SLOT_EXEC | FLAG_UI_CLASSIC | FLAG_DEBUG_LOG,
             active_slot=0,
@@ -216,6 +230,8 @@ def _run_variant(
             blob = b""
             if label == "expdb":
                 blob = bytes(range(64))[:64]
+            elif label == "misc" and off == 0x800:
+                blob = bytes(state["misc"])[:n]
             elif (
                 label in ("lk_a", "lk_b", "lk")
                 and asset_blob
@@ -236,6 +252,8 @@ def _run_variant(
             n = uc.reg_read(UC_ARM64_REG_X3)
             label = state["handles"].get(x0, "")
             state["writes"].append((label, off, bytes(uc.mem_read(src, n))))
+            if label == "misc" and off == 0x800 and n >= 32:
+                state["misc"] = bytes(uc.mem_read(src, 32))
             uc.reg_write(UC_ARM64_REG_X0, n)
         elif addr == MEMALIGN_STUB:
             align = x0
@@ -420,6 +438,18 @@ def _run_variant(
     assert call(7, 3) == 1 and state["infos"] == ["REMOTE:STATUS_A64"], state["infos"]
     assert call(7, 4) == 1 and state["infos"] == ["UI:CLASSIC_OK"], state["infos"]
 
+    # EVT_REMOTE_CMD 2: BCAB validation + reset both slots to tries=7.
+    state["misc"] = _make_bcab("a", 1, 0)
+    assert call(7, 2) == 1 and state["infos"] == ["TOOL:RETRY_RESET_OK"], state["infos"]
+    md = state["misc"]
+    assert ((md[0x0C] >> 4) & 7) == 7 and ((md[0x0E] >> 4) & 7) == 7
+    assert struct.unpack_from("<I", md, 28)[0] == (zlib.crc32(md[:28]) & 0xFFFFFFFF)
+    bad = bytearray(md)
+    bad[28] ^= 1
+    state["misc"] = bytes(bad)
+    assert call(7, 2) == 0 and not state["writes"]
+    state["misc"] = _make_bcab("a", 1, 0)
+
     # EVT_USB_STATUS (8): Classic bottom bar, terminal HOLD, 133-tick auto-clear,
     # and any-key clear. Fresh Classic UI with no pending dialog.
     usb_addr = DATA + 0x500
@@ -526,6 +556,7 @@ def _run_variant(
             assert state["halts"] == want_halt, (sel, state["halts"])
 
     if style == "ambient" and asset_blob:
+        state["misc"] = _make_bcab("a", 1, 0)
         # Aurora path: a valid SlotUiExt at UiState+SLOT_UI_EXT_OFF + the AMBA pack
         # on lk_a@asset_off must be accepted by the C slot's asset loader.
         part_addr = DATA + 0x400
@@ -561,6 +592,17 @@ def _run_variant(
 
         def ext_word(off: int) -> int:
             return struct.unpack("<I", mu.mem_read(ext_addr + off, 4))[0]
+
+        def ab_cache_word(off: int) -> int:
+            cache = struct.unpack("<Q", mu.mem_read(ext_addr + 0x18, 8))[0]
+            clen = struct.unpack("<I", mu.mem_read(ext_addr + 0x20, 4))[0]
+            rt = cache + ((clen + 63) & ~63)
+            return struct.unpack("<I", mu.mem_read(rt + off, 4))[0]
+
+        # The Aurora main screen caches the real misc BCAB values (slot A, tries=1).
+        assert ab_cache_word(68) == 1 and ab_cache_word(72) == 0 and ab_cache_word(76) == 1, (
+            ab_cache_word(68), ab_cache_word(72), ab_cache_word(76),
+        )
 
         # Remote ui-state + USB status integration on Aurora.
         assert call(7, 4) == 1 and state["infos"] == ["UI:AMBIENT_OK"], state["infos"]
@@ -691,6 +733,43 @@ def _run_variant(
         assert ((d >> 16) & 0xF) == 4 and ((d >> 4) & 0xFFF) == 0, hex(d)
 
         if deep:
+            # Tools row 4 resets A/B retries (misc@0x800); row 0 switches the
+            # active slot. Both must persist BCAB + CRC and refresh the cache.
+            state["misc"] = _make_bcab("a", 1, 0)
+            ui_ab = bytearray(64)
+            struct.pack_into("<I", ui_ab, 0x00, 1)
+            struct.pack_into("<I", ui_ab, 0x1C, 2)
+            struct.pack_into("<I", ui_ab, 0x34, FLAG_SLOT_EXEC)
+            cur_pw = struct.unpack("<I", mu.mem_read(pwrseq, 4))[0]
+            struct.pack_into("<I", ui_ab, 0x10, cur_pw)
+            mu.mem_write(UI_STATE, bytes(ui_ab))
+            mu.mem_write(ext_addr + 0x38, struct.pack("<I", 0))
+            state["keys"] = {}
+            state["vol_down"] = 0
+            call(2, ext_addr)
+            assert ab_cache_word(76) == 1, ab_cache_word(76)
+            tap_vd(ext_addr, 4)
+            tap_power(ext_addr)
+            assert ext_word(0x38) == 1, ext_word(0x38)
+            tap_vd(ext_addr, 4)
+            tap_power(ext_addr)          # Tools row 4 -> confirm modal
+            assert ext_word(0x38) == 4, ext_word(0x38)
+            mu.mem_write(UI_STATE + 0x0C, struct.pack("<I", 1))
+            tap_power(ext_addr)          # execute reset retries
+            md = state["misc"]
+            assert ((md[0x0C] >> 4) & 7) == 7 and ((md[0x0E] >> 4) & 7) == 7, md.hex()
+            assert struct.unpack_from("<I", md, 28)[0] == (zlib.crc32(md[:28]) & 0xFFFFFFFF)
+            assert ext_word(0x38) == 1 and ab_cache_word(76) == 7, (ext_word(0x38), ab_cache_word(76))
+            tap_vd(ext_addr, 2)          # tools row 4 -> 5 -> 0
+            tap_power(ext_addr)          # Tools row 0 -> confirm modal
+            assert ext_word(0x38) == 4, ext_word(0x38)
+            mu.mem_write(UI_STATE + 0x0C, struct.pack("<I", 1))
+            tap_power(ext_addr)          # execute switch active slot
+            md = state["misc"]
+            assert md[1:2] == b"b" and md[0x0C] == 0x7E and md[0x0E] == 0x7F, md.hex()
+            assert struct.unpack_from("<I", md, 28)[0] == (zlib.crc32(md[:28]) & 0xFFFFFFFF)
+            assert ext_word(0x38) == 1 and ab_cache_word(72) == 1 and ab_cache_word(76) == 7
+
             # Aurora actions (confirm modal): same MT6991 stock ABI as Classic.
             for sel, want_nrst in ((0, 0), (2, 2), (3, 3)):
                 ui_act = bytearray(64)

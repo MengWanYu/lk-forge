@@ -285,6 +285,14 @@ static inline uint32_t slot_key_power(const L1ApiTable *api) {
 #define SLOT_LOG_USE_HDR           0
 #endif
 
+/* Optional A/B bootloader_control UI integration (misc@0x800 BCAB):
+ * dynamic retry count display, tools-page retry reset / active-slot switch.
+ * Disabled by default to keep legacy tiny builds under the 64 KiB SLTX cap;
+ * profile-driven builders enable it explicitly. */
+#ifndef SLOT_AB_UI
+#define SLOT_AB_UI                 0
+#endif
+
 typedef struct {
     uint32_t  ext_magic;
     uint32_t  size;

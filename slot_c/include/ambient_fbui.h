@@ -125,6 +125,10 @@ typedef struct {
     uint32_t  scratch_h;
     uint32_t  scratch_stride;
     uint32_t  scratch_tried;
+    /* Cached Android A/B bootloader_control (misc@0x800 BCAB) state. */
+    uint32_t  ab_state;      /* 0=unloaded, 1=valid, 2=invalid */
+    uint32_t  ab_slot_b;     /* active slot_suffix is 'b' */
+    uint32_t  ab_tries;      /* active slot tries_remaining (0..7) */
 } AmbAnimRt;
 
 typedef struct {
@@ -169,6 +173,13 @@ static inline uint32_t amb_le32(const uint8_t *p) {
            ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) |
            ((uint32_t)p[3] << 24);
+}
+
+static inline void amb_put_le32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
 }
 
 static inline uint32_t amb_udiv32(uint32_t n, uint32_t d) {
@@ -311,6 +322,148 @@ static AmbAnimRt *amb_get_rt(const SlotUiExt *ext) {
     AmbAnimRt *rt = (AmbAnimRt *)((uint8_t *)ext->asset_cache + rt_off);
     return (rt->magic == AMB_ANIM_MAGIC) ? rt : NULL;
 }
+
+#if SLOT_AB_UI
+/* Read and validate Android A/B bootloader_control from misc@0x800.
+ * Layout used by the MTK bootloader: slot_suffix[4] @0, "BCAB" magic @4,
+ * slot metadata bytes @0x0C (A) / @0x0E (B), IEEE CRC32 over [0,28) @0x1C. */
+static int amb_ab_read_misc(const L1ApiTable *api, uint8_t *buf) {
+    if (!api || !buf || !api->bio_open || !api->bio_read || !api->bio_close) {
+        return 0;
+    }
+    void *h = api->bio_open("misc");
+    if (!h) {
+        return 0;
+    }
+    intptr_t rd = api->bio_read(h, buf, 0x800, 32);
+    api->bio_close(h);
+    if (rd != (intptr_t)32) {
+        return 0;
+    }
+    if (amb_le32(buf + 4) != 0x42414342u ||
+        amb_le32(buf + 28) != abl_crc32_ieee(buf, 28u)) {
+        return 0;
+    }
+    return (buf[1] == 'a' || buf[1] == 'b') ? 1 : 0;
+}
+
+static void amb_ab_cache(const SlotUiExt *ext, const uint8_t *buf) {
+    AmbAnimRt *rt = amb_get_rt(ext);
+    if (!rt) {
+        return;
+    }
+    if (!buf) {
+        rt->ab_state = 2u;
+        rt->ab_slot_b = 0u;
+        rt->ab_tries = 7u;
+        return;
+    }
+    rt->ab_state = 1u;
+    rt->ab_slot_b = (buf[1] == 'b') ? 1u : 0u;
+    rt->ab_tries = ((uint32_t)buf[rt->ab_slot_b ? 0x0E : 0x0C] >> 4) & 7u;
+}
+
+static void amb_ab_ensure(const L1ApiTable *api, const SlotUiExt *ext) {
+    AmbAnimRt *rt = amb_get_rt(ext);
+    if (!rt || rt->ab_state != 0u) {
+        return;
+    }
+    amb_ab_cache(ext, NULL);
+    uint8_t buf[32];
+    if (amb_ab_read_misc(api, buf)) {
+        amb_ab_cache(ext, buf);
+    }
+}
+
+static uint32_t amb_ab_tries(const AmbCtx *c) {
+    if (c && c->ext) {
+        amb_ab_ensure(c->api, c->ext);
+        AmbAnimRt *rt = amb_get_rt(c->ext);
+        if (rt && rt->ab_state == 1u) {
+            return rt->ab_tries;
+        }
+    }
+    return 7u;
+}
+
+static uint32_t amb_ab_slot_b(const AmbCtx *c) {
+    if (c && c->ext) {
+        amb_ab_ensure(c->api, c->ext);
+        AmbAnimRt *rt = amb_get_rt(c->ext);
+        if (rt && rt->ab_state == 1u) {
+            return rt->ab_slot_b;
+        }
+    }
+    return 0u;
+}
+
+static uint32_t amb_ab_write_misc(const L1ApiTable *api, const SlotUiExt *ext, uint8_t *buf) {
+    if (!api || !buf || !api->bio_open || !api->bio_write || !api->bio_close) {
+        return 0u;
+    }
+    amb_put_le32(buf + 28, abl_crc32_ieee(buf, 28u));
+    void *h = api->bio_open("misc");
+    if (!h) {
+        return 0u;
+    }
+    intptr_t wr = api->bio_write(h, buf, 0x800, 32);
+    api->bio_close(h);
+    if (wr != (intptr_t)32) {
+        return 0u;
+    }
+    amb_ab_cache(ext, buf);
+    return 1u;
+}
+
+static uint32_t amb_ab_reset_retries(const L1ApiTable *api, const SlotUiExt *ext) {
+    uint8_t buf[32];
+    if (!amb_ab_read_misc(api, buf)) {
+        return 0u;
+    }
+    buf[0x0C] = (uint8_t)(buf[0x0C] | 0x70u);
+    buf[0x0E] = (uint8_t)(buf[0x0E] | 0x70u);
+    if (!amb_ab_write_misc(api, ext, buf)) {
+        return 0u;
+    }
+    if (api->info) {
+        api->info("TOOL:RETRY_RESET_OK");
+    }
+    return 1u;
+}
+
+static uint32_t amb_ab_switch_slot(const L1ApiTable *api, const SlotUiExt *ext) {
+    uint8_t buf[32];
+    if (!amb_ab_read_misc(api, buf)) {
+        return 0u;
+    }
+    if (buf[1] == 'b') {
+        buf[1] = 'a';
+        buf[0x0C] = 0x7Fu;
+        buf[0x0E] = 0x7Eu;
+    } else {
+        buf[1] = 'b';
+        buf[0x0C] = 0x7Eu;
+        buf[0x0E] = 0x7Fu;
+    }
+    if (!amb_ab_write_misc(api, ext, buf)) {
+        return 0u;
+    }
+    if (api->info) {
+        api->info("TOOL:SLOT_SWITCH_OK");
+    }
+    return 1u;
+}
+#else
+static inline uint32_t amb_ab_tries(const AmbCtx *c) {
+    (void)c;
+    return 7u;
+}
+
+static inline uint32_t amb_ab_slot_b(const AmbCtx *c) {
+    (void)c;
+    return 0u;
+}
+#endif
 
 static void amb_anim_cancel_ext(const SlotUiExt *ext) {
     AmbAnimRt *rt = amb_get_rt(ext);
@@ -1539,7 +1692,18 @@ static __attribute__((noinline)) void amb_draw_crash_card(const AmbCtx *c, int32
 
     amb_draw_text_vc(c, "\xE6\xA7\xBD\xE4\xBD\x8D\xE4\xB8\x8E\xE9\x87\x8D\xE8\xAF\x95", /* 槽位与重试 */
                      rcol, y0 + 132, AMB_FN_DESC_22, 0xFFC0848Au);
+#if SLOT_AB_UI
+    {
+        char ab[24];
+        char *ap = abl_buf_copy(ab, amb_ab_slot_b(c) ? "Slot B" : "Slot A");
+        ap = abl_buf_copy(ap, " \xC2\xB7 ");
+        ap = amb_append_u32(ap, amb_ab_tries(c));
+        abl_buf_copy(ap, "/7");
+        amb_draw_text_vc(c, ab, rcol, y0 + 168, AMB_FN_PILL_23B, 0xFFFFC274u);
+    }
+#else
     amb_draw_text_vc(c, "Slot A \xC2\xB7 7/7", rcol, y0 + 168, AMB_FN_PILL_23B, 0xFFFFC274u);
+#endif
 
     /* Boot reason hex readout */
     uint32_t br = (c->api && c->api->boot_reason_ptr)
@@ -1627,7 +1791,11 @@ static __attribute__((noinline)) void amb_draw_main_screen(const AmbCtx *c, cons
                      168, amb_vs(c, 345), AMB_FN_LABEL_29, 0xFFE8EEF8u);
     amb_draw_text_vc(c, amb_resolve_soc(c), 168, amb_vs(c, 402), AMB_FN_HERO_58B, 0xFFF8FAFFu);
 
+#if SLOT_AB_UI
+    amb_draw_retry_dots(c, (int32_t)c->fb.w - 56, amb_vs(c, 424), amb_ab_tries(c), is_crash);
+#else
     amb_draw_retry_dots(c, (int32_t)c->fb.w - 56, amb_vs(c, 424), 7u, is_crash);
+#endif
 
     /* 5. Pixel-locked 5-item Menu Sheet [52, 496, W-52, 1600] */
     amb_box_rrect(c, 52, amb_vs(c, 496), (int32_t)c->fb.w - 104, amb_vs(c, 1104), 44,
@@ -1876,7 +2044,10 @@ static __attribute__((noinline)) void amb_draw_modal_card_step(const AmbCtx *c, 
     amb_grad_rrect_v(c, cx0, cy0, cw, ch, 42, 0xFF182134u, 0xFF0E131Eu);
     amb_stroke_rrect_a(c, cx0, cy0, cw, ch, 42, 0xFF94B8F0u,
                        (p_q8 >= 256u) ? 88u : ((88u * ca + 128u) >> 8), 2);
-    const char *title = (act < 4u) ? amb_main_label(act) : amb_tools_label(4u);
+    const char *title = (act < 4u) ? amb_main_label(act)
+                      : (act == 4u) ? amb_tools_label(4u)
+                      : (act == 5u) ? amb_tools_label(0u)
+                      : amb_main_label(0u);
     amb_draw_text_center_a(c, title, cx, amb_vs(c, 1016) + dy_shift, AMB_FN_MENU_46B, 0xFFF8FAFFu, ca);
     amb_draw_modal_btns_ex(c, cx0 + 52, amb_vs(c, 1094) + dy_shift, cw - 104, choice ? 256u : 0u, ca);
     if (p_q8 >= 256u) {
@@ -2103,6 +2274,14 @@ static void amb_execute_action(const L1ApiTable *api, const AmbCtx *c, uint32_t 
             if (api->set_nonrst2) api->set_nonrst2(SLOT_BOOTMODE_BOOTLOADER);
             if (api->mtk_halt) api->mtk_halt(SLOT_HALT_RESET_ACTION, SLOT_HALT_RESET_REASON);
             break;
+#if SLOT_AB_UI
+        case 4u: /* Tools: reset A/B retry counters (misc@0x800) */
+            (void)amb_ab_reset_retries(api, c ? c->ext : NULL);
+            break;
+        case 5u: /* Tools: switch active A/B slot (misc@0x800) */
+            (void)amb_ab_switch_slot(api, c ? c->ext : NULL);
+            break;
+#endif
         default:
             break;
     }
@@ -2494,11 +2673,24 @@ static __attribute__((noinline)) void amb_draw_list_row_fg(const AmbCtx *c, uint
         amb_blit_sprite(c, AMB_SP_LAYERS_84 + r, 161, cy);
         amb_draw_text_vc(c, amb_tools_label(r), 256, cy, AMB_FN_MENU_46B,
                          amb_lerp_rgb_q8(0xFFEAF0FAu, 0xFFFFFFFFu, wt));
+#if SLOT_AB_UI
+        if (r == 0u) amb_draw_tools_pill(c, cy, amb_ab_slot_b(c) ? "B \xE2\x86\x92 A" : "A \xE2\x86\x92 B");
+#else
         if (r == 0u) amb_draw_tools_pill(c, cy, "A \xE2\x86\x92 B");
+#endif
         else if (r == 1u || r == 2u) amb_draw_chevron(c, (int32_t)c->fb.w - 108, cy, 13,
                                                       amb_lerp_rgb_q8(0xFF6C7C98u, 0xFFFFFFFFu, wt));
         else if (r == 3u) amb_draw_tools_pill(c, cy, "\xE6\xB7\xB1\xE7\xA9\xBA\xE6\x9E\x81\xE5\x85\x89");
-        else if (r == 4u) amb_draw_tools_pill(c, cy, "7/7");
+        else if (r == 4u) {
+#if SLOT_AB_UI
+            char tr[12];
+            char *tp = amb_append_u32(tr, amb_ab_tries(c));
+            abl_buf_copy(tp, "/7");
+            amb_draw_tools_pill(c, cy, tr);
+#else
+            amb_draw_tools_pill(c, cy, "7/7");
+#endif
+        }
         else amb_draw_text_right(c, "ESC", (int32_t)c->fb.w - 104, cy, AMB_FN_MONO_22B, 0xFF606E86u);
         return;
     }
@@ -3404,6 +3596,25 @@ static __attribute__((noinline)) uint32_t amb_on_fastboot_tick(const L1ApiTable 
                         }
                         handled = 1u;
                     } else if (pw_edge) {
+#if SLOT_AB_UI
+                        if (ext->ui_sub_sel == 0u || ext->ui_sub_sel == 4u) {
+                            uint32_t tact = (ext->ui_sub_sel == 0u) ? 5u : 4u;
+                            ext->ui_flags = (ext->ui_flags & ~(0x0Fu << 24) & ~AMB_UIF_PREV_TOOLS) |
+                                            ((tact & 0x0Fu) << 24) | AMB_UIF_PREV_TOOLS;
+                            ui->dlg_choice = 0u;
+                            ext->ui_screen = AMB_SCR_MODAL;
+                            if (has_ctx) {
+                                amb_anim_cancel_ext(ext);
+                                amb_draw_tools_screen(&ctx, ui, ext->ui_sub_sel);
+                                amb_dim_screen(&ctx, 92u);
+                                amb_anim_start(&ctx, ext, ui, AMB_ANIM_MODAL_IN, 0u, 0u,
+                                               0, 256, AMB_ANIM_DUR_MODAL_MS,
+                                               tact & 0x0Fu, 0u, 1);
+                                abl_flush(api, &ctx.fb);
+                                started_anim = 1;
+                            }
+                        } else
+#endif
                         if (ext->ui_sub_sel == 1u) {
                             ext->ui_screen = AMB_SCR_CONFIG;
                             ext->ui_sub_sel = 0u;

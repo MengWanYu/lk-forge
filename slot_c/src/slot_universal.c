@@ -265,9 +265,9 @@ static uint32_t handle_reset_ab_retry(const L1ApiTable *api) {
         api->bio_close(h);
         return 0u;
     }
-    /* Verify standard A/B magic "\0BCA" AND existing IEEE CRC32 (fail-closed) */
+    /* Verify standard A/B magic "BCAB" AND existing IEEE CRC32 (fail-closed) */
     uint32_t magic = read_le32(buf + 4u);
-    if ((magic != 0x41434200u && magic != 0x42414300u) ||
+    if (magic != 0x42414342u ||
         read_le32(buf + 28u) != ieee_crc32(buf, 28u)) {
         api->bio_close(h);
         return 0u;
