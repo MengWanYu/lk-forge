@@ -47,35 +47,35 @@ from core.v24_patches import assert_profile_patch_parity, verify_profile_patch_p
 
 PROFILE_V24 = ROOT / "profiles" / "z8-v24-public.toml"
 
-# Pinned deterministic fbui_pro hashes (updated for EVT_REMOTE_CMD remote toolkit).
+# Pinned deterministic fbui_pro hashes (updated for EVT_USB_STATUS bottom USB/flash status bar + AOD wake/freeze).
 PINNED_VARIANTS = {
     "default": (
         {},
-        42028,
-        "f57793dadb898fadd2bc699f0a6286d5df80fac7c3db8cb64761ec64b920dcac",
-        42060,
-        "eac0516a014c272bb7e5ca4278bc4d5d69ed78c282a6914bce94315188df866e",
+        41260,
+        "30d75c74fa3d321eb1c9961866a54a431a10fe3ea1262f389d8b04bb940bee8f",
+        41292,
+        "f9e3da48e981e6c72bfedaf6acf93f33406492ec2cc8d9bd15a800e53f2c2f2e",
     ),
     "interactive_0": (
         {"interactive_ms": 0},
-        42028,
-        "20182ed66b8e67b9939fd3b9bea844475395428d9fc8f778b7bc198145535d3d",
-        42060,
-        "260b63bac774b9dec50d8df269b46b7cf94c613c3007ea98fc5c5864ab147699",
+        41260,
+        "3d5e8c5866a081bccaaf2c5b9546c41d129351febd65aadf94ab771af6907077",
+        41292,
+        "5d59496c038a6d7d5771cc98c936a647326bf88aa656052ffffbd1f2a7246b93",
     ),
     "lkb_default": (
         {"work_slot": "lk_b"},
-        42028,
-        "f884b9116447729f0b2a7c8c08e2055b78b4a845cac037f7e8f7904f166d0bd5",
-        42060,
-        "fdcf47e43542abcd59e092e2e8b28623685ca47219e939d046adfe8c1971d904",
+        41260,
+        "1a14f2d6cf08c24c5e29d530fbbb1d9a28b9499178c41cf757a91afad0e29a87",
+        41292,
+        "7455834afacf9d7e9a715312ed043316b76a552a2084a707cd025cbbcf095c17",
     ),
     "demo_dialog": (
         {"interactive_ms": 0, "force_demo_dialog": True},
-        42052,
-        "9a1265e909bc089dadcc494f0db51df40d42b2520947206301bff88c88c2d777",
-        42084,
-        "39e18795cbbfba03ec9d13d507e54413932f3b8f8096635eb1fd709471464930",
+        41284,
+        "4d5db86d4439685ecae6d4ea78053cccef00e5ad999dfa5fdd7ea0fefa901f63",
+        41316,
+        "104a0314916ece3de1bb26bc0f0da64b5b3d0ca5e6faf403bdf62387e90dc011",
     ),
 }
 

@@ -662,8 +662,6 @@ def _build_fullscreen_ref_module(
         emit_uefi_launch,
         resolve_fbui_symbols,
     )
-    from core.fbui_remote import emit_remote_command_handler
-
     syms = resolve_fbui_symbols(None)
     ev = emit_ambient_event_loop(
         interactive_ms=0,
@@ -676,7 +674,6 @@ def _build_fullscreen_ref_module(
     src = "".join(
         (
             ev,
-            emit_remote_command_handler(ui_ok_msg="UI:AMBIENT_OK"),
             emit_uefi_launch(syms),
             emit_fb_boot(syms, "lk_a"),
             emit_ambient_screens(),
