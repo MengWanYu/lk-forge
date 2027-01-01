@@ -2088,20 +2088,20 @@ static void amb_execute_action(const L1ApiTable *api, const AmbCtx *c, uint32_t 
                 amb_draw_handoff_screen(c, LK_HANDOFF_CONTINUE, 0u, 2u, 0);
             }
             (void)abl_issue_boot_ticket(api);
-            if (api->set_nonrst2) api->set_nonrst2(0u);
-            if (api->mtk_halt) api->mtk_halt(1u, 0u);
+            if (api->set_nonrst2) api->set_nonrst2(SLOT_BOOTMODE_NORMAL);
+            if (api->mtk_halt) api->mtk_halt(SLOT_HALT_RESET_ACTION, SLOT_HALT_RESET_REASON);
             break;
         case 1u: /* UEFI (not installed on ARMv7 Y7s; stay safely in fastboot) */
             if (api->info) api->info("UEFI: NOT INSTALLED");
             break;
         case 2u: /* Recovery (issue one-shot boot_ticket for smart_fbgate) */
             (void)abl_issue_boot_ticket(api);
-            if (api->set_nonrst2) api->set_nonrst2(2u);
-            if (api->mtk_halt) api->mtk_halt(1u, 0u);
+            if (api->set_nonrst2) api->set_nonrst2(SLOT_BOOTMODE_RECOVERY);
+            if (api->mtk_halt) api->mtk_halt(SLOT_HALT_RESET_ACTION, SLOT_HALT_RESET_REASON);
             break;
         case 3u: /* Reboot bootloader */
-            if (api->set_nonrst2) api->set_nonrst2(1u);
-            if (api->mtk_halt) api->mtk_halt(1u, 0u);
+            if (api->set_nonrst2) api->set_nonrst2(SLOT_BOOTMODE_BOOTLOADER);
+            if (api->mtk_halt) api->mtk_halt(SLOT_HALT_RESET_ACTION, SLOT_HALT_RESET_REASON);
             break;
         default:
             break;

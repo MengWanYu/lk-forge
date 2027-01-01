@@ -90,6 +90,8 @@ def _run_variant(
     MEMALIGN_STUB = STUB_BASE + 0x80
     FAIL_STUB = STUB_BASE + 0x90
     CURTIME_STUB = STUB_BASE + 0xA0
+    MTHALT_STUB = STUB_BASE + 0xB0
+    NONRST_STUB = STUB_BASE + 0xC0
 
     gd_ptr_word = DATA + 0x100
     gd_addr = DATA + 0x200
@@ -110,7 +112,7 @@ def _run_variant(
     mu.mem_write(BASE, code)
 
     ret = struct.pack("<I", 0xD65F03C0)
-    for off in range(0, 0xB0, 0x10):
+    for off in range(0, 0xD0, 0x10):
         mu.mem_write(STUB_BASE + off, ret)
 
     api_tbl = bytearray(28 * 8)
@@ -128,6 +130,8 @@ def _run_variant(
         11: log_hdr_word,
         12: log_buf_word,
         13: boot_reason_word,
+        15: MTHALT_STUB,
+        16: NONRST_STUB,
         17: WRITE_STUB,
         18: CURTIME_STUB,
         19: UI_STATE,
@@ -176,6 +180,8 @@ def _run_variant(
         "clock_step": 1000,
         "flushes": 0,
         "reads": [],
+        "halts": [],
+        "nonrst": [],
         "policy_raw": encode_policy(
             flags=FLAG_SLOT_EXEC | FLAG_UI_CLASSIC | FLAG_DEBUG_LOG,
             active_slot=0,
@@ -239,6 +245,11 @@ def _run_variant(
                 cur = (cur + align - 1) & ~(align - 1)
             state["alloc_ptr"] = cur + sz
             uc.reg_write(UC_ARM64_REG_X0, cur)
+        elif addr == MTHALT_STUB:
+            state["halts"].append((uc.reg_read(UC_ARM64_REG_X0) & 0xFFFFFFFF,
+                                    uc.reg_read(UC_ARM64_REG_X1) & 0xFFFFFFFF))
+        elif addr == NONRST_STUB:
+            state["nonrst"].append(uc.reg_read(UC_ARM64_REG_X0) & 0xFFFFFFFF)
         elif addr == DISP_STUB:
             state["flushes"] = int(state["flushes"]) + 1
         elif addr in (CLOSE_STUB, CURTIME_STUB):
@@ -246,13 +257,15 @@ def _run_variant(
                 state["now"] = int(state["now"]) + int(state["clock_step"])
                 uc.reg_write(UC_ARM64_REG_X0, state["now"])
 
-    mu.hook_add(UC_HOOK_CODE, hook, begin=STUB_BASE, end=STUB_BASE + 0xB0)
+    mu.hook_add(UC_HOOK_CODE, hook, begin=STUB_BASE, end=STUB_BASE + 0xD0)
 
     def call(event: int, arg: int = 0) -> int:
         state["infos"].clear()
         state["fails"].clear()
         state["writes"].clear()
         state["reads"].clear()
+        state["halts"].clear()
+        state["nonrst"].clear()
         state["flushes"] = 0
         mu.reg_write(UC_ARM64_REG_SP, STACK)
         mu.reg_write(UC_ARM64_REG_LR, SENTINEL)
@@ -487,6 +500,31 @@ def _run_variant(
     d = ui_word(0x1C)
     assert ((d >> 16) & 0xF) == 4 and ((d >> 4) & 0xFFF) == 0, hex(d)
 
+    if deep:
+        # Classic UI actions must use the MT6991 stock ABI: reset (1,7), boot mode
+        # 0/3/2 for normal/bootloader/recovery, power-off action 2.
+        for sel, want_nrst, want_halt in (
+            (0, [0], [(1, 7)]),
+            (1, [3], [(1, 7)]),
+            (2, [2], [(1, 7)]),
+            (3, [], [(2, 8)]),
+        ):
+            ui_act = bytearray(64)
+            struct.pack_into("<I", ui_act, 0x00, 1)
+            struct.pack_into("<I", ui_act, 0x04, sel)
+            struct.pack_into("<I", ui_act, 0x08, 1)
+            struct.pack_into("<I", ui_act, 0x0C, 0)
+            struct.pack_into("<I", ui_act, 0x1C, 1)
+            struct.pack_into("<I", ui_act, 0x34, FLAG_SLOT_EXEC)
+            cur_pw = struct.unpack("<I", mu.mem_read(pwrseq, 4))[0]
+            struct.pack_into("<I", ui_act, 0x10, cur_pw)
+            mu.mem_write(UI_STATE, bytes(ui_act))
+            state["keys"] = {}
+            state["vol_down"] = 0
+            tap_power(0)
+            assert state["nonrst"] == want_nrst, (sel, state["nonrst"])
+            assert state["halts"] == want_halt, (sel, state["halts"])
+
     if style == "ambient" and asset_blob:
         # Aurora path: a valid SlotUiExt at UiState+SLOT_UI_EXT_OFF + the AMBA pack
         # on lk_a@asset_off must be accepted by the C slot's asset loader.
@@ -651,6 +689,27 @@ def _run_variant(
         call(3, ext_addr)
         d = struct.unpack("<I", mu.mem_read(UI_STATE + 0x1C, 4))[0]
         assert ((d >> 16) & 0xF) == 4 and ((d >> 4) & 0xFFF) == 0, hex(d)
+
+        if deep:
+            # Aurora actions (confirm modal): same MT6991 stock ABI as Classic.
+            for sel, want_nrst in ((0, 0), (2, 2), (3, 3)):
+                ui_act = bytearray(64)
+                struct.pack_into("<I", ui_act, 0x00, 1)
+                struct.pack_into("<I", ui_act, 0x04, sel)
+                struct.pack_into("<I", ui_act, 0x1C, 2)
+                struct.pack_into("<I", ui_act, 0x34, FLAG_SLOT_EXEC)
+                cur_pw = struct.unpack("<I", mu.mem_read(pwrseq, 4))[0]
+                struct.pack_into("<I", ui_act, 0x10, cur_pw)
+                mu.mem_write(UI_STATE, bytes(ui_act))
+                mu.mem_write(ext_addr + 0x38, struct.pack("<I", 0))
+                state["keys"] = {}
+                state["vol_down"] = 0
+                tap_power(ext_addr)   # open confirmation modal
+                assert ext_word(0x38) == 4, ext_word(0x38)
+                mu.mem_write(UI_STATE + 0x0C, struct.pack("<I", 1))  # Confirm
+                tap_power(ext_addr)   # execute action
+                assert state["nonrst"] == [want_nrst], (sel, state["nonrst"])
+                assert state["halts"] == [(1, 7)], (sel, state["halts"])
 
         print(
             f"[PASS] MT6991 C slot ({style}): SlotUiExt + AMBA load -> Aurora logo "

@@ -196,6 +196,18 @@ typedef struct {
 
 /* ---- Key-polling abstraction (legacy Z8/Y7s vs MT6991) ---- */
 #ifdef SLOT_KEY_SCHEME_MT6991
+/* MT6991 stock mtk_halt(action, reason): action 1 + reason 7 is the normal
+ * PSCI SYSTEM_RESET used by stock reboot paths; reason 0 is the *BL33 crash*
+ * SYSTEM_RESET2 path (AEE dump), so never use it as a reboot. action 2 is the
+ * shutdown path (stock callers pass reason 8). Boot mode is carried in
+ * RGU+0x24 via set_nonrst2: 0 normal, 2 recovery, 3 bootloader. */
+#define SLOT_BOOTMODE_NORMAL        0u
+#define SLOT_BOOTMODE_RECOVERY      2u
+#define SLOT_BOOTMODE_BOOTLOADER    3u
+#define SLOT_HALT_RESET_ACTION      1u
+#define SLOT_HALT_RESET_REASON      7u
+#define SLOT_HALT_POWEROFF_ACTION   2u
+#define SLOT_HALT_POWEROFF_REASON   8u
 typedef struct {
     L1ApiTable base;                    /* frozen 26-entry table */
     int (*vol_down_key_check)(void);    /* +0xD0: MT6991 GPIO EINT */
@@ -221,6 +233,13 @@ static inline uint32_t slot_key_power(const L1ApiTable *api) {
 #define SLOT_KEY_PWR_EDGE(cur, prev) ((uint32_t)(cur) != (uint32_t)(prev))
 #define SLOT_KEY_ANY(vu, vd, pw, edge) ((vu) || (vd) || (edge))
 #else
+#define SLOT_BOOTMODE_NORMAL        0u
+#define SLOT_BOOTMODE_RECOVERY      2u
+#define SLOT_BOOTMODE_BOOTLOADER    1u
+#define SLOT_HALT_RESET_ACTION      1u
+#define SLOT_HALT_RESET_REASON      0u
+#define SLOT_HALT_POWEROFF_ACTION   0u
+#define SLOT_HALT_POWEROFF_REASON   0u
 static inline uint32_t slot_key_vol_up(const L1ApiTable *api) {
     return (api && api->key_pressed && api->key_pressed(1u)) ? 1u : 0u;
 }
