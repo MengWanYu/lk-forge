@@ -13,6 +13,8 @@ fallback = "lk_b"
 [features]
 # Public Block 3A POLICY-aware write guard (sets runtime CAP_WRITE_GUARD in L1ApiTable).
 write_guard = true
+# A/B slot tools (switch active slot + reset retry counters) in the Ambient C UI.
+ab_slots = true
 
 [device]
 vendor = "vivo"

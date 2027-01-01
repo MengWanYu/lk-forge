@@ -26,6 +26,7 @@
 3. **强制 fastboot 门永不撤。**
 4. **禁止使用 `fastbootd`，禁止在 `fastboot flash` 中使用 `--disable-verification`。**
 5. **调试自定义内核优先使用 RAM `fastboot boot`，不刷写原厂 `boot_a`。**
+6. **模块入口永不得把事件 `arg` 解引用为指针（v64 L0 派发只设 x0..x3，x4 是残留值或 mode 整数）；持久可写状态只能放加载器 RW 窗 `base+0x200000`（64 KiB）。仿真环境必须以 L0 补丁代码为唯一真值（`verify/test_l0_abi_parity.py` 对账），不得按模块自身假设手写仿真环境。**
 
 ## 3. 上机硬底线与 `expdb` / AEE 取证闭环
 

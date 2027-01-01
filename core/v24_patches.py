@@ -48,6 +48,18 @@ from core.slot_policy import (
 from core.v23_patches import _enc_bl
 
 ALIAS = 0xFFFF000080000000
+
+# ---------------------------------------------------------------------------
+# Slot arena RW scratch window -- SINGLE SOURCE OF TRUTH for three consumers:
+#   1. this L0 loader's asm (below),
+#   2. the C module ABI (slot_c/include/lk_l1_api.h LK_SLOT_RW_SCRATCH_*),
+#   3. the slot_c Unicorn emulators (slot_c/build_slot_c.py).
+# verify/test_l0_abi_parity.py asserts all three stay byte-identical.
+# ---------------------------------------------------------------------------
+SLOT_ARENA_RW_OFF = 0x200000   # [arena+0x200000 .. +0x210000) stays RW for the module
+SLOT_ARENA_RW_LEN = 0x10000   # 64 KiB exclusive module-owned scratch (ext lives here on v64)
+SLOT_ARENA_ALIGN = 0x200000
+SLOT_ARENA_ALLOC_LEN = 0x210000  # memalign(SLOT_ARENA_ALIGN, SLOT_ARENA_ALLOC_LEN)
 _KS = Ks(KS_ARCH_ARM64, KS_MODE_LITTLE_ENDIAN)
 
 BIN_API_TBL = 0x005B0           # 208 B (0x005B0..0x00680), 8-byte aligned zero cave
@@ -418,8 +430,8 @@ early_boot_entry:
     b.hs close_disable
 
     // 6) Allocate exclusive 2 MiB-aligned arena: 2 MiB RO+X + 64 KiB RW scratch!
-    movz x0, #0x20, lsl #16            // align = 0x200000 (2 MiB)
-    movz x1, #0x21, lsl #16            // size  = 0x210000 (2 MiB + 64 KiB)
+    movz x0, #{SLOT_ARENA_ALIGN >> 16}, lsl #16   // align (SLOT_ARENA_ALIGN)
+    movz x1, #{SLOT_ARENA_ALLOC_LEN >> 16}, lsl #16  // size (SLOT_ARENA_ALLOC_LEN)
     bl #{ALIAS + BIN_MEMALIGN}
     cbz  x0, close_disable
     tst  x0, #0x1FFFFF                 // defensive: must be 2 MiB-aligned
