@@ -51,7 +51,12 @@ ALIAS = 0xFFFF000090700000
 CAVE_BIN = 0xD9458
 GATE_ENTRY_BIN = 0xD9800
 FBBOOT_DISP_BIN = 0x1A00
-FBBOOT_REG_BIN = 0xD99A0
+# The expanded fastboot registration trampoline (boot + fetch + oem stg1) and
+# the oem stg1 STG1RUN executor live in the .text zero run 0x2788..0x3400
+# (pages shared with executed stock code at 0x2600/0x3400).
+OEM_STG1_ENTRY_BIN = 0x2788
+FBBOOT_REG_BIN = 0x2F00
+OEM_STG1_CAVE_END = 0x3400
 FETCH_ENTRY_BIN = 0xD99F4
 API_TBL_BIN = 0xD9C64
 TICK_ENTRY_BIN = 0xD9D44   # kept as the API-table end boundary (no patch now)
@@ -757,6 +762,184 @@ s_bad: .asciz "bad"
     return bytes(enc)
 
 
+def build_mt6991_oem_stg1_entry(
+    prof: Mapping[str, Any],
+    *,
+    alias: int = ALIAS,
+    entry_bin: int = OEM_STG1_ENTRY_BIN,
+) -> bytes:
+    """Assemble the MT6991 `oem stg1` STG1RUN executor.
+
+    ABI: x0 = argument string, x1 = fastboot download buffer, w2 = download size.
+    Accepts `q` (query) and `r` (run staged STG1RUN payload). The payload is
+    placed near the fastboot download buffer and may be mapped with 4 KiB pages
+    or a 2 MiB block; every covering PTE is temporarily changed to RO+X (saving
+    and restoring the original entries), then entry = dl_base + 8 is called.
+    """
+    s = _sym_va_map(prof, alias)
+    okay = alias + FASTBOOT_OKAY_BIN
+    fail = alias + FASTBOOT_FAIL_BIN
+    src = f"""
+mt6991_oem_stg1_entry:
+    .word 0xD503245F                     // bti c: fastboot handler is an indirect target
+    sub sp, sp, #0x300
+    stp x29, x30, [sp, #0x00]
+    mov x29, sp
+    stp x19, x20, [sp, #0x10]
+    stp x21, x22, [sp, #0x20]
+    stp x23, x24, [sp, #0x30]
+    stp x25, x26, [sp, #0x40]
+    stp x27, x28, [sp, #0x50]
+    mov x19, x0                          // argument string
+    mov x20, x1                          // download buffer VA
+    mov w21, w2                          // download size
+    mov x24, xzr                         // saved PTE count
+    mov x25, xzr                         // last saved PTE VA
+    cbz x19, g1_bad
+    mov w9, #9
+g1_skip_sp:
+    ldrb w10, [x19]
+    cmp w10, #0x20
+    b.ne g1_classify
+    add x19, x19, #1
+    subs w9, w9, #1
+    b.ne g1_skip_sp
+    b g1_bad
+g1_classify:
+    cmp w10, #0x71                       // 'q'
+    b.eq g1_query
+    cmp w10, #0x72                       // 'r'
+    b.ne g1_bad
+    cbz x20, g1_bad
+    cmp w21, #0x10
+    b.lo g1_bad
+    ldr x8, [x20]
+    adr x9, g1_magic
+    ldr x9, [x9]
+    cmp x8, x9
+    b.ne g1_bad
+    mov x22, x20                         // current page VA
+    add x23, x20, x21                    // end VA
+g1_walk_page:
+    mrs x1, ttbr1_el1
+    and x3, x1, #0xfffffffff000
+    mrs x2, tcr_el1
+    ubfx x2, x2, #16, #6
+    mov x8, #55
+    sub x8, x8, x2
+    movz x6, #0xFFFF, lsl #48
+g1_walk_lp:
+    lsr x5, x22, x8
+    and x5, x5, #0x1FF
+    lsl x5, x5, #3
+    add x11, x3, x5
+    add x11, x11, x6
+    ldr x7, [x11]
+    and x9, x7, #3
+    cmp x9, #3
+    b.eq g1_walk_table
+    cmp x9, #1
+    b.eq g1_walk_block
+    b g1_bad
+g1_walk_table:
+    cmp x8, #12
+    b.eq g1_walk_fix
+    and x3, x7, #0xfffffffff000
+    sub x8, x8, #9
+    b g1_walk_lp
+g1_walk_block:
+    cmp x8, #21
+    b.ne g1_bad
+g1_walk_fix:
+    cmp x11, x25
+    b.eq g1_walk_next
+    cmp x24, #32
+    b.hs g1_bad
+    add x9, sp, #0x60
+    str x11, [x9, x24, lsl #3]
+    add x9, sp, #0x160
+    str x7, [x9, x24, lsl #3]
+    mov x25, x11
+    add x24, x24, #1
+    and x7, x7, #0xff9fffffffffffff
+    orr x7, x7, #0x80
+    str x7, [x11]
+g1_walk_next:
+    add x22, x22, #0x1000
+    cmp x22, x23
+    b.lo g1_walk_page
+    dsb sy
+    tlbi vmalle1
+    dsb sy
+    and x12, x20, #0xffffffffffffffc0
+    add x13, x23, #0x3F
+    and x13, x13, #0xffffffffffffffc0
+g1_dc_loop:
+    cmp x12, x13
+    b.hs g1_dc_done
+    dc civac, x12
+    add x12, x12, #0x40
+    b g1_dc_loop
+g1_dc_done:
+    dsb sy
+    ic ialluis
+    dsb sy
+    isb
+    add x16, x20, #8
+    blr x16
+    mov x26, x0
+    b g1_restore
+g1_query:
+    adr x0, g1_empty
+    bl #{okay}
+    b g1_ok
+g1_bad:
+    mov x26, #1
+g1_restore:
+    mov x27, #0
+g1_restore_loop:
+    cmp x27, x24
+    b.hs g1_restore_done
+    add x9, sp, #0x60
+    ldr x11, [x9, x27, lsl #3]
+    add x9, sp, #0x160
+    ldr x7, [x9, x27, lsl #3]
+    str x7, [x11]
+    add x27, x27, #1
+    b g1_restore_loop
+g1_restore_done:
+    dsb sy
+    tlbi vmalle1
+    dsb sy
+    isb
+    cbnz x26, g1_fail
+    adr x0, g1_empty
+    bl #{okay}
+    b g1_ok
+g1_fail:
+    adr x0, g1_msg_bad
+    bl #{fail}
+g1_ok:
+    mov w0, wzr
+    ldp x27, x28, [sp, #0x50]
+    ldp x25, x26, [sp, #0x40]
+    ldp x23, x24, [sp, #0x30]
+    ldp x21, x22, [sp, #0x20]
+    ldp x19, x20, [sp, #0x10]
+    ldp x29, x30, [sp, #0x00]
+    add sp, sp, #0x300
+    ret
+    .balign 4
+g1_magic:   .asciz "STG1RUN"
+g1_msg_bad: .asciz "stg1: bad"
+g1_empty:   .asciz ""
+"""
+    enc, _cnt = _KS.asm(src, alias + entry_bin)
+    if enc is None:
+        raise RuntimeError("failed to assemble mt6991 oem stg1 handler")
+    return bytes(enc)
+
+
 def build_mt6991_fbboot_reg(
     prof: Mapping[str, Any],
     *,
@@ -764,8 +947,9 @@ def build_mt6991_fbboot_reg(
     register_bin: int = FBBOOT_REGISTER_BIN,
     disp_bin: int = FBBOOT_DISP_BIN,
     fetch_bin: int = FETCH_ENTRY_BIN,
+    oem_stg1_bin: int = OEM_STG1_ENTRY_BIN,
 ) -> bytes:
-    """Assemble the command-registration trampoline: replay stock + register boot/fetch."""
+    """Assemble the command-registration trampoline: replay stock + register boot/fetch/oem stg1."""
     s = _sym_va_map(prof, alias)
     reg_va = s.get("fastboot_register")
     fb = prof.get("fastboot") if isinstance(prof, Mapping) else None
@@ -790,11 +974,18 @@ mt6991_fbboot_reg:
     mov w2, #1
     mov w3, #0
     bl #{reg_va}
+    adr x0, s_oem_stg1
+    adrp x1, #{(alias + oem_stg1_bin) & ~0xFFF}
+    add  x1, x1, #{oem_stg1_bin & 0xFFF}
+    mov w2, #1
+    mov w3, #0
+    bl #{reg_va}
     ldp x29, x30, [sp], #0x20
     ret
     .balign 4
 s_boot: .asciz "boot"
 s_fetch: .asciz "fetch:"              // colon so dispatch passes the arg after "fetch:"
+s_oem_stg1: .asciz "oem stg1"
 """
     enc, _cnt = _KS.asm(src, alias + FBBOOT_REG_BIN)
     if enc is None:
@@ -1241,6 +1432,7 @@ def emit_mt6991_minimal_patches(
     ticket = build_mt6991_ticket_entry(prof)
     fbboot_disp = build_mt6991_fbboot_dispatch(prof)
     fbboot_reg = build_mt6991_fbboot_reg(prof)
+    oem_stg1 = build_mt6991_oem_stg1_entry(prof)
     fetch = build_mt6991_fetch_entry(prof)
     fetch_publish = build_mt6991_fetch_publish_entry(prof)
     getvar = build_mt6991_getvar_entry(prof)
@@ -1257,8 +1449,11 @@ def emit_mt6991_minimal_patches(
 
     # Layout sanity: entries are packed in address order inside the 0xD9458..0xDA000 cave.
     assert CAVE_BIN + len(loader) <= GATE_ENTRY_BIN, (hex(CAVE_BIN + len(loader)), hex(GATE_ENTRY_BIN))
-    assert FBBOOT_REG_BIN + len(fbboot_reg) <= FETCH_ENTRY_BIN, (
-        hex(FBBOOT_REG_BIN + len(fbboot_reg)), hex(FETCH_ENTRY_BIN)
+    assert OEM_STG1_ENTRY_BIN + len(oem_stg1) <= FBBOOT_REG_BIN, (
+        hex(OEM_STG1_ENTRY_BIN + len(oem_stg1)), hex(FBBOOT_REG_BIN)
+    )
+    assert FBBOOT_REG_BIN + len(fbboot_reg) <= OEM_STG1_CAVE_END, (
+        hex(FBBOOT_REG_BIN + len(fbboot_reg)), hex(OEM_STG1_CAVE_END)
     )
     assert FETCH_ENTRY_BIN + len(fetch) <= API_TBL_BIN, (hex(FETCH_ENTRY_BIN + len(fetch)), hex(API_TBL_BIN))
     assert API_TBL_BIN + len(api) <= TICK_ENTRY_BIN, hex(API_TBL_BIN + len(api))
@@ -1283,8 +1478,8 @@ def emit_mt6991_minimal_patches(
     assert GUARD_ENTRY_BIN + len(guard) <= 0x2000, (
         hex(GUARD_ENTRY_BIN + len(guard)), hex(0x2000)
     )
-    assert GATE_ENTRY_BIN + len(gate) <= FBBOOT_REG_BIN, (
-        hex(GATE_ENTRY_BIN + len(gate)), hex(FBBOOT_REG_BIN)
+    assert GATE_ENTRY_BIN + len(gate) <= FETCH_ENTRY_BIN, (
+        hex(GATE_ENTRY_BIN + len(gate)), hex(FETCH_ENTRY_BIN)
     )
     assert TICKER_EVENT_BIN + 0x40 <= TICKER_STARTED_BIN, hex(TICKER_EVENT_BIN)
     assert TICKER_STARTED_BIN + 4 <= 0x1B6E88, hex(TICKER_STARTED_BIN)
@@ -1337,6 +1532,7 @@ def emit_mt6991_minimal_patches(
             ("ticket_entry", TICKET_ENTRY_BIN, ticket),
             ("fbboot_dispatch", FBBOOT_DISP_BIN, fbboot_disp),
             ("fbboot_reg", FBBOOT_REG_BIN, fbboot_reg),
+            ("oem_stg1_entry", OEM_STG1_ENTRY_BIN, oem_stg1),
             ("fetch_entry", FETCH_ENTRY_BIN, fetch),
             ("fetch_publish_entry", FETCH_PUBLISH_ENTRY_BIN, fetch_publish),
             ("getvar_entry", GETVAR_ENTRY_BIN, getvar),
@@ -1509,7 +1705,13 @@ def emit_mt6991_minimal_patches(
             "mt6991_fastboot_boot_reg_entry",
             FBBOOT_REG_BIN,
             fbboot_reg,
-            f"{len(fbboot_reg)} B fastboot 'boot'+'fetch' registration trampoline",
+            f"{len(fbboot_reg)} B fastboot 'boot'+'fetch'+'oem stg1' registration trampoline",
+        ),
+        cave_patch(
+            "mt6991_oem_stg1_entry",
+            OEM_STG1_ENTRY_BIN,
+            oem_stg1,
+            f"{len(oem_stg1)} B oem stg1 STG1RUN executor (arg q/r, PTE make-exec+restore)",
         ),
         cave_patch(
             "mt6991_fastboot_boot_dispatch",
@@ -1626,6 +1828,7 @@ __all__ = [
     "build_mt6991_ticket_entry",
     "build_mt6991_fbboot_dispatch",
     "build_mt6991_fbboot_reg",
+    "build_mt6991_oem_stg1_entry",
     "build_mt6991_fetch_entry",
     "build_mt6991_fetch_publish_entry",
     "build_mt6991_getvar_entry",
@@ -1637,6 +1840,8 @@ __all__ = [
     "FBBOOT_REG_HOOK_BIN",
     "FBBOOT_DISP_BIN",
     "FBBOOT_REG_BIN",
+    "OEM_STG1_ENTRY_BIN",
+    "OEM_STG1_CAVE_END",
     "FETCH_ENTRY_BIN",
     "FETCH_PUBLISH_ENTRY_BIN",
     "emit_mt6991_minimal_patches",
