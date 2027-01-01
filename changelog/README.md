@@ -29,13 +29,10 @@ changelog/
 
 ## Versioning policy
 
-LK-Forge follows [Semantic Versioning](https://semver.org/) `MAJOR.MINOR.PATCH`:
-
-- **PATCH** (e.g. `2.5.1`) — fixes, docs, tooling; no behavior change to on-device artifacts.
-- **MINOR** (e.g. `2.6.0`) — new features or modules, additive events / API-table entries; existing ports keep working (SLTX hot-update, no mirror rebuild).
-- **MAJOR** (e.g. `3.0.0`) — breaking ABI changes (`L1ApiTable`, `UiState`, SLTX format) or anything that forces a mirror rebuild.
-
-Cadence: one MINOR per **themed feature set** (e.g. `2.5.0` = ARMv7 + animated UI), not per calendar day — smaller changes accumulate into the next PATCH/MINOR.
+- Releases iterate inside the current **`2.5.x` series**: every release bumps the patch number only (`2.5.1`, `2.5.2`, …), whether it carries fixes, docs, tooling, or new features.
+- A **minor** (`2.6.0`) or **major** (`3.0.0`) bump is reserved for exceptionally large changes and **requires explicit maintainer approval** before planning. Rationale: after `2.9` comes `3.0`, not `2.10` — the minor number is a scarce resource and is not spent on feature size.
+- Anything that would force a mirror rebuild or break the frozen ABI (`L1ApiTable`, `UiState`, SLTX format) belongs to MAJOR territory and must be proposed to the maintainer first.
+- Cadence: a release ships when a coherent set of changes is ready, not per calendar day.
 
 > The project version is **independent** of vendor LK profile versions: `z8-v21` … `z8-v24` name the *stock LK baselines* a profile targets, not LK-Forge releases.
 
