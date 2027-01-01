@@ -127,6 +127,10 @@ from core.mt6991_patches import (
     USB_FLASH_WRAP_BIN,
     USB_ERASE_WRAP_BIN,
     USB_DOWNLOAD_WRAP_BIN,
+    BANNER_DISPATCH_BIN,
+    USB_READ_CALL_BIN,
+    USB_READ_ORIG_BIN,
+    USB_READ_PROGRESS_BIN,
 )
 
 try:
@@ -167,6 +171,7 @@ PWR_SEQ_BIN = 0x1BA2A4
 BOOT_REASON_BIN = 0x1DC6D0   # stock get_boot_reason() global (profile boot_reason_ptr)
 RC_BASE_BIN = 0x203338       # ram_console {valid+0, wdt_status+4, exp_type+0xC}
 CURRENT_TIME_BIN = 0x147D0   # stock current_time() ms tick (profile current_time)
+GATE_SLOT_STUB_VA = 0xFFFF0000B7000000
 STUB_BIO_OPEN_LABEL = 0x84318
 STUB_BIO_READ = 0x843AC
 STUB_BIO_WRITE = 0x84434
@@ -682,12 +687,15 @@ def run_gate_case(
     rc_valid: int = 0,
     wdt_status: int = 0,
     exp_type: int = 0,
+    boot_mode: int = 0,
+    ui_loaded: int = 0,
 ):
     """Emulate the pre-notify gate at 0xD9840 with stubbed bio/crc/notify functions."""
     uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     uc.mem_map(ALIAS, MAP_SIZE)
     uc.mem_write(ALIAS, forged[0x200:0x200 + MAP_SIZE])
     uc.mem_write(ALIAS + BOOT_REASON_BIN, struct.pack("<I", boot_reason))
+    uc.mem_write(ALIAS + BOOT_REASON_BIN + 4, struct.pack("<I", boot_mode))
     rc = bytearray(0x10)
     rc[0] = rc_valid & 0xFF
     struct.pack_into("<I", rc, 0x04, wdt_status)
@@ -696,13 +704,33 @@ def run_gate_case(
     uc.mem_map(STACK_VA, STACK_SIZE)
     uc.mem_map(SENTINEL, 0x1000)
     uc.mem_write(SENTINEL, bytes.fromhex("000020d4"))
+    uc.mem_map(GATE_SLOT_STUB_VA, 0x1000)
+    uc.mem_write(GATE_SLOT_STUB_VA, bytes.fromhex("c0035fd6"))
+    ui = bytearray(0x40)
+    if ui_loaded:
+        struct.pack_into("<I", ui, 0x00, ui_loaded)
+        struct.pack_into("<Q", ui, 0x20, 0xFFFF0000A0000000)
+        struct.pack_into("<Q", ui, 0x28, GATE_SLOT_STUB_VA)
+        struct.pack_into("<I", ui, 0x30, 0x1234)
+    uc.mem_write(ALIAS + UI_STATE_BIN, bytes(ui))
     st = {"open": 0, "read": 0, "write": 0, "close": 0, "writes": [],
-          "notify_linux": [], "notify_fb": [], "returned": False}
+          "notify_linux": [], "notify_fb": [], "slot_calls": [], "returned": False}
 
     def hook(uc, address, size, _ud):
         if address == SENTINEL:
             st["returned"] = True
             uc.emu_stop()
+            return
+        if address == GATE_SLOT_STUB_VA:
+            st["slot_calls"].append((
+                uc.reg_read(UC_ARM64_REG_X0),
+                uc.reg_read(UC_ARM64_REG_X1) & 0xFFFFFFFF,
+                uc.reg_read(UC_ARM64_REG_X2),
+                uc.reg_read(UC_ARM64_REG_X3) & 0xFFFFFFFF,
+                uc.reg_read(UC_ARM64_REG_X4) & 0xFFFFFFFF,
+            ))
+            uc.reg_write(UC_ARM64_REG_X0, 1)
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
             return
         if address == ALIAS + STUB_BIO_OPEN_LABEL:
             st["open"] += 1
@@ -1120,6 +1148,74 @@ def run_usb_case(
     except Exception as exc:
         raise RuntimeError(
             f"usb {kind} unicorn error at PC=0x{uc.reg_read(UC_ARM64_REG_PC):X}: {exc}"
+        )
+    st["w0"] = uc.reg_read(UC_ARM64_REG_X0) & 0xFFFFFFFF
+    return st
+
+
+def run_usb_progress_case(
+    forged: bytes,
+    *,
+    total: int,
+    ui_loaded: int = 1,
+    clock_step: int = 250,
+    returns: list[int] | None = None,
+):
+    """Emulate the chunked usb_read progress wrapper with stubbed stock usb_read."""
+    uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    uc.mem_map(ALIAS, MAP_SIZE)
+    uc.mem_write(ALIAS, forged[0x200:0x200 + MAP_SIZE])
+    uc.mem_map(STACK_VA, STACK_SIZE)
+    uc.mem_map(SENTINEL, 0x1000)
+    uc.mem_write(SENTINEL, bytes.fromhex("c0035fd6"))
+    uc.mem_map(USB_SLOT_STUB_VA, 0x1000)
+    uc.mem_write(USB_SLOT_STUB_VA, bytes.fromhex("c0035fd6"))
+    ui = bytearray(0x40)
+    if ui_loaded:
+        struct.pack_into("<I", ui, 0x00, ui_loaded)
+        struct.pack_into("<Q", ui, 0x20, 0xFFFF0000A0000000)
+        struct.pack_into("<Q", ui, 0x28, USB_SLOT_STUB_VA)
+        struct.pack_into("<I", ui, 0x30, 0x1234)
+    uc.mem_write(ALIAS + UI_STATE_BIN, bytes(ui))
+    st = {"calls": [], "events": [], "clock": 0, "returned": False}
+    pending = list(returns) if returns is not None else None
+
+    def hook(uc, address, size, _ud):
+        if address == SENTINEL:
+            st["returned"] = True
+            uc.emu_stop()
+            return
+        if address == ALIAS + CURRENT_TIME_BIN:
+            st["clock"] += clock_step
+            uc.reg_write(UC_ARM64_REG_X0, st["clock"])
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+            return
+        if address == ALIAS + USB_READ_ORIG_BIN:
+            x0 = uc.reg_read(UC_ARM64_REG_X0)
+            w1 = uc.reg_read(UC_ARM64_REG_X1) & 0xFFFFFFFF
+            st["calls"].append((x0, w1))
+            ret_val = pending.pop(0) if pending else w1
+            uc.reg_write(UC_ARM64_REG_X0, ret_val & 0xFFFFFFFFFFFFFFFF)
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+            return
+        if address == USB_SLOT_STUB_VA:
+            args_ptr = uc.reg_read(UC_ARM64_REG_X4)
+            raw = bytes(uc.mem_read(args_ptr, 0x30))
+            st["events"].append(_parse_usb_status(raw))
+            uc.reg_write(UC_ARM64_REG_X0, 1)
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+            return
+
+    uc.hook_add(UC_HOOK_CODE, hook)
+    uc.reg_write(UC_ARM64_REG_SP, STACK_VA + STACK_SIZE - 0x1000)
+    uc.reg_write(UC_ARM64_REG_X30, SENTINEL)
+    uc.reg_write(UC_ARM64_REG_X0, USB_BUF_VA)
+    uc.reg_write(UC_ARM64_REG_X1, total)
+    try:
+        uc.emu_start(ALIAS + USB_READ_PROGRESS_BIN, 0, timeout=0, count=300000)
+    except Exception as exc:
+        raise RuntimeError(
+            f"usb progress unicorn error at PC=0x{uc.reg_read(UC_ARM64_REG_PC):X}: {exc}"
         )
     st["w0"] = uc.reg_read(UC_ARM64_REG_X0) & 0xFFFFFFFF
     return st
@@ -1688,6 +1784,24 @@ def main() -> int:
         print(f"  [{'PASS' if passed else 'FAIL'}] gate reason 4 non-panic ({label}): {detail}")
         ok = ok and passed
 
+    # 29c) EVT_BOOT_BANNER(4) dispatch on gate allow; not on fastboot path.
+    g = run_gate_case(forged, policy=auto_pol, ui_loaded=1, boot_mode=2)
+    want_banner = (0xFFFF0000A0000000, 0x1234, ALIAS + API_TBL_BIN, 4, 2)
+    passed = (
+        g["returned"] and g["slot_calls"] == [want_banner]
+        and g["notify_linux"] == [(0x1234, 0x5678)] and g["notify_fb"] == []
+    )
+    print(f"  [{'PASS' if passed else 'FAIL'}] gate boot banner allow: calls={g['slot_calls']}")
+    ok = ok and passed
+
+    g = run_gate_case(
+        forged, policy=encode_policy(flags=DEFAULT_POLICY_FLAGS, active_slot=0, boot_ticket=0),
+        ui_loaded=1, boot_mode=2,
+    )
+    passed = g["returned"] and g["slot_calls"] == [] and len(g["notify_fb"]) == 1
+    print(f"  [{'PASS' if passed else 'FAIL'}] gate boot banner skipped on fastboot: calls={g['slot_calls']}")
+    ok = ok and passed
+
     # 30) gate hook site.
     ghook = next(iter(md.disasm(forged[0x200 + GATE_HOOK_BIN:0x200 + GATE_HOOK_BIN + 4], GATE_HOOK_BIN)))
     passed = ghook.mnemonic == "bl" and int(ghook.op_str.lstrip("#"), 16) == GATE_ENTRY_BIN
@@ -1953,6 +2067,51 @@ def main() -> int:
             "elapsed": 250, "reason": 4, "part": ""}
     passed = r["returned"] and r["w0"] == 0 and r["events"][-1] == werr
     print(f"  [{'PASS' if passed else 'FAIL'}] USB download failure ERROR: events={r['events']}")
+    ok = ok and passed
+
+    # 48f) usb_read progress hook + chunked/throttled EVT 1 updates.
+    uhook = next(iter(md.disasm(
+        forged[0x200 + USB_READ_CALL_BIN:0x200 + USB_READ_CALL_BIN + 4], USB_READ_CALL_BIN
+    )))
+    passed = uhook.mnemonic == "bl" and int(uhook.op_str.lstrip("#"), 16) == USB_READ_PROGRESS_BIN
+    print(f"  [{'PASS' if passed else 'FAIL'}] USB read progress hook: {uhook.mnemonic} {uhook.op_str}")
+    ok = ok and passed
+
+    r = run_usb_progress_case(forged, total=0x400000)
+    ev = {"magic": 0x53425355, "op": 1, "done": 0x200000, "total": 0x400000,
+          "elapsed": 250, "reason": 0, "part": ""}
+    passed = (
+        r["returned"] and r["w0"] == 0x400000
+        and r["calls"] == [(USB_BUF_VA, 0x200000), (USB_BUF_VA + 0x200000, 0x200000)]
+        and r["events"] == [ev]
+    )
+    print(f"  [{'PASS' if passed else 'FAIL'}] USB read chunk progress: calls={r['calls']} events={r['events']}")
+    ok = ok and passed
+
+    r = run_usb_progress_case(forged, total=0x400000, ui_loaded=0)
+    passed = (
+        r["returned"] and r["w0"] == 0x400000 and r["events"] == []
+        and r["calls"] == [(USB_BUF_VA, 0x400000)]
+    )
+    print(f"  [{'PASS' if passed else 'FAIL'}] USB read unloaded passthrough: calls={r['calls']} events={r['events']}")
+    ok = ok and passed
+
+    r = run_usb_progress_case(forged, total=0x400000, clock_step=50)
+    passed = (
+        r["returned"] and r["w0"] == 0x400000 and r["events"] == []
+        and len(r["calls"]) == 2
+    )
+    print(f"  [{'PASS' if passed else 'FAIL'}] USB read progress throttle: events={r['events']} calls={len(r['calls'])}")
+    ok = ok and passed
+
+    r = run_usb_progress_case(forged, total=0x400000, returns=[0x1000])
+    passed = r["returned"] and r["w0"] == 0x1000 and r["events"] == [] and len(r["calls"]) == 1
+    print(f"  [{'PASS' if passed else 'FAIL'}] USB read short read returned: w0=0x{r['w0']:X} events={r['events']}")
+    ok = ok and passed
+
+    r = run_usb_progress_case(forged, total=0x400000, returns=[-1])
+    passed = r["returned"] and r["w0"] == 0xFFFFFFFF and r["events"] == [] and len(r["calls"]) == 1
+    print(f"  [{'PASS' if passed else 'FAIL'}] USB read error propagated: w0=0x{r['w0']:X} events={r['events']}")
     ok = ok and passed
 
     # 49) oem stg1 handler landing pad and STG1RUN execution
