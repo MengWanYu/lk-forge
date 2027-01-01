@@ -2994,6 +2994,23 @@ static __attribute__((noinline)) int amb_anim_tick(AmbCtx *c, const SlotUiExt *e
  * frames directly without returning to LK's 30 ms poll sleep, polling keys every frame so
  * rapid clicks interrupt immediately. In single-tick emulators with a frozen clock, cur_t ==
  * prev_t exits immediately so external tick-driven callers advance frame by frame. */
+/* Module-facing key ABI is PER-ROUTE (both verified against their loaders):
+ * - v64 Z8 (LK_FORGE_RW_EXT, core/v24_patches.py fast-path & fbui_pro event_loop):
+ *     Vol-Up = key_pressed(1), Vol-Down = key_pressed(6); POWER is NOT a
+ *     key_pressed code -- it is the monotonic pwr_seq counter at
+ *     api->pwr_seq_ptr (a change == one press).
+ * - ARMv7 Y7s mirror (core/arm32_mirror.py adapter_key_pressed): the loader
+ *     NORMALIZES the key space to 1=Vol+, 2=Vol-, 3=Power (boolean helpers),
+ *     so Vol-Down = key_pressed(2) there. */
+#if defined(LK_FORGE_RW_EXT)
+#define AMB_KEY_VOL_UP 1u
+#define AMB_KEY_VOL_DN 6u
+#else
+#define AMB_KEY_VOL_UP 1u
+#define AMB_KEY_VOL_DN 2u
+#endif
+#define amb_pwr_seq_now(api) abl_pwr_seq_now(api)
+
 static __attribute__((noinline)) int amb_anim_burst(AmbCtx *c, const SlotUiExt *ext,
                                                     const UiState *ui,
                                                     uint32_t *io_vu, uint32_t *io_vd, uint32_t *io_pw) {
@@ -3004,12 +3021,19 @@ static __attribute__((noinline)) int amb_anim_burst(AmbCtx *c, const SlotUiExt *
     if (cur_t == prev_t) return 0;
     for (uint32_t iter = 0u; iter < 32u && rt->kind != AMB_ANIM_NONE; iter++) {
         if (c->api->key_pressed) {
-            uint32_t nvu = c->api->key_pressed(1u) ? 1u : 0u;
-            uint32_t nvd = c->api->key_pressed(2u) ? 1u : 0u;
+            uint32_t nvu = c->api->key_pressed(AMB_KEY_VOL_UP) ? 1u : 0u;
+            uint32_t nvd = c->api->key_pressed(AMB_KEY_VOL_DN) ? 1u : 0u;
+#if defined(LK_FORGE_RW_EXT)
+            uint32_t npw = amb_pwr_seq_now(c->api);  /* counter: change == press */
+            if ((nvu && nvd) || (nvu && !*io_vu) || (nvd && !*io_vd) || (npw != *io_pw)) {
+                return 1;
+            }
+#else
             uint32_t npw = c->api->key_pressed(3u) ? 1u : 0u;
             if ((nvu && nvd) || (nvu && !*io_vu) || (nvd && !*io_vd) || (npw && !*io_pw)) {
                 return 1;
             }
+#endif
             *io_vu = nvu; *io_vd = nvd; *io_pw = npw;
         }
         uint32_t spins = 0u;
@@ -3037,7 +3061,7 @@ static __attribute__((noinline)) void amb_redraw_page(const AmbCtx *c, const UiS
  * Uses AMBA v2 AA sprites/fonts when available, falling back cleanly to crisp
  * vector + 8x16 bitmap rendering when AMBA v2 is absent or unavailable.
  */
-static uint32_t amb_on_boot_banner(const L1ApiTable *api, SlotUiExt *ext) {
+static __attribute__((noinline)) uint32_t amb_boot_banner_core(const L1ApiTable *api, SlotUiExt *ext, uint32_t raw_mode) {
     if (!api) {
         return 0u;
     }
@@ -3056,7 +3080,6 @@ static uint32_t amb_on_boot_banner(const L1ApiTable *api, SlotUiExt *ext) {
 
     AblFb fb;
     if (abl_resolve_fb(api, &fb) && fb.w >= 480u && fb.h >= 800u) {
-        uint32_t raw_mode = (ext && amb_ext_valid(ext)) ? ext->ui_sub_sel : 0u;
         uint32_t boot_mode = raw_mode & 0xFFu;
         uint32_t ticket_used = (raw_mode >> 8) & 1u;
 
@@ -3163,6 +3186,17 @@ static uint32_t amb_on_boot_banner(const L1ApiTable *api, SlotUiExt *ext) {
     }
     return 1u;
 }
+/* arm32 (Y7s mirror): r4 = valid SlotUiExt, raw_mode = ext->ui_sub_sel */
+static __attribute__((unused)) uint32_t amb_on_boot_banner(const L1ApiTable *api, SlotUiExt *ext) {
+    uint32_t raw_mode = (ext && amb_ext_valid(ext)) ? ext->ui_sub_sel : 0u;
+    return amb_boot_banner_core(api, ext, raw_mode);
+}
+
+/* v64: x4 carries the boot_mode INTEGER (never a pointer); ext is the module's
+ * RW-window block. */
+static __attribute__((unused)) uint32_t amb_on_boot_banner_arg(const L1ApiTable *api, SlotUiExt *ext, uint32_t arg_mode) {
+    return amb_boot_banner_core(api, ext, arg_mode);
+}
 
 /* ---- Top-level Event Handlers (fail-closed to Classic ABL when needed) ---- */
 static __attribute__((noinline)) uint32_t amb_on_fastboot_logo(const L1ApiTable *api, SlotUiExt *ext) {
@@ -3184,9 +3218,13 @@ static __attribute__((noinline)) uint32_t amb_on_fastboot_logo(const L1ApiTable 
     amb_anim_cancel_ext(ext);
 
     if (api->key_pressed) {
-        ui->last_vol_up = api->key_pressed(1u) ? 1u : 0u;
-        ui->last_vol_dn = api->key_pressed(2u) ? 1u : 0u;
-        ui->last_pwr_seq = api->key_pressed(3u) ? 1u : 0u;
+        ui->last_vol_up = api->key_pressed(AMB_KEY_VOL_UP) ? 1u : 0u;
+        ui->last_vol_dn = api->key_pressed(AMB_KEY_VOL_DN) ? 1u : 0u;
+#if defined(LK_FORGE_RW_EXT)
+        ui->last_pwr_seq = amb_pwr_seq_now(api);  /* snapshot counter (Python parity) */
+#else
+        ui->last_pwr_seq = api->key_pressed(3u) ? 1u : 0u;  /* Y7s adapter boolean */
+#endif
     }
 
     AmbCtx ctx;
@@ -3238,14 +3276,20 @@ static __attribute__((noinline)) uint32_t amb_on_fastboot_tick(const L1ApiTable 
         return 0u;
     }
 
-    uint32_t vu = api->key_pressed(1u) ? 1u : 0u;
-    uint32_t vd = api->key_pressed(2u) ? 1u : 0u;
-    uint32_t pw = api->key_pressed(3u) ? 1u : 0u;
+    uint32_t vu = api->key_pressed(AMB_KEY_VOL_UP) ? 1u : 0u;
+    uint32_t vd = api->key_pressed(AMB_KEY_VOL_DN) ? 1u : 0u;
     uint32_t handled = 0u;
+#if defined(LK_FORGE_RW_EXT)
+    uint32_t pw = amb_pwr_seq_now(api);  /* monotonic counter: change == press */
+    int pw_edge_pre = (pw != ui->last_pwr_seq) ? 1 : 0;
+    int any_key = (vu || vd || pw_edge_pre) ? 1 : 0;
+#else
+    uint32_t pw = api->key_pressed(3u) ? 1u : 0u;  /* Y7s adapter boolean */
     int any_key = (vu || vd || pw) ? 1 : 0;
+    int pw_edge_pre = (pw && !ui->last_pwr_seq) ? 1 : 0;
+#endif
     int vu_edge_pre = (vu && !ui->last_vol_up) ? 1 : 0;
     int vd_edge_pre = (vd && !ui->last_vol_dn) ? 1 : 0;
-    int pw_edge_pre = (pw && !ui->last_pwr_seq) ? 1 : 0;
 
     int aod_disabled = ((ui->policy_flags & POLICY_FLAG_AOD_DISABLE) != 0u) ? 1 : 0;
 
@@ -3362,9 +3406,13 @@ static __attribute__((noinline)) uint32_t amb_on_fastboot_tick(const L1ApiTable 
 
     for (uint32_t burst_pass = 0u; burst_pass < 16u; burst_pass++) {
         if (burst_pass > 0u) {
-            vu = api->key_pressed(1u) ? 1u : 0u;
-            vd = api->key_pressed(2u) ? 1u : 0u;
+            vu = api->key_pressed(AMB_KEY_VOL_UP) ? 1u : 0u;
+            vd = api->key_pressed(AMB_KEY_VOL_DN) ? 1u : 0u;
+#if defined(LK_FORGE_RW_EXT)
+            pw = amb_pwr_seq_now(api);
+#else
             pw = api->key_pressed(3u) ? 1u : 0u;
+#endif
         }
         int started_anim = 0;
         AmbCtx ctx;
@@ -3394,7 +3442,11 @@ static __attribute__((noinline)) uint32_t amb_on_fastboot_tick(const L1ApiTable 
             ext->ui_flags &= ~AMB_UIF_COMBO_LATCH;
             int vu_edge = (vu && !ui->last_vol_up) ? 1 : 0;
             int vd_edge = (vd && !ui->last_vol_dn) ? 1 : 0;
+#if defined(LK_FORGE_RW_EXT)
+            int pw_edge = (pw != ui->last_pwr_seq) ? 1 : 0;
+#else
             int pw_edge = (pw && !ui->last_pwr_seq) ? 1 : 0;
+#endif
 
             if (vu_edge || vd_edge || pw_edge) {
                 /* Update live key counters packed in ext->ui_flags[23:0] */

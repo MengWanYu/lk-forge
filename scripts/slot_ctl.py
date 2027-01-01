@@ -12,6 +12,7 @@ Examples (zero mirror re-flash):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
 import subprocess
 import sys
@@ -276,11 +277,15 @@ def build_ambient_install_plan(
     device_soc: str = DEFAULT_DEVICE_SOC,
     asset_off: int = AMBIENT_ASSET_OFF,
     maintainer: str = DEFAULT_MAINTAINER,
+    sltx: bytes | None = None,
 ) -> list[tuple[str, int, bytes]]:
     """Build ordered (label, offset, stg1_payload) writes for Ambient v9.2 (AMBA@asset_off + SLTX@0x700000).
 
     AMBA v2 is written in <=64 KiB readback-verified chunks BEFORE SLTX so an interrupted transfer
     never leaves an active SLTX pointing at an unpopulated asset pack.
+
+    `sltx`: pre-built SLTX package (C route, slot_c/build_slot_c.py). When None the
+    legacy Python-generated ARM64 module is assembled (wait_ms interactive poll).
     """
     asset_off = validate_ambient_asset_off(asset_off)
     amba = build_ambient_asset_blob()
@@ -292,17 +297,18 @@ def build_ambient_install_plan(
         off = asset_off + start
         pl = build_slotwrite_payload(syms, off, chunk, part=work_slot)
         plan.append((f"AMBA chunk {idx + 1}/{total_chunks} ({len(chunk)} B)", off, pl))
-    body = build_fbui_ambient_module(
-        interactive_ms=max(0, wait_ms),
-        work_slot=work_slot,
-        symbols=syms,
-        device_model=device_model,
-        device_soc=device_soc,
-        asset_off=asset_off,
-        maintainer=maintainer,
-    )
-    pkg = pack_slot_module(body)
-    plan.append((f"SLTX module ({len(pkg)} B)", SLTX_DEFAULT_OFF, build_slotwrite_payload(syms, SLTX_DEFAULT_OFF, pkg, part=work_slot)))
+    if sltx is None:
+        body = build_fbui_ambient_module(
+            interactive_ms=max(0, wait_ms),
+            work_slot=work_slot,
+            symbols=syms,
+            device_model=device_model,
+            device_soc=device_soc,
+            asset_off=asset_off,
+            maintainer=maintainer,
+        )
+        sltx = pack_slot_module(body)
+    plan.append((f"SLTX module ({len(sltx)} B)", SLTX_DEFAULT_OFF, build_slotwrite_payload(syms, SLTX_DEFAULT_OFF, sltx, part=work_slot)))
     return plan
 
 
@@ -352,6 +358,9 @@ def main(argv: list[str] | None = None) -> int:
     p_fb = sub.add_parser("install-fbui", help="Pack & install PIC fbui status screen module to slot")
     p_fb.add_argument("--style", choices=("ambient", "pro", "abl", "min"), default="pro",
                       help="ambient=Deep Space Aurora v9.2 + Classic fallback; pro=8x16 Classic ABL (default)")
+    p_fb.add_argument("--module-source", choices=("c", "python"), default="c",
+                      help="ambient SLTX source: c=single-source C11 product from slot_c/ (default; "
+                           "ARM64, built via build_slot_c.py --profile), python=legacy generated ARM64 asm")
     p_fb.add_argument("--wait-ms", type=int, default=15000,
                       help="Interactive key-polling idle timeout in ms for style=pro (0=draw once & return)")
 
@@ -408,6 +417,17 @@ def main(argv: list[str] | None = None) -> int:
         dev_info = _load_merged_device_info(profile, overlay)
         maintainer = str(dev_info["maintainer"]) or DEFAULT_MAINTAINER
         if a.style == "ambient":
+            sltx = None
+            if getattr(a, "module_source", "c") == "c":
+                # cm-5: single-source C11 product -- build_c_route is the SAME
+                # builder as build_slot_c.main() and emu_v24's E10 real-L0 check
+                # (LK_FORGE_RW_EXT: v64 x4 is never a pointer; ext in the RW window).
+                from slot_c.build_slot_c import build_c_route
+                code, sltx = build_c_route(profile, work_part=work_slot)
+                print(
+                    f"[slot_ctl] ambient SLTX: C11 product (arm64, {len(code)} B code, "
+                    f"sha256={hashlib.sha256(code).hexdigest()[:16]})"
+                )
             plan = build_ambient_install_plan(
                 syms,
                 work_slot=work_slot,
@@ -416,6 +436,7 @@ def main(argv: list[str] | None = None) -> int:
                 device_soc=str(dev_info["soc"]),
                 asset_off=int(dev_info["ambient_asset_off"]),
                 maintainer=maintainer,
+                sltx=sltx,
             )
             for label, off, step_pl in plan:
                 print(f"[slot_ctl] install-fbui(ambient) {label} -> {work_slot}@0x{off:X} ({len(step_pl)} B)")

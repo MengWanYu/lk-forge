@@ -71,7 +71,9 @@ from core.policy import (
     decode_policy,
     encode_policy,
 )
-from core.v24_patches import BIN_DPUTC_CAVE, build_dputc_dispatch
+from core.v24_patches import BIN_DPUTC_CAVE, SLOT_ARENA_RW_OFF, build_dputc_dispatch
+from core.fbui_ambient_parts.assets import build_ambient_asset_blob
+from slot_c.build_slot_c import build_c_route
 from core.slotfmt import SLTX_DEFAULT_OFF, pack_slot_module
 from verify.emu_fbui_pro import LOG_BUF_VA, LOG_HDR_VA, SAMPLE_LK_LOG, VAR_POOL_VA, make_misc
 from verify.emu_m3 import (
@@ -114,6 +116,11 @@ FILE_OFF = 0x200
 MAP_LEN = 0x2B0000
 # Simulated 2 MiB-aligned arena returned by memalign(0x200000, 0x210000)
 ARENA_VA = ALIAS + 0x8400000
+# C-module heap pool for pack caches/scratch (bump allocator, E10 flow only)
+CHEAP_VA = ALIAS + 0x9000000
+CHEAP_LEN = 0x180000  # 1.5 MiB: AMBA cache (~512 KiB) + 1 MiB anim scratch
+# AMBA v2 pack window on the work slot (matches -DAMB_ASSET_OFF / install plan)
+AMBA_OFF = 0x720000
 # L2 index for 0x88400000 = (0x88400000 >> 21) & 0x1FF = 66 (0x42)
 ARENA_PTE_VA = PA_ALIAS + L2_PA + 66 * 8
 ORIG_ARENA_PTE = 0x0060000088400709
@@ -126,9 +133,12 @@ VA_TOPRGU = 0xFFFF00001C007000
 
 
 class V24Emu:
-    def __init__(self, img_bytes: bytes, pol_bytes: bytes, sltx_pkg: bytes):
+    def __init__(self, img_bytes: bytes, pol_bytes: bytes, sltx_pkg: bytes,
+                 amba_pkg: bytes | None = None):
         self.pol_bytes = pol_bytes
         self.sltx_pkg = sltx_pkg
+        self.amba_pkg = amba_pkg  # optional AMBA v2 pack served from lk_a@AMBA_OFF (C route)
+        self.heap_ptr = CHEAP_VA
         self.misc_raw = make_misc(0x66, 0x47)
         self.misc_bcb = bytes(32)
         self.keys = {1: 0, 6: 0}
@@ -140,6 +150,8 @@ class V24Emu:
         body = img_bytes[FILE_OFF : FILE_OFF + 0xD2100]
         mu.mem_write(ALIAS, body)
         mu.mem_map(ARENA_VA, 0x220000)
+        if amba_pkg is not None:
+            mu.mem_map(CHEAP_VA, CHEAP_LEN)  # C-module pack cache + anim scratch pool
         mu.mem_map(PA_ALIAS, 0x400000)
         mu.mem_map(STACK_VA, STACK_LEN)
         mu.mem_map(RET_VA, 0x10000)
@@ -268,7 +280,19 @@ class V24Emu:
         elif b == 0x6B5A4:  # memalign(align=x0, size=x1)
             al = uc.reg_read(UC_ARM64_REG_X0); sz_req = uc.reg_read(UC_ARM64_REG_X1)
             self.memalign_calls.append((al, sz_req))
-            uc.reg_write(UC_ARM64_REG_X0, ARENA_VA if al == 0x200000 and sz_req == 0x210000 else 0)
+            if al == 0x200000 and sz_req == 0x210000:
+                uc.reg_write(UC_ARM64_REG_X0, ARENA_VA)
+            elif self.amba_pkg is not None and sz_req <= CHEAP_LEN and al <= 0x1000:
+                cur = self.heap_ptr
+                if al > 1 and (cur % al) != 0:
+                    cur = (cur + al - 1) & ~(al - 1)
+                if cur + sz_req <= CHEAP_VA + CHEAP_LEN:
+                    self.heap_ptr = cur + sz_req
+                    uc.reg_write(UC_ARM64_REG_X0, cur)
+                else:
+                    uc.reg_write(UC_ARM64_REG_X0, 0)
+            else:
+                uc.reg_write(UC_ARM64_REG_X0, 0)
             _poison(uc); uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_LR))
         elif b == 0x6A48C:  # bio_open
             nm = read_cstr(uc, uc.reg_read(UC_ARM64_REG_X0))
@@ -282,6 +306,9 @@ class V24Emu:
             elif h == 0x1001 and SLTX_DEFAULT_OFF <= off and off + ln <= SLTX_DEFAULT_OFF + len(self.sltx_pkg):
                 rel = off - SLTX_DEFAULT_OFF
                 uc.mem_write(buf, self.sltx_pkg[rel : rel + ln]); uc.reg_write(UC_ARM64_REG_X0, ln)
+            elif h == 0x1001 and self.amba_pkg is not None and AMBA_OFF <= off and off + ln <= AMBA_OFF + len(self.amba_pkg):
+                rel = off - AMBA_OFF
+                uc.mem_write(buf, self.amba_pkg[rel : rel + ln]); uc.reg_write(UC_ARM64_REG_X0, ln)
             elif h == 0x1002 and off == 0:
                 uc.mem_write(buf, self.misc_bcb[:ln]); uc.reg_write(UC_ARM64_REG_X0, ln)
             elif h == 0x1002 and off == 0x800:
@@ -656,6 +683,33 @@ def main() -> int:
         "N2 Neg-ctl stock 0x6190 -> no ticket",
         en2.fault is None and en2.nonrst2_calls == [2] and len(en2.pol_writes) == 0 and pol_neg["boot_ticket"] == 0,
         f"TRUE-RED verified: nr2={en2.nonrst2_calls} pol_writes={len(en2.pol_writes)} ticket={pol_neg['boot_ticket']}",
+    )
+
+    # E12: C11 module through the REAL L0 dispatch sites with REAL x4 residue.
+    #     The stubbed stock functions poison caller-saved registers, so x4 at the
+    #     logo dispatch is 0xDEADBEEFCAFEBABE -- unmapped. A module that treats arg
+    #     as a pointer faults HERE; this is the check the first C flash needed.
+    #     With LK_FORGE_RW_EXT the module self-hosts its SlotUiExt in the loader's
+    #     RW window (ARENA+0x200000) and loads the AMBA pack through the real
+    #     bio chain from lk_a@AMBA_OFF.
+    code_c, sltx_c = build_c_route(ROOT / "profiles" / "z8-v24-public.toml")
+    e10 = V24Emu(img, encode_policy(FLAG_SLOT_EXEC), sltx_c, amba_pkg=build_ambient_asset_blob())
+    e10.call_at(0x02608)              # real drv_video_init -> loader mounts + validates C SLTX
+    e10_st = e10.ui_state_head()
+    e10.call_at(0x07B48, 0)           # REAL logo dispatch: x4 = poisoned residue
+    drawn = e10.ui_state_head()[4] if len(e10.ui_state_head()) > 4 else -1
+    ext_magic = struct.unpack_from("<I", e10.mu.mem_read(ARENA_VA + SLOT_ARENA_RW_OFF, 4))[0]
+    asset_state = struct.unpack_from("<I", e10.mu.mem_read(ARENA_VA + SLOT_ARENA_RW_OFF + 0x24, 4))[0]
+    sel0 = e10.ui_state_head()[1]
+    e10.keys[6] = 1; e10.call_at(0x07E4C, 150)   # real tick: Vol-Dn edge (device code 6)
+    e10.keys[6] = 0; e10.call_at(0x07E4C, 150)
+    sel1 = e10.ui_state_head()[1]
+    check(
+        "E12 C11 module through REAL L0 (poisoned x4)",
+        e10.fault is None and e10_st[0] == 1 and drawn == 2 and ext_magic == 0x3345584C
+        and asset_state == 1 and sel0 == 0 and sel1 == 1 and e10.disp_upds >= 1,
+        f"loaded={e10_st[0]} drawn={drawn} ext=0x{ext_magic:X} assets={asset_state} "
+        f"sel {sel0}->{sel1} upds={e10.disp_upds} fault={e10.fault}",
     )
 
     print("VERDICT:", "PASS" if fails == 0 else f"FAIL ({fails} failed)")

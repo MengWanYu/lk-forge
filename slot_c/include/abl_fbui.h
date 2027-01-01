@@ -234,6 +234,24 @@ static const char *abl_find_var(const L1ApiTable *api, const char *key) {
     return NULL;
 }
 
+/* Module-facing key ABI is PER-ROUTE (see ambient_fbui.h for the verified
+ * references): v64 Z8 = Vol-Dn key 6 + pwr_seq counter power; ARMv7 Y7s mirror
+ * normalizes to 1/2/3 via adapter_key_pressed. */
+#if defined(LK_FORGE_RW_EXT)
+#define ABL_KEY_VOL_UP 1u
+#define ABL_KEY_VOL_DN 6u
+#else
+#define ABL_KEY_VOL_UP 1u
+#define ABL_KEY_VOL_DN 2u
+#endif
+
+static __attribute__((unused, noinline)) uint32_t abl_pwr_seq_now(const L1ApiTable *api) {
+    if (api && api->pwr_seq_ptr) {
+        return *(const volatile uint32_t *)(uintptr_t)api->pwr_seq_ptr;
+    }
+    return 0u;
+}
+
 static int abl_resolve_fb(const L1ApiTable *api, AblFb *out) {
     out->fb = NULL;
     out->w = 0u;
@@ -1170,9 +1188,13 @@ static uint32_t abl_on_fastboot_logo(const L1ApiTable *api) {
     ui->dlg_choice = 1u; /* safe default: NO, CANCEL */
     ui->drawn = 1u;
     if (api->key_pressed) {
-        ui->last_vol_up = api->key_pressed(1u) ? 1u : 0u;
-        ui->last_vol_dn = api->key_pressed(2u) ? 1u : 0u;
-        ui->last_pwr_seq = api->key_pressed(3u) ? 1u : 0u;
+        ui->last_vol_up = api->key_pressed(ABL_KEY_VOL_UP) ? 1u : 0u;
+        ui->last_vol_dn = api->key_pressed(ABL_KEY_VOL_DN) ? 1u : 0u;
+#if defined(LK_FORGE_RW_EXT)
+        ui->last_pwr_seq = abl_pwr_seq_now(api);  /* snapshot counter (Python parity) */
+#else
+        ui->last_pwr_seq = api->key_pressed(3u) ? 1u : 0u;  /* Y7s adapter boolean */
+#endif
     }
 
     AblFb f;
@@ -1477,16 +1499,25 @@ static uint32_t abl_on_fastboot_tick(const L1ApiTable *api) {
     if (!api->key_pressed) {
         return 0u;
     }
-    uint32_t vu = api->key_pressed(1u) ? 1u : 0u;
-    uint32_t vd = api->key_pressed(2u) ? 1u : 0u;
-    uint32_t pw = api->key_pressed(3u) ? 1u : 0u;
+    uint32_t vu = api->key_pressed(ABL_KEY_VOL_UP) ? 1u : 0u;
+    uint32_t vd = api->key_pressed(ABL_KEY_VOL_DN) ? 1u : 0u;
+#if defined(LK_FORGE_RW_EXT)
+    uint32_t pw = abl_pwr_seq_now(api);  /* monotonic counter: change == press */
+#else
+    uint32_t pw = api->key_pressed(3u) ? 1u : 0u;  /* Y7s adapter boolean */
+#endif
     uint32_t handled = 0u;
 
     if (ui) {
+#if defined(LK_FORGE_RW_EXT)
+        int pw_edge = (pw != ui->last_pwr_seq) ? 1 : 0;
+        int any_key = (vu || vd || pw_edge) ? 1 : 0;
+#else
         int any_key = (vu || vd || pw) ? 1 : 0;
+        int pw_edge = (pw && !ui->last_pwr_seq) ? 1 : 0;
+#endif
         int vu_edge = (vu && !ui->last_vol_up) ? 1 : 0;
         int vd_edge = (vd && !ui->last_vol_dn) ? 1 : 0;
-        int pw_edge = (pw && !ui->last_pwr_seq) ? 1 : 0;
 
         int aod_disabled = ((ui->policy_flags & POLICY_FLAG_AOD_DISABLE) != 0u) ? 1 : 0;
 
@@ -1633,7 +1664,11 @@ static uint32_t abl_on_fastboot_tick(const L1ApiTable *api) {
         if (ui) {
             int vu_edge = (vu && !ui->last_vol_up) ? 1 : 0;
             int vd_edge = (vd && !ui->last_vol_dn) ? 1 : 0;
+#if defined(LK_FORGE_RW_EXT)
+            int pw_edge = (pw != ui->last_pwr_seq) ? 1 : 0;
+#else
             int pw_edge = (pw && !ui->last_pwr_seq) ? 1 : 0;
+#endif
 
             AblFb f;
             int has_fb = abl_resolve_fb(api, &f);

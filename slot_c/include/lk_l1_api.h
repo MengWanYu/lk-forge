@@ -115,6 +115,22 @@ typedef struct {
 #define SLOT_EXPDB_PAGE_SIZE       64u
 #define SLOT_EXPDB_MAX_PAGES       (SLOT_EXPDB_RING_SIZE / SLOT_EXPDB_PAGE_SIZE)
 
+/*
+ * v64 L0 loader arena layout (core/v24_patches.py): the loader memaligns a
+ * 2 MiB-aligned arena of 0x210000 bytes; [base, base+0x200000) is flipped RO+X
+ * for the module image, and [base+0x200000, base+0x210000) is 64 KiB of
+ * EXCLUSIVE RW scratch owned by the slot module -- the ONLY persistent writable
+ * storage a module has (its own image pages are read-only, so .data/.bss are
+ * unusable). The v64 dispatch stubs set only x0..x3: x4 (arg) is register
+ * residue -- or a small INTEGER such as the boot_mode for EVT_BOOT_BANNER /
+ * EVT_ISSUE_TICKET -- and is NEVER a pointer. A v64 module must therefore
+ * (a) never dereference `arg` and (b) keep its SlotUiExt in this RW window.
+ * ARMv7 differs: the Y7s mirror always passes a valid SlotUiExt in r4.
+ */
+#define LK_SLOT_RW_SCRATCH_OFF     0x200000u
+#define LK_SLOT_RW_SCRATCH_LEN    0x10000u
+
+
 /* Cross-architecture EFI1 Mailbox (one-shot PE/COFF .efi handoff to optional UEFI) */
 #define EFI1_MAILBOX_MAGIC         0x31494645u /* "EFI1" */
 
