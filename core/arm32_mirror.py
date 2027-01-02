@@ -1636,8 +1636,9 @@ ff_rd_loop:
     cmp     r4, r9
     bhs     ff_rd_done
     sub     r7, r9, r4                 @ remaining
-    cmp     r7, #0x8000
-    movhi   r7, #0x8000
+    cmp     r7, #0x2000                @ 4 KiB sub-chunks: the eMMC slow path costs
+    movhi   r7, #0x2000                @ ~4.2 s per stalled call, so smaller units
+                                       @ keep a single stall from burning the budget
     sub     sp, sp, #8
     str     r7, [sp, #0]
     mov     r0, r10
@@ -1653,19 +1654,25 @@ ff_rd_loop:
     b       ff_rd_loop
 ff_rd_stall:
     add     r6, r6, #1
-    cmp     r6, #8
+    cmp     r6, #16                    @ tolerate a slow region (16 x ~4.2 s)
     bhi     ff_rd_dead
     b       ff_rd_loop
 ff_rd_dead:
 %(m_trace)s
     mov     r3, #0x72                  @ 'r' read stalled out (disk side)
     strb    r3, [r12, #7]
-    b       ff_fail_io
+    @ Protocol-correct failure: answer with a DATA header of size 0 instead of a FAIL
+    @ string. A FAIL after the host started waiting for a DATA frame is consumed as
+    @ payload and desyncs the session ("device reports 0 bytes available"), and the
+    @ abandoned transfer leaves a queued IN request nobody drains -> no link.
+    mov     r9, #0
+    b       ff_hdr
 ff_rd_done:
     @ --- DATA<total-len> header, staged in the MIRROR WINDOW --------------------
     @   NOT in the download buffer: the payload lives there, and writing the header
     @   over it destroyed the first 12 bytes of every response (v15 bug, caught by the
     @   offline payload-integrity assertion before it ever reached the device).
+ff_hdr:
 %(m_magic)s
 %(m_hdr)s
     str     r0, [r12, #0]
@@ -1703,6 +1710,8 @@ ff_hdr_tx_bad:
     strb    r3, [r12, #3]
     b       ff_tx_fail
 ff_hdr_tx_ok:
+    cmp     r9, #0                     @ 0-byte report -> nothing to stream, no OKAY
+    beq     ff_done
     mov     r11, #0                    @ sent
 ff_loop:
     cmp     r11, r9
@@ -1737,9 +1746,9 @@ ff_tx_fail:
 %(m_trace)s
     mov     r3, #0x74                  @ 't' tx/transport failed (USB side)
     strb    r3, [r12, #7]
-%(m_fail)s
-    mov     r0, #0
-    blx     r12
+    @ Do NOT try to send a FAIL frame here: the transmit path is what just failed, and
+    @ stock fastboot_tx latches status=3 after a queue error, so the frame would never
+    @ reach the host. Returning keeps the command loop alive.
     b       ff_done
 ff_fail_io:
 %(m_fail)s

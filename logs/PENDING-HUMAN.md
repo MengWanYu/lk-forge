@@ -80,3 +80,22 @@
   2. 提速候选（按收益）：① 读盘停滞上限 8→2（失败快，不再 33 s 拖死）；② 读粒度 0x8000→0x2000 试是否避开慢路径；
      ③ `max-fetch-size` 0x8000→0x40000（命令数 32→8，省 ~2.5 s/MiB）。
 - **待查（UNKNOWN）**：`getvar lkf-tr` 读到 `00008000`（不是我们的 `APOH…` 形状），与本次 wedge 时间上相邻，**原因未证**，不许当结论。
+
+## P-7（2027-01-03 凌晨）v17 刷写在 `Writing 'lk'` 阶段失败，设备随即掉线 —— 待断电
+
+- **实测（真机）**：`fastboot flash lk out/mt6797/lk-baked-v17.img`
+  → `Sending 'lk' (1024 KB) OKAY [0.851s]` → **`Writing 'lk' FAILED (remote: 'flash write failure')`**
+  → 之后 `fastboot devices` 连续三次为空、`adb devices` 为空（设备整条 USB 都没了）。
+- **重要前提**：这次是**干净上电后的第一次写操作**，之前只跑过 `getvar`/`getvar partition-size:*`（只读），
+  **没有跑过 fetch**。所以"是我们 fetch 把存储卡住"这条不成立（至少这次不成立）。
+- **两条独立信号都指向存储侧（推测，未证）**：
+  1. 读：`lk@0x8000`、`@0x18000` 单次读 ~4.2 s 后才返回，`@0x20000` 连续 8 次读失败；
+  2. 写：同一次上电里 `flash lk` 在写阶段失败。
+- **不动手，等断电**。上电后顺序（缺一不许跳）：
+  1. 能进 fastboot ⇒ `/wait` 别急刷：先 `fetch lk`（**后台进程**）判分区完整性，与 `v16`(`76634fca…`)、`v17`(`90b2a6a3…`)、`stock`(`a4366a80…`) 三方比对；
+  2. 分区内容 = v16 ⇒ **不刷**，v17 的改动留到有把握时再说（v16 的失败路径缺陷已知，只是别再跑失败的 fetch）；
+  3. 分区内容既非 v16 也非 stock ⇒ 用 MtkClient 从 BROM 写回 `lk-baked-v16.img`（已真机验证可枚举 + AMBIENT_OK 的一次）；
+  4. 进不去 fastboot ⇒ 直接 BROM：`MtkClient.exe w lk "G:\work\lk-forge-public\out\mt6797\lk-baked-v16.img"`。
+- **回退件 sha**：v16 `76634fca1397034cc66f67049e0e03747c55fe498fdf16891a4c679d4ad19d6d`（真机验证可枚举）；
+  稳定锚 banner-v3 `f5b5c863…`；stock `a4366a801c6ee2829d7196a833274397d56bd99ad3e8c6d7fa40b397a8d2f3af`。
+- **纪律**：`flash write failure` 之后**禁止连刷**（P-3 就是这么把设备刷死的）。
