@@ -161,3 +161,18 @@
 - **刷后判据 3（自复位）**：若某次读失败，设备应在 10–30 s 内自己重新枚举（`fastboot devices` 又能看到），
   **不需要拔电**；若失败后彻底不枚举，则自复位没生效，拉 expdb 再改。
 - 备注：我这边上一次 `fastboot flash` 被中断，分区可能处于半写状态；用你的工具直接写同一颗即可。
+
+## P-12（2027-01-03）真机 v23 结果 + 根因定位 + v24 交付件
+
+- **真机 v23（用户刷入）**：`getvar lkf-ver` → **`lkf-v23`** ✔（身份通道成立）。
+  `oem lkr 0x2a6e4 0x10` 连打 5 次：**4 次正确**（`804654484ff40041c4f20001e5587844`），
+  第 2 次无输出、第 3 次回旧垃圾串；**但设备没有死**（第 4、5 次照常应答）⇒ 判据②「失败不必断电」在 v23 上已成立。
+- **根因（IDA 反证，非推测）**：本机 LK 的 `arch_sync_cache_range`（`0x46026A00`）反编译为
+  `sub_460269A8()`（DCCMVAC 按 MVA clean）+ `mcr p15,0,0,c7,c5,0`（ICIALLU）——**只 clean，从不 invalidate D-cache**。
+  所以 DMA 读进缓冲后 CPU 仍可能命中旧行 ⇒ 正是“读报成功、字节是垃圾（递减斜坡）”。
+- **v24 修法**：镜区自带 `ff_dcache_inval`（DCIMVAC 循环 + DSB），在每次读的**前后**各清一次（缓冲是纯 scratch，丢了无所谓）。
+- **v24 判据（离线全绿）**：emu_fetch PASS（T-DEAD 零帧、T-PANIC `seq=[clrfb,recovery] reset=[1]`）、
+  emu_lkr PASS（7 负控制零读）、diff_gate PASS + SELFCHECK TRUE-RED。
+- **v24 交付**：`out/mt6797/lk-baked-v24.img`，sha256
+  `134443d25e343c2a448082d4aef8d296a260e04b81cfeca3421cfa392b8e027e`，tag `lkf-v24`。
+- **刷后判据**：`getvar lkf-ver` = `lkf-v24`；`oem lkr 0x2a6e4 0x10` 连打 5 次全部同一串。

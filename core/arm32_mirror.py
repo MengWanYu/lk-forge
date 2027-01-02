@@ -1655,10 +1655,9 @@ ff_rd_loop:
                                        @ keep a single stall from burning the budget
     @ DMA read: clean+invalidate the destination first, so dirty CPU lines cannot be
     @ written back over the transferred data, then sync again before the CPU reads it.
-%(m_sync)s
     add     r0, r5, r4
     mov     r1, r7
-    blx     r12
+    bl      ff_dcache_inval            @ drop stale D-cache lines around the DMA read
     sub     sp, sp, #8
     str     r7, [sp, #0]
     mov     r0, r10
@@ -1668,10 +1667,9 @@ ff_rd_loop:
     bl      adapter_bio_read
     add     sp, sp, #8
     mov     r6, r0
-%(m_sync)s
     add     r0, r5, r4
     mov     r1, r7
-    blx     r12
+    bl      ff_dcache_inval            @ drop stale D-cache lines around the DMA read
     mov     r0, r6
     cmp     r0, #0
     ble     ff_rd_stall
@@ -1845,10 +1843,9 @@ lkr_len:
     str     r3, [sp, #0]
 %(m_lkrbuf)s
     mov     r5, r12                    @ read into our own mirror buffer
-%(m_sync)s
     mov     r0, r5                     @ invalidate the destination before the DMA read
     mov     r1, #0x200
-    blx     r12
+    bl      ff_dcache_inval
     mov     r0, r11                    @ handle (r0 was clobbered by the sync call)
     mov     r1, r5
     mov     r2, r6
@@ -1923,6 +1920,27 @@ str_lkr_badmsg:
 str_lkr_ioerr:
     .asciz "lkr: read failed"
     .balign 4
+
+@ ---------------------------------------------------------------------------
+@ ff_dcache_inval(r0=addr, r1=len): invalidate the D-cache lines covering the range
+@   (DCIMVAC). This LK's arch_sync_cache_range(0x46026A00) only cleans by MVA and flushes
+@   the I-cache -- it NEVER invalidates D-cache, so after a DMA read into a buffer the CPU
+@   can still hit stale lines (seen on device: "read reports success, bytes are garbage").
+@   The read buffers are pure scratch, so dropping their lines is always safe.
+@ ---------------------------------------------------------------------------
+ff_dcache_inval:
+    add     r1, r0, r1
+    bic     r0, r0, #63
+ff_di_loop:
+    cmp     r0, r1
+    bhs     ff_di_done
+    mcr     p15, 0, r0, c7, c6, 1      @ DCIMVAC: invalidate line by MVA
+    add     r0, r0, #64
+    b       ff_di_loop
+ff_di_done:
+    mov     r0, #0
+    mcr     p15, 0, r0, c7, c10, 4     @ DSB
+    bx      lr
 
     .balign 4
 pnc_anchor:
