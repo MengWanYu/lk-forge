@@ -217,3 +217,11 @@
   - `lk-stable-v28.img` sha `363949f74fb5cf75176ff088e32a12230471046f7b3f5ec9f5e4f7e330f5b006`
   - `lk-baked-v26.img` sha `c66b63d847ef0772b27017bb4a7a05128a13407dfda969614be320ecd85e92f2`
 - **教训**：任何“绝对地址”进共享代码前必须先问“别的机型有没有这个地址”，并由 profile 提供、缺省不生成。
+
+## P-16（2027-01-04）EMU_ARM32_Y7S 既有红：推进三段，仍未全绿（不许当已修）
+
+- 基线（worktree@56144e0）：`ValueError body_len 65616 > 65536`。
+- 现在：三段都已过 —— ①`compile_arch(max_body=cfg.sltx_max_body)`；②`verify_slot_package(..., max_body=...)`
+  两处；③包体 65,584 B 合法。**新红位置**：`assert mem[cfg.slot_ext_va + 0x18] == 2`（槽状态字段期望 2）。
+- 结论：**红点后移，不是已修**。下一个要查的是 `SlotUiExt.asset_state` 的期望值 2 在当前 ARMv7 槽包里是否还成立
+  （可能是槽包版本/字段语义变了）。证据：`out/mt6797/_y7s_emu_base*.log`、`_y7s_emu_fix3.log`。

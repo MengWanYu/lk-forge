@@ -1079,7 +1079,7 @@ def _run_unicorn_suite(
         uc.mem_write(ARGS_VA + 0x300, arg + b"\x00")
         return _call_arm(uc, cfg.mirror_va + MIRROR_ENTRY_OEM_STG1, ARGS_VA + 0x300, dl_va, dl_sz)
 
-    assert verify_slot_package(sltx_pkg)["valid"]
+    assert verify_slot_package(sltx_pkg, max_body=cfg.sltx_max_body)["valid"]
     body_len = struct.unpack_from("<I", sltx_pkg, 0x0C)[0]
 
     # Positive: `oem stg1 slot` verifies staged SLTX, flashes lk@sltx_off, hot-reloads + syncs cache
@@ -2280,7 +2280,7 @@ def main(argv: list[str] | None = None) -> int:
     # 1. Self-contained synthetic ARM32 Unicorn verification (always runs in CI)
     synth_stock = _make_synthetic_stock(cfg, prof)
     ks_sltx = _build_keystone_arm32_sltx(cfg)
-    assert verify_slot_package(ks_sltx)["valid"]
+    assert verify_slot_package(ks_sltx, max_body=cfg.sltx_max_body)["valid"]
 
     synth_safe, decl_safe, _ = build_arm32_lk_image(
         synth_stock, prof, sltx_pkg=None, policy_flags=0, verify_sha256=False
