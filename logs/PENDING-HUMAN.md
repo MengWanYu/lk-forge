@@ -364,3 +364,12 @@
      必须设 `LK_FORGE_SLOT_C_ANIM_ALL=1` 才真正验证 ARMv7 动画；
   2. `_emu_anim_verify` 原先没有 `no_ambient` 参数，我加的 Aurora 断言因此 NameError —— 已把该参数补进签名并在调用处传入。
 - 剩余部署动作：把 AMBA 包写入 `lk2`（通道待用户确认）；能力层已由本条覆盖。
+
+## P-30（2027-01-04）run_all 终局：18/22 PASS、1 FAIL、3 SKIP（较基线 2 红减少 1）
+
+- HEAD（`out/mt6797/_run_all_final.log`）：`RESULT: 18/22 PASS, 1 FAIL, 3 SKIP`，
+  唯一 FAIL = `EMU_MT6991_SLOT_C`（OnePlus Ace 5 Ultra，A64 线，与本机无关）。
+- 相比本会话开始时（`_run_all_head.log`：17/22、FAIL=SLOT_C_BUILD + EMU_MT6991_SLOT_C）：
+  **SLOT_C_BUILD 已修**（SLTX 上限改由 profile 推导），`EMU_ARM32_Y7S` 也已是 ALL PASS。
+- SKIP 三项（需真机或 z8 原片）：`EMU_MT6991_LOADER` / `EMU_MT6991_FETCH` / `EMU_V24`。
+- 基线复跑（worktree `571e3e8`）已在后台启动，日志 `_run_all_baseline.log`，用于 criterion ④ 的对证。
