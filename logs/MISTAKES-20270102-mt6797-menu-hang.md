@@ -43,3 +43,34 @@
 
 - 这一版是**未过"调用点可用性"判据**就上机的：离线闸门（差异/负控制/仿真）全绿，但仿真没有该上下文的真实性 ⇒ 属于**判据缺口**，不是"运气不好"。
 - 已派修复单（FIX-20270102-MENU-HANG）：去掉全部 stock 阻塞调用（裸 GPIO 读 + 纯计数超时 + 喂狗），并加三条针对本事故的仿真回归。
+
+## 7 追加：新取的 expdb 把根因钉死了（14:52 读回，sha `6e064a72…`）
+
+位置：`out/mt6797/GeekFlashTool_Readback_20270102145227521/expdb.img`
+
+```
+[1946] boot_get_os_version(0) (boot image header invalid)
+[1947] fail to get os version and patch level
+[1947] can't find device tree
+[1948] gzip header is not correct. Error!
+[1948] [PROFILE] ::: lvl(1) decompress_kernel takes 0 ms
+[1949] decompress kernel image fail!!!
+[10045] lk_wdt_dump(): watchdog timeout in LK....
+[10045] current_thread = bootstrap2   PC: 0x46028dc0   SP: 0x460a6178   LR: 0x46028dc1
+```
+
+另有成百上千行 `mtk detect key function key = 0 / key = 9`（时间戳 `[913]`…`[945]`）。
+
+### 修正结论（推翻本文 §3 的旧假设）
+
+| 旧假设 | 实测 | 判定 |
+|---|---|---|
+| 超时没生效 | 日志显示菜单正常轮询，且之后**确实走到了 Start**（boot_linux 被调用） | **超时是生效的**，旧假设错 |
+| 按键驱动不工作 | 日志证明轮询在跑；"按不动"是因为 **10 秒后菜单已退出**、代码卡在内核解压失败，屏幕停在最后一帧 | 按键未被证伪，但**不是本次卡死主因** |
+| 循环里某个 stock 调用不返回 | 真正卡死点是 **stock `boot_linux_from_storage` 在我们的钩子点上下文不可用**：没有 device tree / boot args，内核解压失败后在 stock `0x46028DC0` 处死等，被 LK WDT 打死 | **真根因** |
+
+### 新的判据（写进流程）
+
+- **"在 A 上下文可用的 stock 函数"不能假设在 B 上下文可用**：尤其 `boot_linux_from_storage` 只能在正常引导路径调用；在 `fastboot_init` 之前的钩子里调用 = 缺 boot args/DTB。
+- 菜单里的 "Start" 语义应改为 **清 fastboot 标志 + 复位**（走 stock 自己的复位/重启路径），不许直接调 `boot_linux`。
+- 事故取证必须走"读回 expdb"这一步：本次就是靠它把"猜"变成"证据"（耗时 2 分钟，10 MiB）。
