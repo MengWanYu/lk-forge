@@ -55,3 +55,16 @@
 - 用户原话：**"菜单出图和按键都正常"**。
 - ⇒ 判据 ④ 全部闭合：开机菜单出屏 ✓、fastboot 同时可枚举 ✓（8 s 枚举 + 本会话 `oem stg1 remote 1` 在菜单在线时返回
   `REMOTE:PONG_A32`）、音量键导航/电源键确认生效 ✓、零自动动作 ✓（adb 空、无超时）、无人值守停可救援态 ✓。
+
+## ⑤ MENU-AURORA 第一步：SLTX 上限参数化 + 双主题槽上机（2027-01-02 19:3x，【真机】+【离线验证】）
+
+- 【离线】`core/slotfmt.py` 打包/校验加 `max_body` 参数（缺省 64 KiB，z8 零变化）；
+  镜区 `[layout].sltx_max_body`（缺省 0x10000）→ `lit_sltx_max_body`；mt6797 device.toml 设 **0x12000（72 KiB）**。
+- 【离线】banner-v3 = `f5b5c863…357d`（mirror 9460 B，lit_sltx_max_body=0x12000）；
+  diff_gate PASS(7550/outside=0/stale=0) + 负控制真红。
+- 【离线】双主题槽：`code=65,596 B / sltx=65,628 B`（72 KiB 上限内，余量 ≈7.9 KiB），`[EMU-A32]` 8 事件 PASS。
+- 【真机】dd v3 → 回读 sha 逐字节 == `f5b5c863…` → 重启 12 s 强制 fb 枚举 + `LKM0:ARM32_SAFE`。
+- 【真机】dd 会**覆盖 POLICY 页为镜像内空页（flags=0）** ⇒ 槽不加载、`stg1 slot` reload fail-closed；
+  补 `oem stg1 policy`（flags=0x01）后 **`SLTX-C:A32_ALIVE` + `REMOTE:PONG_A32`** —— 65,628 B 双主题槽在机运行。
+  （教训：dd 整镜像 = 连 POLICY 一起覆盖；刷后必须重写 POLICY。）
+- 待办：AMBA v2 资产包落 `lk2`（用户已授权"lk2 随便干"）+ `oem stg1 assets` + 主题切换/AOD/动画真机验证。

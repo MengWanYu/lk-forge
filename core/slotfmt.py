@@ -97,11 +97,12 @@ def crc32_ieee(data: bytes) -> int:
     return zlib.crc32(data) & 0xFFFFFFFF
 
 
-def pack_slot_module(body: bytes, entry_off: int = 0, flags: int = 0) -> bytes:
+def pack_slot_module(body: bytes, entry_off: int = 0, flags: int = 0, *,
+                     max_body: int = SLTX_MAX_BODY) -> bytes:
     if len(body) % 4 != 0:
         body = body + b"\x00" * (4 - (len(body) % 4))
-    if not (4 <= len(body) <= SLTX_MAX_BODY):
-        raise ValueError(f"body_len {len(body)} out of range [4, {SLTX_MAX_BODY}]")
+    if not (4 <= len(body) <= max_body):
+        raise ValueError(f"body_len {len(body)} out of range [4, {max_body}]")
     if entry_off < 0 or entry_off >= len(body) or entry_off % 4 != 0:
         raise ValueError(f"invalid entry_off {entry_off}")
     body_crc = crc32_ieee(body)
@@ -112,7 +113,7 @@ def pack_slot_module(body: bytes, entry_off: int = 0, flags: int = 0) -> bytes:
     return hdr + body
 
 
-def verify_slot_package(pkg: bytes) -> dict:
+def verify_slot_package(pkg: bytes, *, max_body: int = SLTX_MAX_BODY) -> dict:
     if len(pkg) < SLTX_HDR_SIZE:
         return {"valid": False, "reason": "short_hdr"}
     hdr = pkg[:SLTX_HDR_SIZE]
@@ -123,7 +124,7 @@ def verify_slot_package(pkg: bytes) -> dict:
         return {"valid": False, "reason": "version"}
     if crc32_ieee(hdr[:0x18]) != hdr_crc:
         return {"valid": False, "reason": "hdr_crc"}
-    if not (4 <= body_len <= SLTX_MAX_BODY) or (body_len % 4) != 0:
+    if not (4 <= body_len <= max_body) or (body_len % 4) != 0:
         return {"valid": False, "reason": "body_len"}
     if entry_off >= body_len or (entry_off % 4) != 0:
         return {"valid": False, "reason": "entry_off"}

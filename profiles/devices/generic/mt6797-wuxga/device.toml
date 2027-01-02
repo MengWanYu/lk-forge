@@ -71,6 +71,10 @@ mirror_size    = 0x6000
 sltx_off       = 0x84000
 # SLTX 窗口上界：0x84000..0x98000 = 0x14000（80 KiB）> 最大包 0x10020，且严格低于 policy_off。
 sltx_max_end   = 0x98000
+# MENU-AURORA：SLTX 体内上限（格式默认 0x10000）。本机槽窗 0x84000..0x98000（80 KiB），
+# 双主题全量槽约 65.7 KiB 超默认 64 KiB 上限 ⇒ 提到 0x12000（72 KiB，仍远小于槽窗）；
+# 镜区加载器的 lit_sltx_max_body 取本值。其它机型不写此键 = 64 KiB 不变。
+sltx_max_body = 0x12000
 # POLICY 32 B 页（fail-closed 页）：放分区最后一个 4 KiB 页首，`policy_off + 0x1000 == partition_size`。
 policy_off     = 0xFC000
 

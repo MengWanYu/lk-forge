@@ -214,6 +214,7 @@ class Arm32MirrorConfig:
     mirror_va: int
     sltx_off: int
     sltx_max_end: int
+    sltx_max_body: int   # loader cap: format default 0x10000; per-device [layout].sltx_max_body
     sltx_va: int
     policy_off: int
     expdb_ring_off: int
@@ -586,6 +587,16 @@ class Arm32MirrorConfig:
             raise Arm32MirrorConfigError(
                 f"sltx_max_end 0x{lay['sltx_max_end']:x} overlaps policy_off 0x{lay['policy_off']:x}"
             )
+        sltx_max_body = int(raw_lay.get("sltx_max_body", SLTX_MAX_BODY))
+        if not (0x1000 <= sltx_max_body <= 0x40000) or (sltx_max_body & 3) != 0:
+            raise Arm32MirrorConfigError(
+                f"[layout].sltx_max_body 0x{sltx_max_body:x} out of range [0x1000, 0x40000] / 4-aligned"
+            )
+        if lay["sltx_off"] + SLTX_HDR_SIZE + sltx_max_body > lay["sltx_max_end"]:
+            raise Arm32MirrorConfigError(
+                f"[layout].sltx_max_body 0x{sltx_max_body:x} does not fit the slot window "
+                f"(sltx_off 0x{lay['sltx_off']:x} + 32 + body > sltx_max_end 0x{lay['sltx_max_end']:x})"
+            )
 
         hooks = prof.get("hooks") or {}
         if not isinstance(hooks, dict):
@@ -744,6 +755,7 @@ class Arm32MirrorConfig:
             mirror_va=mirror_va,
             sltx_off=lay["sltx_off"],
             sltx_max_end=lay["sltx_max_end"],
+            sltx_max_body=sltx_max_body,
             sltx_va=sltx_va,
             policy_off=lay["policy_off"],
             expdb_ring_off=lay["expdb_ring_off"],
@@ -2901,7 +2913,7 @@ lit_ptr_set_nonrst2:   .word adapter_set_nonrst2
 lit_api_magic:       .word 0x{API_MAGIC_A32:08x}
 lit_policy_magic:    .word 0x{POLICY_MAGIC_U32:08x}
 lit_sltx_magic:      .word 0x{SLTX_MAGIC_U32:08x}
-lit_sltx_max_body:   .word 0x{SLTX_MAX_BODY:08x}
+lit_sltx_max_body:   .word 0x{cfg.sltx_max_body:08x}
 lit_boot_reason_off: .word 0x000058C8
 
 lit_ui_state_va:     .word 0x{ui_va:08x}

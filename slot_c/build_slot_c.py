@@ -283,6 +283,7 @@ def compile_arch(
     work_part: str = "lk_a",
     policy_off: int = POLICY_DEFAULT_OFF,
     expdb_ring_off: int = 0x7E00000,
+    max_body: int = 0,
     extra_defines: list[str] | None = None,
     branding: dict[str, str] | None = None,
 ) -> tuple[bytes, bytes]:
@@ -421,8 +422,9 @@ def compile_arch(
         raise RuntimeError(f"llvm-objcopy ({arch}) failed:\n{r2.stderr}")
 
     code = raw.read_bytes()
-    sltx = pack_slot_module(code)
-    verified = verify_slot_package(sltx)
+    _cap = {"max_body": max_body} if max_body else {}
+    sltx = pack_slot_module(code, **_cap)
+    verified = verify_slot_package(sltx, **_cap)
     assert verified["valid"], f"SLTX package verification failed for {arch}: {verified}"
     sltx_path.write_bytes(sltx)
     print(
@@ -1514,6 +1516,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--work-part", default="lk_a", help="Default work partition name for EVT_ISSUE_TICKET")
     ap.add_argument("--policy-off", default=f"0x{POLICY_DEFAULT_OFF:X}", help="POLICY page byte offset")
     ap.add_argument("--expdb-ring-off", default="0x7E00000", help="2 MiB expdb tail ring byte offset")
+    ap.add_argument("--max-body", default=0,
+                    help="Override the SLTX body cap in bytes (0 = format default 64 KiB); "
+                         "must match the mirror [layout].sltx_max_body")
     ap.add_argument("--no-emu", action="store_true", help="Compile & pack SLTX only (skip Unicorn checks)")
     ap.add_argument("--anim", action="store_true",
                     help="Opt-in full-event 60FPS animation verification (fake fb + real AMBA v2 "
@@ -1561,6 +1566,7 @@ def main(argv: list[str] | None = None) -> int:
                 work_part=a.work_part,
                 policy_off=policy_off,
                 expdb_ring_off=expdb_ring_off,
+                max_body=int(a.max_body, 0),
                 extra_defines=extra_defines,
                 branding=branding,
             )
