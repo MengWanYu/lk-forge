@@ -68,3 +68,13 @@
   补 `oem stg1 policy`（flags=0x01）后 **`SLTX-C:A32_ALIVE` + `REMOTE:PONG_A32`** —— 65,628 B 双主题槽在机运行。
   （教训：dd 整镜像 = 连 POLICY 一起覆盖；刷后必须重写 POLICY。）
 - 待办：AMBA v2 资产包落 `lk2`（用户已授权"lk2 随便干"）+ `oem stg1 assets` + 主题切换/AOD/动画真机验证。
+
+## ⑥ fetch: 移植进展与稳定版回滚（2027-01-02 20:3x）
+
+- 【离线验证】IDA 定位上行发送原语：`sub_46013A7C(ctx=[0x46087EF0], {buf,len,cb=0x4602ACD0})`，单请求上限 `0xFC00`；
+  OKAY/INFO 走 `sub_4602AE58`；描述符由全局槽 `[0x46088F00]` 持有。
+- 【离线验证】`fetch:` 模块（严格小写 `0x` 解析 + `DATA%08x` + 0x8000 块）契约仿真 PASS（1 头 + 4 体、4 条负控制全拒）。
+- 【真机验证】`publish(max-fetch-size)` 生效：CLI 按我们的格式发出 `fetch:lk:0x0:0x100000`；
+  但传输层三轮修复（TX 完成等待 / 全局描述符槽 / 64B 对齐头缓冲）后仍 **EPIPE（Too many links）**，失败在首帧响应读取阶段。
+- 处置：按纪律停手，**设备回滚到认证稳定版**：banner-v3 `f5b5c863…` + 几何槽 `99aaea47…` + POLICY=0x401 →
+  `SLTX-C:A32_ALIVE` + `UI:CLASSIC_OK` + 8 s 枚举（真机复验 ✓）。fetch 代码在分支 WIP，诊断构建（udc 返回值回显）未上机。

@@ -1594,9 +1594,9 @@ ff_part_end:
     beq     ff_fail_io
     mov     r10, r0                    @ handle
     @ --- one DATA<total-len> header before the body chunks (z8 contract) ---
-    sub     sp, sp, #24
+    ldr     r12, lit_ff_hdr_buf        @ 64-byte aligned header buffer (udc GPD align)
     ldr     r0, lit_ff_data_magic
-    str     r0, [sp, #0]
+    str     r0, [r12, #0]
     mov     r4, #4
     mov     r2, #28
     mov     r7, r9                     @ total length
@@ -1606,24 +1606,28 @@ ff_hexloop:
     cmp     r3, #9
     addhi   r3, r3, #0x57
     addls   r3, r3, #0x30
-    strb    r3, [sp, r4]
+    strb    r3, [r12, r4]
     add     r4, r4, #1
     subs    r2, r2, #4
     bpl     ff_hexloop
-    str     sp, [sp, #12]
+    ldr     r0, lit_ff_hdr_buf         @ header buffer (64-byte aligned)
+    ldr     r12, lit_ff_xfer_slot      @ stock global xfer descriptor slot (async-owned)
+    ldr     r12, [r12]
+    str     r0, [r12, #0]              @ buf = aligned header
     mov     r0, #12
-    str     r0, [sp, #16]
+    str     r0, [r12, #4]
     ldr     r0, lit_ff_done_cb
-    str     r0, [sp, #20]
+    str     r0, [r12, #8]
     ldr     r0, lit_ff_ctx_slot
     ldr     r0, [r0]
-    add     r1, sp, #12
+    mov     r1, r12
     ldr     ip, lit_ff_udc_send
     blx     ip
+    cmp     r0, #0
+    blt     ff_tx_fail
     ldr     r0, lit_ff_tx_event
     ldr     ip, lit_ff_wait
     blx     ip
-    add     sp, sp, #24
     mov     r11, #0                    @ sent
 ff_loop:
     cmp     r11, r9
@@ -1643,25 +1647,32 @@ ff_loop:
     add     sp, sp, #8
     cmp     r0, r7
     blt     ff_fail_io
-    sub     sp, sp, #24
-    str     r5, [sp, #12]              @ body only: xfer{buf,len,cb}
-    str     r7, [sp, #16]
+    ldr     r12, lit_ff_xfer_slot
+    ldr     r12, [r12]
+    str     r5, [r12, #0]              @ body: buf/len/cb in the global descriptor
+    str     r7, [r12, #4]
     ldr     r0, lit_ff_done_cb
-    str     r0, [sp, #20]
+    str     r0, [r12, #8]
     ldr     r0, lit_ff_ctx_slot
     ldr     r0, [r0]
-    add     r1, sp, #12
+    mov     r1, r12
     ldr     ip, lit_ff_udc_send
     blx     ip
+    cmp     r0, #0
+    blt     ff_tx_fail
     ldr     r0, lit_ff_tx_event
     ldr     ip, lit_ff_wait
     blx     ip
-    add     sp, sp, #24
     add     r11, r11, r7
     b       ff_loop
 ff_ok:
     ldr     r0, lit_ff_empty
     ldr     ip, lit_ff_okay
+    blx     ip
+    b       ff_done
+ff_tx_fail:
+    ldr     r0, lit_ff_fail_tx
+    ldr     ip, lit_ff_fail
     blx     ip
     b       ff_done
 ff_fail_io:
@@ -1732,6 +1743,8 @@ lit_ff_udc_send:     .word 0x%(udc_send)08x
 lit_ff_ctx_slot:     .word 0x%(udc_ctx_slot)08x
 lit_ff_done_cb:      .word 0x%(udc_done_cb)08x
 lit_ff_wait:         .word 0x460276C0
+lit_ff_xfer_slot:    .word 0x46088F00
+lit_ff_hdr_buf:      .word ff_hdr_buf
 lit_ff_tx_event:     .word 0x46088F28
 lit_ff_okay:         .word 0x%(fb_okay_va)08x
 lit_ff_fail:         .word 0x%(fb_fail_va)08x
@@ -1739,10 +1752,16 @@ lit_ff_data_magic:   .word 0x41544144
 lit_ff_empty:        .word str_empty
 lit_ff_fail_args:    .word str_ff_bad_args
 lit_ff_fail_io:      .word str_ff_io
+lit_ff_fail_tx:      .word str_ff_tx
 str_ff_bad_args:
     .asciz "LKF: fetch bad args"
 str_ff_io:
     .asciz "LKF: fetch io fail"
+str_ff_tx:
+    .asciz "LKF: fetch tx fail"
+    .balign 64
+ff_hdr_buf:
+    .space 16
 str_ff_cmd:
     .asciz "fetch:"
 str_ff_mfs_name:
