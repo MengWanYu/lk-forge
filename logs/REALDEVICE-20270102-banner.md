@@ -60,3 +60,17 @@
 
 结论：**回退 = 一条 fastboot 命令，8 秒回到原厂 LK 且通道正常**（真机验证）。
 注意：这只覆盖"LK 还能起、fastboot 还能枚举"的情形；若 LK 完全不枚举，仍只能走 BROM/VCOM（GeekFlashTool）。
+
+## 7 preloader 到手（2027-01-02 15:14，mtkclient 自动导出）
+
+| 项 | 值 |
+|---|---|
+| 文件 | `out/mt6797/preloader_x970_t10_fhd_v2_5.bin` |
+| 大小 | **189,780 B** |
+| sha256 | **`e15ab22e118eff963e21c8cbfacd0637c603e597eebd7054cb665003ab0b55e1`** |
+| 来源 | mtkclient（C# 移植版 V0.5.22.601）在写 `lk` 时自动 `[DA]成功提取该设备的Preloader` |
+
+**为什么它重要**：preloader 管着"选哪颗 LK / 看门狗周期 / 按键 GPIO 初始化"，字符串里已见
+`%s Loading LK2 Partition...`、`%s lk active = %x, lk2 active = %x`、`Enter mtk_kpd_gpio_set!`、
+`download keys are pressed`。⇒ 之前关于 `lk2` 与"LK 里读 GPIO 是否需要初始化"的 UNKNOWN，有望用这个件关掉。
+分析单：RE-20270102-PRELOADER。
