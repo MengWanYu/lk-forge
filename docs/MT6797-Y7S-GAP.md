@@ -29,8 +29,8 @@
 | L2 | EFI1 UEFI 交接 | ✔（A64 参考） | 镜区**无 EFI1 代码** | 离线（grep=0） | 本机不适用（无 UEFI 需求）或在 PR 标 SKIP 并写理由 |
 | L2 | Early Smart Gate / `boot_ticket` / Orange skip | ✔ | 代码在（orange 11 处、boot_ticket 2 处），本机未验证 | 离线 | 非 A/B 目标按 CAPABILITIES 裁剪 + 仿真 |
 | L3 | Classic ABL 菜单 | ✔ | ✔ 真机出图 + 音量/电源键可用 | 真机 | 保持 |
-| L3 | Deep Space Aurora（AMBA 资产） | ✔ | 曾真机 `AMBIENT_OK`；当前 lk2 无资产 → `asset_state=0x25` 回退 Classic | 真机 | 重新生成/校验 AMBA 并写 lk2，再验 `AMBIENT_OK` |
-| L3 | 60 FPS 微动画 + Push/Pop | ✔ | **离线 PASS**：`build_slot_c --arch armv7 --anim --profile <mt6797>` → `[BUILD] armv7 code=65,564 B`、`[EMU-A32] PASS: all 8 events + fail-closed negatives`、`ALL PASS`/`EXIT=0`（sha `65d3549d…`）；arm64 同参数亦 PASS | 离线（`out/mt6797/_slotc_anim_a32.log`） | 真机目视动画/Push-Pop |
+| L3 | Deep Space Aurora（AMBA 资产） | ✔ | **离线 PASS（能力层）**：`LK_FORGE_SLOT_C_ANIM_ALL=1 build_slot_c --arch armv7 --anim --aod-test` → `[AURORA] PASS: remote UI_STATE -> UI:AMBIENT_OK`（真实 AMBA 资产经分区 mock 加载、CRC 校验、`asset_state=1`）。**部署层仍待把资产写入 lk2**（当前 `asset_state=0x25` 回退 Classic 属设计内 fail-closed） | 离线（`_slotc_anim_a32_full2.log`）+ 真机（此前 `AMBIENT_OK`） | 选一条写入通道把 AMBA 落到 lk2 → 真机复验 `AMBIENT_OK` |
+| L3 | 60 FPS 微动画 + Push/Pop | ✔ | **离线 PASS（专用 harness）**：`LK_FORGE_SLOT_C_ANIM_ALL=1` 下 armv7 跑 `[ANIM-A32] PASS: full-event 60FPS animation verification (AMBA v2 real asset path)`；注：不设该环境变量时 anim harness 只跑 arm64，早前那条 `--anim` PASS 并不覆盖动画 | 离线（`_slotc_anim_a32_full2.log`） | 真机目视动画/Push-Pop |
 | L3 | 60 s AOD burn-in saver | ✔ | **离线 PASS**：`build_slot_c --arch armv7 --aod-test` 驱动 2059 拍，实测 `[AOD] PASS: predim then AOD at tick 2000`（50 s=1667 拍先出 PREDIM，60 s=2000 拍进 AOD，与 `ABL_AOD_IDLE_TICKS` 一致），`EMU-A32` 同时 PASS、`EXIT=0` | 离线（`out/mt6797/_slotc_aod2.log`） | 真机静置 60 s 目视 |
 | L3 | 主题化 USB/刷写状态条（`EVT_USB_STATUS`） | ✔ | **离线 PASS**（`emu_usbstatus`）：`ui.loaded=0` ⇒ 零副作用（args 全零、不分发）；loaded=1 ⇒ magic `USBS`、op/done/total/reason 正确、起始 op `elapsed=0`、`part_name[]` 拷到 `preloader`、分发 `(8,args)` | 离线（`out/mt6797/emu_usbstatus.py`） | 真机刷写时目视状态条 |
 

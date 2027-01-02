@@ -1070,7 +1070,9 @@ def _emu_verify_arch(
 
 def _emu_anim_verify(arch: str, code: bytes, *, work_part: str = "lk_a",
                      policy_off: int = POLICY_DEFAULT_OFF,
-                     ab_slots_ui: bool = False) -> None:
+                     ab_slots_ui: bool = False,
+                     no_ambient: bool = False,
+) -> None:
     """cm-4: full-event Ambient FBUI verification WITH the 60 FPS animation state
     machine on a fake 1080x2340 (stride 1088) framebuffer, real AMBA v2 asset pack
     (loaded through bio_read from a fake partition) and a manual millisecond clock.
@@ -1376,6 +1378,13 @@ def _emu_anim_verify(arch: str, code: bytes, *, work_part: str = "lk_a",
     assert state["infos"] == ["SLTX-C:AMB_LOGO_OK"], state["infos"]
     assert state["disp"] == [(0, 0, FB_W, FB_H)], state["disp"]
     assert ext_rd(EXT_STATE) == 1  # asset_state = loaded (real CRC-verified loader path)
+    # Aurora takeover (L3): the remote UI_STATE query must report the theme the slot actually
+    # selected -- AMBIENT when the ambient UI is compiled in, CLASSIC for the classic-only build.
+    state["infos"].clear()
+    assert call(7, 4) == 1, (state["infos"], state["fails"])
+    want_ui = "UI:CLASSIC_OK" if no_ambient else "UI:AMBIENT_OK"
+    assert state["infos"] == [want_ui], (want_ui, state["infos"])
+    print(f"  [AURORA] PASS: remote UI_STATE -> {want_ui}")
     cache = struct.unpack_from(ptr_fmt, bytes(mu.mem_read(EXT_ADDR + EXT_CACHE, ptr_sz)))[0]
     assert ALLOC <= cache < ALLOC + 0x100000
     rt_magic = struct.unpack_from("<I", bytes(mu.mem_read(cache + rt_off, 4)))[0]
@@ -1653,6 +1662,7 @@ def main(argv: list[str] | None = None) -> int:
                     work_part=a.work_part,
                     policy_off=policy_off,
                     ab_slots_ui=("-DLK_FORGE_AB_SLOTS" in (extra_defines or [])),
+                    no_ambient=("-DSLOT_NO_AMBIENT" in (extra_defines or [])),
                 )
 
     print(f"CROSS-ARCH FREESTANDING C SLTX: ALL PASS ({' + '.join(arches)})")

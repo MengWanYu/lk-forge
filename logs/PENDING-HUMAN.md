@@ -351,3 +351,16 @@
   与实测拍数一致。
 - 首次插入位置错误（落在 `ab_slots_ui` 分支里，我们的构建没开 ⇒ 用例没跑但仍打印全局 PASS）——
   已移到函数尾部；**这也是“看到 PASS 不能算过”的又一例**：必须看到那条 `[AOD] PASS` 本行。
+
+## P-29（2027-01-04）armv7 三连 PASS：AOD / Aurora 接管 / 60FPS 动画
+
+- 命令：`LK_FORGE_SLOT_C_ANIM_ALL=1 python slot_c/build_slot_c.py --arch armv7 --anim --aod-test --profile <mt6797 stable>`
+- 实测（`out/mt6797/_slotc_anim_a32_full2.log`，EXIT=0）：
+  - `[AOD] PASS: predim then AOD at tick 2000`
+  - `[AURORA] PASS: remote UI_STATE -> UI:AMBIENT_OK`（真实 AMBA 资产走分区 mock + CRC，`asset_state=1`）
+  - `[ANIM-A32] PASS: full-event 60FPS animation verification (AMBA v2 real asset path)`
+- **两处口径纠正**（都是我先前写宽了）：
+  1. 早前“`--anim` 在 armv7 PASS”只是构建成功 + 通用 8 事件矩阵，**anim harness 默认只在 arm64 跑**，
+     必须设 `LK_FORGE_SLOT_C_ANIM_ALL=1` 才真正验证 ARMv7 动画；
+  2. `_emu_anim_verify` 原先没有 `no_ambient` 参数，我加的 Aurora 断言因此 NameError —— 已把该参数补进签名并在调用处传入。
+- 剩余部署动作：把 AMBA 包写入 `lk2`（通道待用户确认）；能力层已由本条覆盖。
