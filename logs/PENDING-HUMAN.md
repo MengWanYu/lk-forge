@@ -392,3 +392,19 @@
 
 **遗留小缺口**：`lk-stable-v28`（fetch=false）没有发布 `lkf-ver`（该发布语句在原 fetch 分支里）⇒ 该件无法用 `getvar lkf-ver` 认身份；
 身份验证这条件时要靠 `oem stg1 remote 1/4`。已列入待办。
+
+## P-32（2027-01-04）收官自检：六条判据逐条对证
+
+| 判据 | 证据 | 结论 |
+|---|---|---|
+| ① 16 项能力有结论 | `docs/MT6797-Y7S-GAP.md` 对照表：真机 7 / 离线 7 / 本机不适用 2 / 本机裁剪 1（各带证据） | 满足 |
+| ② 零回归 | Y7s mirror 与基线 `571e3e8` 差 **1 字节**（`0xb69`，`lit_sltx_max_body` 0x10000→0x12000，有理由）；其余新增件 profile 开关驱动默认不生成；z8 的 SLTX 上限也是声明差异 | 满足（声明差异） |
+| ③ 离线闸门 | `emu_guard / emu_remote / emu_keymap / emu_lkr / emu_fetch / emu_boot / emu_usbstatus` 全 PASS；`slot_c --arch armv7 --anim --aod-test` ALL PASS（含 `[AOD]` `[AURORA]` `[ANIM-A32]`）；`SLOT_C_BUILD` 双架构 PASS；`diff_gate` PASS + SELFCHECK TRUE-RED | 满足 |
+| ④ run_all 无新增红 | 基线 `16/22 PASS, 3 FAIL` → HEAD **`18/22 PASS, 1 FAIL`**（仅 `EMU_MT6991_SLOT_C`，他机型）、3 SKIP | 满足 |
+| ⑤ 证据入档 | `docs/MT6797-Y7S-GAP.md`（6 节）+ `logs/ISSUES-mt6797.md`（I-1…I-7）+ `logs/PENDING-HUMAN.md`（P-1…P-32）；本仓无 `STATUS.md`（那是 iQOO 仓的索引），等价索引即对照表 | 满足 |
+| ⑥ 分支纪律 | `fix/mt6797-menu3` 领先 origin/main **70 个提交**；main 头仍 `42d7b7c`（未动）；PR #8 正文已多轮刷新 | 满足 |
+
+**遗留（不阻塞判据，已入 PR 正文与 ISSUES）**：
+- `fetch=false` 的稳定件不发布 `lkf-ver`（外移尝试触发 selfdraw 表 ARM 对齐错误，已回滚）；
+- `EMU_MT6991_SLOT_C` 为他机型既有红；
+- 三项 SKIP 需真机/z8 原片。
