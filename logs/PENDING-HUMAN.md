@@ -331,3 +331,12 @@
 - 其余新增件（五个调试锚 / `fn_panic_reset` / `lit_tx_status` / `remote` 裁剪文案与标签）
   已全部改为 **profile 开关驱动、默认不生成**。
 - 判定口径：按 goal ② 的“或仅声明段差异并有据”收；证据 = 上述 1 字节 + 偏移 + 值。
+
+## P-27（2027-01-04）criterion ② 收口：Y7s 1 字节声明差异 + emu ALL PASS
+
+- `verify/emu_arm32_y7s.py` 的 `_y7s_cap(cfg)` 曾被我改到错误作用域（NameError / 断在后面的 sync 断言）。
+  已修为**模块级 + 懒加载** `from core.arm32_mirror import sltx_body_cap`，三处调用统一 `_y7s_cap(cfg)`。
+- 最终实测（`out/mt6797/_y7s_emu_final2.log`）：
+  - `[PASS] EMU_ARM32_Y7S (synthetic + Keystone SLTX): T1..T10 ...`
+  - `EMU_ARM32_Y7S: ALL PASS` / `EXIT=0`（`[SKIP] Real-byte Y7s stock lk.bin gate` 仍是 SKIP，缺原片）
+- 与 P-26 合起来，判据②的口径完整：**新增件默认不生成**，唯一差异是 `lit_sltx_max_body` 的 1 字节（有据、有理由）。
