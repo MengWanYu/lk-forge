@@ -1,0 +1,77 @@
+# profiles/soc/mt6797.toml -- MediaTek MT6797（32 位 ARM / ARMv7-A）SoC 级共享常量。
+#
+# 第 1 层（soc）。device 层经 `extends = "../../../soc/mt6797.toml"` 继承本文件。
+#
+# ⚠ 本文件是 **骨架（SKELETON ONLY，单号 PROF-20270102）**，不是可构建件：
+#   - 只填"有字节/日志支撑"的值，每个值后面的方括号标注证据等级；
+#   - 其余一律 UNKNOWN（`addr` 省略 或 字符串 "UNKNOWN"），注释写清缺什么证据；
+#   - 禁止从 mt6768 / mt6896 / mt6991 抄任何平台立即数：TOPRGU 基址、页属性、ATF FID、
+#     DRAM 布局逐代不同，抄过来就是造假。
+#   证据等级口径：【离线验证】= 本轮命令输出直接支撑；【源码】= 上游源码/注释可查；
+#   【推测】= 无执行输出。
+#
+# 本机的实测锚点（读回件 lk.img，sha256 a4366a801c6ee282…，同 sha 的 lk2.img 另存一份）：
+#   - 32 位 ARM：core/lkprofile.py 自检 `arch='armv7'`，理由
+#     "ARMv7 exception vector table at file@0x200 (8/8 vectors)"          【离线验证】
+#   - LK 装载地址 0x46000000、装载长度 0x7C240：
+#     expdb 日志 `[PART] load "lk" from 0x000000000B100200 (dev) to 0x46000000 (mem)` 与
+#     `LK addr: 0x46000000, size: 0x7C240`                                  【离线验证】
+#   - 分区 `lk` 0x0B100000-0x0B1FFFFF（2048 blocks = 1 MiB），`lk2` 紧跟其后  【离线验证】
+#   ⇒ 本机是 **无 A/B 槽**（lk / lk2 双引导器）机型，坐标惯例与 iQOO Z8 同构：
+#     `file = bin + 0x200`（对比 build/orchestrate.py:70 `PAYLOAD_FILE_OFF = 0x200`）【源码】
+#
+# 字段级取证清单见 docs/DESIGN-20270102-mt6797-profile-checklist.md。
+
+schema_version = 2
+
+[soc]
+name = "MT6797"
+# family：公开资料普遍写作 Helio X20，但本单没有取到任何本机字符串能自证 ⇒ UNKNOWN。
+#   若要填，证据要求：本机 /proc/cpuinfo 或 boot 分区 DT model 串（当前零设备动作，拿不到）。
+family = "UNKNOWN"
+# arch 必须是 "armv7"：core/arm32_mirror.py:232-236 只接受 [soc].arch == "armv7"，
+#   否则抛 Arm32MirrorConfigError("requires [soc].arch = 'armv7'")。        【离线验证】
+arch = "armv7"
+isa  = "arm32"
+# page_size / block_size：MTK 各代 MMU 粒度不同，本机未取证 ⇒ UNKNOWN。
+#   备注（【源码】）：全仓没有任何 .py 读 [soc].page_size / [soc].block_size
+#   （唯一读 [soc] 的是 core/arm32_mirror.py:232 arch、core/profile_loader.py:280-295 name、
+#    core/mt6991_patches.py:2099-2101），所以这两项当前只服务人读，不影响任何闸门。
+#   若将来要写，证据要求：LK 的页表基址与页大小（反汇编 arch_mmu_map / 读 TTBR0 值）。
+page_size  = "UNKNOWN"
+block_size = "UNKNOWN"
+
+[image]
+# VA = alias_base + bin（身份映射；bin 相对 payload 起点的偏移）。
+#   0x46000000 是本机 LK 的装载地址，见上面的 expdb 两行。                【离线验证】
+alias_base = 0x46000000
+# append_limit 故意不放在 SoC 层：它取决于具体机型的 lk 分区大小（本机 1 MiB），
+#   且只有 v24 链（build/orchestrate.py:920 的 [[append]]）会读它，而本机走的是
+#   32 位路线（build/build_arm32_lk.py + core/arm32_mirror.py）⇒ 不填。
+#   fw 层档案：profiles/devices/generic/mt6797-wuxga/fw/lk-stock-a4366a80.toml
+
+# ---- SoC 级平台立即数（UNKNOWN：没有 addr 就是 fail-closed）-------------------
+# 说明：`kind = "imm"` 的符号在 build/orchestrate.py:434-436 里按**绝对值**拼（不与 alias 相或），
+#   在 core/m3_payloads.py:182-183 里按原值透传；`kind = "global"` 才会与 alias 相或。
+#   ARMv7 路线（core/arm32_mirror.py:341-367）不走 kind 分支，只要求 data 符号给完整 VA。
+
+[[sym]]
+name = "wdt_base"
+addr = 0x10007000
+kind = "imm"
+# MT6797 的 TOPRGU（watchdog / reset）MMIO 块基址 = 0x10007000 —— **由本镜像自身取证**，不是照抄他代。
+#   取证（全部【离线验证】，本地 disarm 复跑）：
+#     ① `sub_4601169C`（= mtk_arch_reset，8 个调用点：fastboot reboot / reboot-bootloader /
+#        oem reboot-recovery / oem usb2jtag / mt_power_off / 命令循环）里三条 movw/movt：
+#          0x4601169E `movw r2,#0x7000` + 0x460116AE `movt r2,#0x1000`  => r2 = 0x10007000
+#          0x460116A2 `movw r3,#0x7008` + 0x460116AA `movt r3,#0x1000`  => r3 = 0x10007008
+#          0x460116CC `movw r3,#0x7014` + 0x460116D4 `movt r3,#0x1000`  => r3 = 0x10007014
+#        写序：`str #0x1971 -> [0x10007008]`、`ldr/orr/str -> [0x10007000]`、延时 0x64、
+#              `str #0x1209 -> [0x10007014]`、`b .`（自陷等复位）。
+#     ② 同一寄存器块在别处也以 0x10007004 / 0x10007008 / 0x10007010 / 0x10007030 / 0x10007034
+#        出现（movw/movt 扫描，bin@0x11590 / 0x115A8 / 0x115B8 一带的 WDT 初始化体）。
+#     ③ 全部为 32 位身份映射地址，落在本机 LK 的 0x10000000 段内（同段还有 0x1000D000 GPIO 组）。
+#   ⚠ 口径：「0x10007000 是本机复位/看门狗寄存器块基址」是【离线验证】；
+#      「它的官方名字叫 TOPRGU」是 MTK 源码命名惯例，属【源码】级推断。
+sig  = "static-re: TOPRGU watchdog/reset MMIO block base = 0x10007000 (movw/movt in mtk_arch_reset)"
+auto = false

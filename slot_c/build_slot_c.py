@@ -283,6 +283,7 @@ def compile_arch(
     work_part: str = "lk_a",
     policy_off: int = POLICY_DEFAULT_OFF,
     expdb_ring_off: int = 0x7E00000,
+    max_body: int = 0,
     extra_defines: list[str] | None = None,
     branding: dict[str, str] | None = None,
 ) -> tuple[bytes, bytes]:
@@ -421,8 +422,9 @@ def compile_arch(
         raise RuntimeError(f"llvm-objcopy ({arch}) failed:\n{r2.stderr}")
 
     code = raw.read_bytes()
-    sltx = pack_slot_module(code)
-    verified = verify_slot_package(sltx)
+    _cap = {"max_body": max_body} if max_body else {}
+    sltx = pack_slot_module(code, **_cap)
+    verified = verify_slot_package(sltx, **_cap)
     assert verified["valid"], f"SLTX package verification failed for {arch}: {verified}"
     sltx_path.write_bytes(sltx)
     print(
@@ -463,6 +465,8 @@ def _emu_verify_arch(
     expdb_ring_off: int = 0x7E00000,
     fb_syms: dict[str, int] | None = None,
     ab_slots_ui: bool = False,
+    no_ambient: bool = False,
+    aod_test: bool = False,
 ) -> None:
     is_a64 = arch == "arm64"
     BASE = 0x10000000
@@ -800,7 +804,11 @@ def _emu_verify_arch(
     assert call(4, 0) == 0
     struct.pack_into("<I", ui, 0x34, FLAG_SLOT_EXEC | FLAG_BOOT_BANNER)
     mu.mem_write(UI_STATE, bytes(ui))
-    assert call(4, 0) == 1 and state["infos"] == ["SLTX-C:BANNER_OK"]
+    if no_ambient:
+        # classic-only build: the boot banner is an ambient-theme overlay -> always 0, no tag
+        assert call(4, 0) == 0 and state["infos"] == []
+    else:
+        assert call(4, 0) == 1 and state["infos"] == ["SLTX-C:BANNER_OK"]
 
     # 6. EVT_FASTBOOT_BOOT (5): ANDROID!, PE/COFF MZ+PE, and negative controls
     if fb_mode:
@@ -995,6 +1003,7 @@ def _emu_verify_arch(
         assert rd_ext(0x38) == 1                          # back on Tools
         assert struct.unpack_from("<I", bytes(mu.mem_read(UI_STATE, 64)), 0x0C)[0] == 0
 
+
         # 9b. Tools row 4 (reset retries) -> modal act=6 -> handle_reset_ab_retry
         make_ext(1, 4)
         state["keys"] = {1: 0, 6: 0}
@@ -1031,12 +1040,39 @@ def _emu_verify_arch(
         assert not state["writes"] and not state["infos"]  # silent fail-closed
         assert rd_ext(0x38) == 1                          # modal still closes back to Tools
 
+    if aod_test:
+        # AMOLED burn-in saver (Classic ABL): 50 s -> PREDIM(bit27), 60 s -> AOD(bit28).
+        # 30 ms/tick => ABL_AOD_WARN_TICKS=1667, ABL_AOD_IDLE_TICKS=2000.
+        ui2 = bytearray(64)
+        struct.pack_into("<I", ui2, 0x00, 1)                  # loaded
+        struct.pack_into("<I", ui2, 0x1C, 1)                  # drawn: classic mode 1, idle 0
+        struct.pack_into("<I", ui2, 0x34, FLAG_SLOT_EXEC)     # UI_CLASSIC=0, AOD not disabled
+        mu.mem_write(UI_STATE, bytes(ui2))
+        state["keys"] = {}
+        saw_predim = saw_aod = False
+        aod_tick = 0
+        for n in range(1, 2060):
+            call(3, 0)
+            d = struct.unpack_from("<I", bytes(mu.mem_read(UI_STATE, 64)), 0x1C)[0]
+            if d & 0x08000000:
+                saw_predim = True
+            if d & 0x10000000:
+                saw_aod = True
+                aod_tick = n
+                break
+        assert saw_predim, "AOD: PREDIM bit never appeared within 2059 ticks"
+        assert saw_aod, "AOD: AOD bit never appeared within 2059 ticks"
+        assert 1660 <= aod_tick <= 2060, f"AOD entered at unexpected tick {aod_tick}"
+        print(f"  [AOD] PASS: predim then AOD at tick {aod_tick} (k={arch})")
+
     print(f"[EMU-{tag}] PASS: all 8 events + negative controls verified (ARM64/ARM32 parity)")
 
 
 def _emu_anim_verify(arch: str, code: bytes, *, work_part: str = "lk_a",
                      policy_off: int = POLICY_DEFAULT_OFF,
-                     ab_slots_ui: bool = False) -> None:
+                     ab_slots_ui: bool = False,
+                     no_ambient: bool = False,
+) -> None:
     """cm-4: full-event Ambient FBUI verification WITH the 60 FPS animation state
     machine on a fake 1080x2340 (stride 1088) framebuffer, real AMBA v2 asset pack
     (loaded through bio_read from a fake partition) and a manual millisecond clock.
@@ -1342,6 +1378,13 @@ def _emu_anim_verify(arch: str, code: bytes, *, work_part: str = "lk_a",
     assert state["infos"] == ["SLTX-C:AMB_LOGO_OK"], state["infos"]
     assert state["disp"] == [(0, 0, FB_W, FB_H)], state["disp"]
     assert ext_rd(EXT_STATE) == 1  # asset_state = loaded (real CRC-verified loader path)
+    # Aurora takeover (L3): the remote UI_STATE query must report the theme the slot actually
+    # selected -- AMBIENT when the ambient UI is compiled in, CLASSIC for the classic-only build.
+    state["infos"].clear()
+    assert call(7, 4) == 1, (state["infos"], state["fails"])
+    want_ui = "UI:CLASSIC_OK" if no_ambient else "UI:AMBIENT_OK"
+    assert state["infos"] == [want_ui], (want_ui, state["infos"])
+    print(f"  [AURORA] PASS: remote UI_STATE -> {want_ui}")
     cache = struct.unpack_from(ptr_fmt, bytes(mu.mem_read(EXT_ADDR + EXT_CACHE, ptr_sz)))[0]
     assert ALLOC <= cache < ALLOC + 0x100000
     rt_magic = struct.unpack_from("<I", bytes(mu.mem_read(cache + rt_off, 4)))[0]
@@ -1475,6 +1518,26 @@ def _emu_anim_verify(arch: str, code: bytes, *, work_part: str = "lk_a",
     print(f"[ANIM-{tag}] PASS: full-event 60FPS animation verification (AMBA v2 real asset path)")
 
 
+def _profile_sltx_max_body(profile: Path | None) -> int:
+    """SLTX body cap declared by the device profile (0 = unknown, keep the 64 KiB default).
+
+    The slot body grows with features (PING/STATUS/EXPDB/UI_STATE...), and the window is
+    per-device: z8 65,564 B and Y7s 65,584 B are already over the old default. Deriving the
+    cap from [layout] keeps every target building without hand-passing --max-body.
+    """
+    if profile is None:
+        return 0
+    try:
+        from core.profile_loader import load_profile
+        lay = (load_profile(profile) or {}).get("layout") or {}
+    except Exception:
+        return 0
+    mb = int(str(lay.get("sltx_max_body") or 0), 0)
+    if not mb and lay.get("sltx_max_end") and lay.get("sltx_off"):
+        mb = int(str(lay["sltx_max_end"]), 0) - int(str(lay["sltx_off"]), 0)
+    return mb
+
+
 def build_c_route(profile: Path | None, *, work_part: str = "lk_a") -> tuple[bytes, bytes]:
     """Build the arm64 C-route module exactly as install-fbui flashes it.
 
@@ -1496,6 +1559,7 @@ def build_c_route(profile: Path | None, *, work_part: str = "lk_a") -> tuple[byt
         ROOT / "src" / "slot_universal.c",
         out_dir=DEFAULT_OUT_DIR,
         work_part=work_part,
+        max_body=_profile_sltx_max_body(profile),
         extra_defines=extra,
         branding=branding,
     )
@@ -1509,7 +1573,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--work-part", default="lk_a", help="Default work partition name for EVT_ISSUE_TICKET")
     ap.add_argument("--policy-off", default=f"0x{POLICY_DEFAULT_OFF:X}", help="POLICY page byte offset")
     ap.add_argument("--expdb-ring-off", default="0x7E00000", help="2 MiB expdb tail ring byte offset")
+    ap.add_argument("--amb-asset-part", default="",
+                    help="Override AMB_ASSET_PART (partition holding the AMBA v2 pack, e.g. lk2)")
+    ap.add_argument("--amb-asset-off", default=None,
+                    help="Override AMB_ASSET_OFF (byte offset of the AMBA v2 pack, e.g. 0)")
+    ap.add_argument("--max-body", default=0,
+                    help="Override the SLTX body cap in bytes (0 = format default 64 KiB); "
+                         "must match the mirror [layout].sltx_max_body")
     ap.add_argument("--no-emu", action="store_true", help="Compile & pack SLTX only (skip Unicorn checks)")
+    ap.add_argument("--aod-test", action="store_true",
+                    help="also drive the Classic ABL idle->predim->AOD sequence (2059 ticks)")
     ap.add_argument("--anim", action="store_true",
                     help="Opt-in full-event 60FPS animation verification (fake fb + real AMBA v2 "
                          "pack). ARM64 only by default -- ARMv7 has its own Y7s animation suite "
@@ -1518,6 +1591,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--profile", default=None,
                     help="Device profile TOML: injects versioned branding + (arm64) the full "
                     "fb_boot staging/UEFI symbol table when the profile carries all 18 fbui_pro symbols")
+    ap.add_argument("--define", action="append", default=[],
+                    help="Extra -D define for the C slot build (repeatable). E.g. "
+                    "--define SLOT_NO_AMBIENT for the classic-only build on size-constrained "
+                    "ARMv7 targets (SLTX body capped at 64 KiB).")
     a = ap.parse_args(argv)
 
     src = Path(a.src)
@@ -1535,7 +1612,18 @@ def main(argv: list[str] | None = None) -> int:
             if arch == "arm64":
                 mode = "full fb_boot + UEFI" if fb_syms else "demo boot (profile lacks fbui_pro symbols)"
                 print(f"[PROFILE] {profile.name} [{arch}]: {mode}")
+        if a.define:
+            _norm = [d if d.startswith("-D") else f"-D{d}" for d in a.define]
+            extra_defines = list(extra_defines or []) + _norm
         branding = None
+        if arch != "arm64":
+            if a.amb_asset_part:
+                branding = dict(branding or {})
+                branding["AMB_ASSET_PART"] = a.amb_asset_part
+            if a.amb_asset_off is not None:
+                extra_defines = list(extra_defines or []) + [
+                    f"-DAMB_ASSET_OFF=0x{int(a.amb_asset_off, 0):08x}u"
+                ]
         if arch == "arm64":
             # v64 route: x4 is never a pointer; ext lives in the loader's RW
             # scratch window. build_c_route is the SINGLE SOURCE shared with
@@ -1549,6 +1637,9 @@ def main(argv: list[str] | None = None) -> int:
                 work_part=a.work_part,
                 policy_off=policy_off,
                 expdb_ring_off=expdb_ring_off,
+                max_body=(int(a.max_body) if isinstance(a.max_body, int) and int(a.max_body)
+                          else int(str(a.max_body), 0) if not isinstance(a.max_body, int)
+                          else _profile_sltx_max_body(profile)),
                 extra_defines=extra_defines,
                 branding=branding,
             )
@@ -1561,6 +1652,8 @@ def main(argv: list[str] | None = None) -> int:
                 expdb_ring_off=expdb_ring_off,
                 fb_syms=fb_syms,
                 ab_slots_ui=("-DLK_FORGE_AB_SLOTS" in (extra_defines or [])),
+                no_ambient=("-DSLOT_NO_AMBIENT" in (extra_defines or [])),
+                aod_test=bool(a.aod_test),
             )
             if a.anim and (arch == "arm64" or os.environ.get("LK_FORGE_SLOT_C_ANIM_ALL") == "1"):
                 _emu_anim_verify(
@@ -1569,6 +1662,7 @@ def main(argv: list[str] | None = None) -> int:
                     work_part=a.work_part,
                     policy_off=policy_off,
                     ab_slots_ui=("-DLK_FORGE_AB_SLOTS" in (extra_defines or [])),
+                    no_ambient=("-DSLOT_NO_AMBIENT" in (extra_defines or [])),
                 )
 
     print(f"CROSS-ARCH FREESTANDING C SLTX: ALL PASS ({' + '.join(arches)})")

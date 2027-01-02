@@ -218,13 +218,13 @@ static int amb_ensure_assets(const L1ApiTable *api, SlotUiExt *ext) {
         return 0;
     }
     if (!ext->asset_part || !api->bio_open || !api->bio_read || !api->bio_close || !api->memalign) {
-        ext->asset_state = 2u;
+        ext->asset_state = 0x22u; /* diag stage */
         return 0;
     }
 
     void *h = api->bio_open(ext->asset_part);
     if (!h) {
-        ext->asset_state = 2u;
+        ext->asset_state = 0x23u; /* diag stage */
         return 0;
     }
 
@@ -232,7 +232,7 @@ static int amb_ensure_assets(const L1ApiTable *api, SlotUiExt *ext) {
     intptr_t rd = api->bio_read(h, hdr, (int64_t)ext->asset_off, sizeof(hdr));
     if (rd != (intptr_t)sizeof(hdr)) {
         api->bio_close(h);
-        ext->asset_state = 2u;
+        ext->asset_state = 0x24u; /* diag stage */
         return 0;
     }
 
@@ -243,33 +243,42 @@ static int amb_ensure_assets(const L1ApiTable *api, SlotUiExt *ext) {
     if (magic != AMB_AMBA_MAGIC || ver != AMB_AMBA_VER ||
         raw_len < 64u || raw_len > AMB_AMBA_MAX_LEN) {
         api->bio_close(h);
-        ext->asset_state = 2u;
+        ext->asset_state = 0x25u; /* diag stage */
         return 0;
     }
 
     uint32_t rt_off = (raw_len + 63u) & ~63u;
     size_t alloc_len = (size_t)rt_off + sizeof(AmbAnimRt);
+    /* LK's memalign (bin 0x317F0 / VA 0x460317F0) rejects a non-power-of-two request
+     * size: its first check is "((size - 1) & size) == 0" and it returns without
+     * carving anything otherwise. The AMBA pack is 0x89A94 B, so asking for
+     * rt_off + sizeof(AmbAnimRt) silently returned NULL and ambient fell back to
+     * Classic. Round the request up to a power of two (1 MiB here). */
+    size_t alloc_req = 64u;
+    while (alloc_req < alloc_len && alloc_req < (size_t)0x4000000u) {
+        alloc_req <<= 1u;
+    }
     uint8_t *buf = NULL;
     if (ext->asset_cache != NULL && ext->asset_cache_len == raw_len) {
         buf = (uint8_t *)ext->asset_cache;
     } else {
-        buf = (uint8_t *)api->memalign(4096u, alloc_len);
+        buf = (uint8_t *)api->memalign(4096u, alloc_req);
     }
     if (!buf) {
         api->bio_close(h);
-        ext->asset_state = 2u;
+        ext->asset_state = 0x26u; /* diag stage */
         return 0;
     }
 
     rd = api->bio_read(h, buf, (int64_t)ext->asset_off + 16, (size_t)raw_len);
     api->bio_close(h);
     if (rd != (intptr_t)raw_len) {
-        ext->asset_state = 2u;
+        ext->asset_state = 0x27u; /* diag stage */
         return 0;
     }
 
     if (abl_crc32_ieee(buf, raw_len) != exp_crc) {
-        ext->asset_state = 2u;
+        ext->asset_state = 0x28u; /* diag stage */
         return 0;
     }
 
@@ -283,7 +292,7 @@ static int amb_ensure_assets(const L1ApiTable *api, SlotUiExt *ext) {
         sp_tbl + sp_cnt * 4u > raw_len ||
         fn_tbl + fn_cnt * 4u > raw_len ||
         lut_o + 512u > raw_len) {
-        ext->asset_state = 2u;
+        ext->asset_state = 0x29u; /* diag stage */
         return 0;
     }
 

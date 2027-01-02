@@ -28,7 +28,9 @@
  */
 #include "lk_l1_api.h"
 #include "abl_fbui.h"
+#if !defined(SLOT_NO_AMBIENT)
 #include "ambient_fbui.h"
+#endif
 #include "slot_ramboot.h"
 #include "fb_boot.h"
 
@@ -205,7 +207,11 @@ static uint32_t handle_early_init(const L1ApiTable *api, uintptr_t base) {
 }
 
 static uint32_t handle_fastboot_logo(const L1ApiTable *api, uintptr_t base, uintptr_t arg) {
-#if defined(LK_FORGE_RW_EXT)
+#if defined(SLOT_NO_AMBIENT)
+    (void)base;
+    (void)arg;
+    return abl_on_fastboot_logo(api);
+#elif defined(LK_FORGE_RW_EXT)
     (void)arg; /* v64: x4 is residue -- never a pointer */
     return amb_on_fastboot_logo(api, slot_resolve_ext(base));
 #else
@@ -215,7 +221,11 @@ static uint32_t handle_fastboot_logo(const L1ApiTable *api, uintptr_t base, uint
 }
 
 static uint32_t handle_fastboot_tick(const L1ApiTable *api, uintptr_t base, uintptr_t arg) {
-#if defined(LK_FORGE_RW_EXT)
+#if defined(SLOT_NO_AMBIENT)
+    (void)base;
+    (void)arg;
+    return abl_on_fastboot_tick(api);
+#elif defined(LK_FORGE_RW_EXT)
     (void)arg; /* v64: x4 is residue -- never a pointer */
     return amb_on_fastboot_tick(api, slot_resolve_ext(base));
 #else
@@ -225,7 +235,12 @@ static uint32_t handle_fastboot_tick(const L1ApiTable *api, uintptr_t base, uint
 }
 
 static uint32_t handle_boot_banner(const L1ApiTable *api, uintptr_t base, uintptr_t arg) {
-#if defined(LK_FORGE_RW_EXT)
+#if defined(SLOT_NO_AMBIENT)
+    (void)api;
+    (void)base;
+    (void)arg;
+    return 0u; /* boot banner is an ambient-theme overlay: absent in classic-only builds */
+#elif defined(LK_FORGE_RW_EXT)
     /* v64 banner dispatch passes the boot_mode INTEGER in x4 -- never a pointer. */
     return amb_on_boot_banner_arg(api, slot_resolve_ext(base), (uint32_t)arg);
 #else
@@ -233,6 +248,20 @@ static uint32_t handle_boot_banner(const L1ApiTable *api, uintptr_t base, uintpt
     return amb_on_boot_banner(api, (SlotUiExt *)arg);
 #endif
 }
+
+#if defined(SLOT_NO_AMBIENT)
+/* Classic-only build: the staged handoff card lives in the ambient theme; reuse the classic
+ * card through the shared classic renderer (same semantics, zero ambient dependency). */
+static void slot_draw_handoff_screen(const L1ApiTable *api, uint32_t kind, uint32_t dl_size,
+                                     uint32_t stage) {
+    AblFb fb;
+    if (!abl_resolve_fb(api, &fb)) {
+        return;
+    }
+    abl_draw_handoff_screen(api, &fb, kind, dl_size, stage);
+    abl_flush(api, &fb);
+}
+#endif
 
 static __attribute__((unused)) uint32_t handle_fastboot_boot(const L1ApiTable *api, const FastbootBootArgs *args) {
     if (!args || !args->dl_base || args->dl_size < 0x100u || args->dl_size > FBBOOT_MAX_SIZE) {
@@ -541,7 +570,11 @@ uint32_t slot_entry(void *base, uint32_t len, const L1ApiTable *api,
         case EVT_REMOTE_CMD:
             return handle_remote_cmd(api, arg);
         case EVT_USB_STATUS:
+#if defined(SLOT_NO_AMBIENT)
+            return abl_on_usb_status(api, (const UsbStatusArgs *)arg);
+#else
             return amb_on_usb_status(api, (const UsbStatusArgs *)arg);
+#endif
         default:
             return 0u;
     }

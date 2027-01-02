@@ -38,6 +38,12 @@
 #endif
 #ifndef SLOT_STRIDE_ALIGN_PX
 #define SLOT_STRIDE_ALIGN_PX 32u
+#ifndef SLOT_FB_W
+#define SLOT_FB_W 0u   /* 0 = fall back to the 1080x2340 reference geometry */
+#endif
+#ifndef SLOT_FB_H
+#define SLOT_FB_H 0u
+#endif
 #endif
 #if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
 _Static_assert((SLOT_STRIDE_ALIGN_PX & (SLOT_STRIDE_ALIGN_PX - 1u)) == 0u,
@@ -45,10 +51,20 @@ _Static_assert((SLOT_STRIDE_ALIGN_PX & (SLOT_STRIDE_ALIGN_PX - 1u)) == 0u,
 #endif
 
 #define ABL_MODE_COUNT 5u
+#if defined(SLOT_NO_AMBIENT)
+/* Classic-only build for size-constrained ARMv7 targets (SLTX 64 KiB body cap): the
+ * Deep Space Aurora theme is a later bring-up stage (CAPABILITIES L3 staged order),
+ * so the Modern-UI escape hatch does not exist and the row table shrinks by one. */
+#define ABL_CFG_COUNT  9u
+#define ABL_CFG_TOGGLE_COUNT 8u
+#define ABL_CFG_ROW_MODERN   0xFFFFFFFFu   /* unreachable sentinel: no ambient compiled in */
+#define ABL_CFG_ROW_BACK     8u
+#else
 #define ABL_CFG_COUNT  10u
 #define ABL_CFG_TOGGLE_COUNT 8u
 #define ABL_CFG_ROW_MODERN   8u
 #define ABL_CFG_ROW_BACK     9u
+#endif
 
 /* Non-reset direct boot handoff screen kinds */
 #define LK_HANDOFF_RAM_BOOT 0u
@@ -220,8 +236,12 @@ static const char ABL_CFG_LABELS[ABL_CFG_COUNT][24] = {
     "BRAND_LOCKUP",
     "MODE_BANNER",
     "BURN_IN_SAVER",
+#if defined(SLOT_NO_AMBIENT)
+    "< Back",
+#else
     "Switch to Modern UI",
     "< Back",
+#endif
 };
 
 static uint32_t abl_cfg_policy_bit(uint32_t row) {
@@ -356,8 +376,16 @@ static int abl_resolve_fb(const L1ApiTable *api, AblFb *out) {
         return 0;
     }
     if (w == 0u || h == 0u) {
+#if (SLOT_FB_W > 0) && (SLOT_FB_H > 0)
+        /* Size-constrained ARMv7 boards run the classic UI without a GraphDevice
+         * (L1 gd_ptr = 0): inject the real panel geometry at build time. The stride
+         * below (ALIGN32(w)) must equal the real fb pitch - 1200 -> 1216 on mt6797. */
+        w = SLOT_FB_W;
+        h = SLOT_FB_H;
+#else
         w = 1080u;
         h = 2340u;
+#endif
     }
 
     out->fb = (volatile uint32_t *)fb_va;

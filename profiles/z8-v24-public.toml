@@ -852,3 +852,8 @@ file         = 0x07CC0
 expect_bytes = "9ab40194"
 write_bytes  = "1f2003d5"
 
+[layout]
+# SLTX body cap = FORMAT limit, not a window claim: the package lands in the 6 MiB append
+# area declared above (append_limit), and the slot body is 65,564 B today -- 28 B over the
+# old 64 KiB format default, which is what made verify/run_all.py SLOT_C_BUILD fail.
+sltx_max_body = 0x12000

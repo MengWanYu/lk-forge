@@ -55,6 +55,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+def _y7s_cap(cfg) -> int:
+    """SLTX body cap for the emulator only: the real window beats the 64 KiB format default."""
+    from core.arm32_mirror import sltx_body_cap     # lazy: sys.path is set up above
+    return sltx_body_cap(cfg)
+
+
 def _load_build_arm32_lk():
     spec = importlib.util.spec_from_file_location(
         "_lk_forge_build_arm32_lk",
@@ -261,6 +267,9 @@ def _build_clang_arm32_sltx(cfg: Arm32MirrorConfig) -> bytes:
             work_part=cfg.slot_part,
             policy_off=cfg.policy_off,
             expdb_ring_off=cfg.expdb_ring_off,
+            # the SLTX body is 65,584 B today, i.e. above the 64 KiB default; the window
+            # itself is 0x20000 ([layout].sltx_off..sltx_max_end), so forward the real cap
+            max_body=_y7s_cap(cfg),
         )
         return pkg
 
@@ -1076,7 +1085,7 @@ def _run_unicorn_suite(
         uc.mem_write(ARGS_VA + 0x300, arg + b"\x00")
         return _call_arm(uc, cfg.mirror_va + MIRROR_ENTRY_OEM_STG1, ARGS_VA + 0x300, dl_va, dl_sz)
 
-    assert verify_slot_package(sltx_pkg)["valid"]
+    assert verify_slot_package(sltx_pkg, max_body=_y7s_cap(cfg))["valid"]
     body_len = struct.unpack_from("<I", sltx_pkg, 0x0C)[0]
 
     # Positive: `oem stg1 slot` verifies staged SLTX, flashes lk@sltx_off, hot-reloads + syncs cache
@@ -1543,7 +1552,13 @@ def _run_unicorn_suite(
         mu_ac, st_ac = _new_emu(forged_slot, use_real_fb_register=is_real_stock, lk2_bytes=bytes(bad_amba))
         assert _run_hook_site(mu_ac) == 0x1337
         assert st_ac["infos"] == ["SLTX-C:EARLY_INIT", "SLTX-C:LOGO_OK"], st_ac["infos"]
-        assert struct.unpack_from("<I", bytes(mu_ac.mem_read(cfg.slot_ext_va + 0x18, 4)), 0)[0] == 2
+        # The ambient core records a STAGE CODE on failure (0x22..0x29: hook / bio_open /
+        # header read / magic-version-len / memalign / body read / CRC / directory), not the
+        # bare 2 this test used to expect. A corrupted body byte must land in that range
+        # (CRC stage = 0x28) and the UI must fall back to Classic ABL.
+        _st = struct.unpack_from("<I", bytes(mu_ac.mem_read(cfg.slot_ext_va + 0x18, 4)), 0)[0]
+        assert 0x22 <= _st <= 0x29, f"asset_state={_st:#x} is not a failure stage code"
+        assert st_ac["infos"] == ["SLTX-C:EARLY_INIT", "SLTX-C:LOGO_OK"], st_ac["infos"]
 
         # 9c. Negative: POLICY_FLAG_UI_CLASSIC forces Classic ABL even with valid AMBA v2 in lk2@0
         classic_slot = bytearray(forged_slot)
@@ -2277,7 +2292,7 @@ def main(argv: list[str] | None = None) -> int:
     # 1. Self-contained synthetic ARM32 Unicorn verification (always runs in CI)
     synth_stock = _make_synthetic_stock(cfg, prof)
     ks_sltx = _build_keystone_arm32_sltx(cfg)
-    assert verify_slot_package(ks_sltx)["valid"]
+    assert verify_slot_package(ks_sltx, max_body=_y7s_cap(cfg))["valid"]
 
     synth_safe, decl_safe, _ = build_arm32_lk_image(
         synth_stock, prof, sltx_pkg=None, policy_flags=0, verify_sha256=False
