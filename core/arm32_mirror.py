@@ -3346,6 +3346,9 @@ disp_fail:
     @ Red-line guard: refuses fallback (lk2) + preloader* writes when the matching
     @ POLICY RO bit is set, and ALWAYS when ui.policy_flags == 0 (fail-closed).
     @ =========================================================================
+    .balign 4
+wgd_anchor:
+    .word 0x21444757              @ "WGD!" anchor for the offline write-guard emu
 fn_write_guard:
     push    {{r4, r5, r6, lr}}
     mov     r4, r0
@@ -5104,6 +5107,11 @@ str_dev_soc:
         selfdraw_entries["console_ctx"] = cfg.console_ctx_va
     padded = code + b"\x00" * (cfg.mirror_size - len(code))
     fetch_meta: dict[str, Any] = {"enabled": bool(cfg.fetch)}
+    # anchors are searched unconditionally: the guard / panic paths exist even when
+    # `fetch` is disabled, and the offline emus need their addresses.
+    for _name, _pat, _key in (("WGD!", b"WGD!", "write_guard_va"),):
+        _off = code.find(_pat)
+        fetch_meta[_key] = mva + _off + 4 if _off >= 0 else 0
     if cfg.fetch:
         anchor_off = code.find(b"FTCH")
         fetch_meta["anchor_offset"] = anchor_off
@@ -5111,6 +5119,8 @@ str_dev_soc:
         lkr_off = code.find(b"RKL!")           # oem lkr probe anchor ("RKL!")
         fetch_meta["lkr_anchor_offset"] = lkr_off
         fetch_meta["lkr_handler_va"] = mva + lkr_off + 4 if lkr_off >= 0 else 0
+        wgd_off = code.find(b"WGD!")           # write-guard anchor
+        fetch_meta["write_guard_va"] = mva + wgd_off + 4 if wgd_off >= 0 else 0
         bpb_off = code.find(b"!BPB")           # boot-probe anchor
         fetch_meta["bootprobe_anchor_offset"] = bpb_off
         fetch_meta["bootprobe_va"] = mva + bpb_off + 4 if bpb_off >= 0 else 0

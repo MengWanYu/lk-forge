@@ -188,3 +188,16 @@
   - 闸门：`diff_gate` PASS（outside=0 stale=0，SELFCHECK TRUE-RED）。
 - **v26（实验线，勿日常用）**：`lk-baked-v26.img` sha `a413d8c2…`，含 fetch/lkr/boot-probe，闸门三条全绿，但带运行时存储 I/O。
 - 纪律：日常/保底用 v3；要看菜单用 v28；实验线 v26 只在明确需要 fetch 时用。
+
+## P-14（2027-01-03）L0 写保护离线验证完成 + v28 新 sha
+
+- **`out/mt6797/emu_guard.py`（新）**：跑真实镜像字节的 `fn_write_guard`，10 条用例 + 1 条 TRUE-RED，全 PASS：
+  - `lk2` + bit8 ⇒ 1（拒）；`lk2` + bit8=0 ⇒ 0（放行）；
+  - `preloader` / `preloader_ab` + bit9 ⇒ 2（拒）；bit9=0 ⇒ 0（放行）；
+  - `lk` / `boot` ⇒ 0（放行）；
+  - **flags=0 ⇒ 3（fail-closed）**，`lk2` 与 `preloader` 都拒；
+  - TRUE-RED：把镜区里的 `preloader` 前缀改一个字节 ⇒ 该用例变 0（放行）⇒ 检查能抓到坏产物。
+- 途中修的两处**是测试自身的错**（不是产品）：用例漏了 bit9；前缀字符串搜到 stock 区的同名串（应只在镜区搜）。
+- v28 重新构建（加了 `WGD!` 锚，供 emu 定位）：sha256
+  `d2879cbd75562d2cd5f721819e324b9235811df8d8c627b895320ba8caf561c4`；`diff_gate` PASS + SELFCHECK TRUE-RED。
+- 已知：v28 仍是“零运行时存储 I/O”的菜单件（`FTCH`/`RKL!`/`!BPB` 均无）。

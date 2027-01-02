@@ -19,7 +19,7 @@
 |---|---|---|---|---|---|
 | L0 | 双区装载器（mirror + SLTX） | ✔ | ✔ 已装槽包 65,596 B | 真机（菜单出图）+ 离线（diff_gate） | 保持 |
 | L0 | 强制 fastboot 门（永不撤） | ✔ | ✔ `0x2A6E4` 未改动 | 真机（每次都能停在 fb） | 保持，禁改 |
-| L0 | fallback 写保护 `CAP_WRITE_GUARD` | ✔ | 代码在（`fn_write_guard`），本机未单测 | 离线 | 加一条负控制：对 `lk2`/`preloader` 的写必须被拒 |
+| L0 | fallback 写保护 `CAP_WRITE_GUARD` | ✔ | **离线 PASS**（10 条用例 + TRUE-RED）：`lk2` 拒(1)、`preloader*` 拒(2)、flags=0 全拒(3)、`lk`/`boot` 放行 | 离线（`out/mt6797/emu_guard.py`） | 真机一次 `fastboot flash lk2` 应被拒（可选） |
 | L0 | POLICY 32 B 开关页（CRC） | ✔ | ✔ flags=0x01 生效 | 真机（`oem lkamb` 读到 asset_state）+ 离线 | 保持 |
 | L1 | `oem stg1` 热装 | ✔ | ✔ `oem stg1 remote/assets/policy` 可用 | 真机 | 保持 |
 | L1 | 严格 `fetch:`（`0x` 解析 + DATA 分块） | ✔ | **本机不可用**（运行时读盘必挂 UDC） | 真机 ×5 失败 | 改成 **boot 期采样**（`lkf-p0` 已通）或明确禁用；PR 里写清裁剪理由 |
