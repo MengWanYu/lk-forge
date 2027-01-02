@@ -135,3 +135,15 @@
 - **设备现状**：v20 的第二次调用已把 USB 打死，`getvar` 无响应 ⇒ **需要断电**。
 - **上电后**：刷 `out/mt6797/lk-baked-v21.img` → `oem lkr 0x2a6e4 0x10` **连续三次**，
   三次都应回 `80465448444ff40041...`（实际 `804654484ff40041c4f20001e5587844`）且设备不掉线。
+
+## P-10（2027-01-03）决定性一步：身份验证改走 RAM，不再让 LK 读盘
+
+- **用户质疑成立**：eMMC 不是借口——同一颗 eMMC 在 Android 侧 `dd` 是 11 MB/s、`fastboot flash` 也多次 OKAY。
+  错在**我用 LK 的路径做验证**：命令处理里做分块读、每次失败都吃一个驱动超时（~4.2 s），
+  而 stock `fastboot_tx` 在出错时把 `[0x46088F04]` 锁成 3 ⇒ **一次失败=整段会话报废=必须断电**。这是我的设计错误。
+- **v22 改法**：镜像里用 `fastboot_publish` 发布 `lkf-ver` = `[mirror].build_tag`（RAM 字符串，**零存储 I/O**）。
+  以后"刷进去的是哪一版"只要一条 `getvar lkf-ver`；`fetch` / `oem lkr` 在本机**停用**（代码留仓，别处仍可用）。
+- **实测（离线）**：v22 `emu_fetch` PASS、`emu_lkr` PASS（7 负控制零读）、`diff_gate` PASS（SELFCHECK TRUE-RED）；
+  镜像内确认含 `lkf-ver` 与 `lkf-v22` 字符串。
+- **v22 sha256**：`5f58d59a3109993363b0834b61eec6ad1affdbdd773aa8f8ceb96e818f15d9a1`
+- **上机后判据**：`getvar lkf-ver` 应回 `lkf-v22`（不读存储、不可能 wedge）。刷写与分区 dump 一律走用户工具或 Android `dd`。

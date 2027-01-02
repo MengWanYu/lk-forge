@@ -275,6 +275,7 @@ class Arm32MirrorConfig:
     probe_gpio: bool = False
     # MENU3: record (gpio<<16 | choice) into our POLICY page so a mtkclient readback shows it.
     menu_record: bool = False
+    build_tag: str = ""           # [mirror] build_tag: published as lkf-ver (RAM-only identity)
     fetch: bool = False          # [mirror].fetch: fastboot `fetch:` partition readback
     menu_reset_arg: int = -1    # Start -> mtk_arch_reset(arg); -1 = not declared (refuses to build)
     menu_cmd_continue_bin: int = -1   # Start's primary entry (bin offset), menu-only
@@ -496,6 +497,13 @@ class Arm32MirrorConfig:
             fetch_enabled_cfg = fe_raw.strip().lower() in ("true", "1", "yes", "on")
         else:
             raise Arm32MirrorConfigError(f"invalid [mirror].fetch {fe_raw!r} (want a boolean)")
+        tag_raw = mir.get("build_tag", "")
+        build_tag = str(tag_raw).strip()
+        if len(build_tag) > 24:
+            raise Arm32MirrorConfigError("invalid [mirror].build_tag (max 24 chars)")
+        if any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" for c in build_tag):
+            raise Arm32MirrorConfigError("invalid [mirror].build_tag (alnum . _ - only)")
+
         rec_raw = mir.get("menu_record", False)
         if isinstance(rec_raw, bool):
             menu_record = rec_raw
@@ -816,6 +824,7 @@ class Arm32MirrorConfig:
             menu_timeout_s=menu_timeout_s,
             probe_gpio=probe_gpio,
             menu_record=menu_record,
+            build_tag=build_tag,
             fetch=fetch_enabled_cfg,
             menu_reset_arg=menu_reset_arg,
             key_code_vol_up=key_codes["key_code_vol_up"],
@@ -2050,6 +2059,10 @@ str_ff_mfs_name:
     .asciz "max-fetch-size"
 str_ff_mfs_value:
     .asciz "0x8000"
+str_ff_ver_name:
+    .asciz "lkf-ver"
+str_ff_ver_value:
+    .asciz "%(ver_tag)s"
 str_lkr_cmd:
     .asciz "oem lkr"
 """
@@ -2497,6 +2510,7 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
         fetch_asm = _FETCH_ASM_TMPL % {
             "m_scratch": _ld32("r12", cfg.guard_scratch_va),
             "m_hdr": _ld32("r12", hdr_va),
+            "ver_tag": (cfg.build_tag or "unset"),
             "m_lkrbuf": _ld32("r12", mva + FF_LKR_BUF),
             "m_lkrout": _ld32("r12", mva + FF_LKR_OUT),
             "m_info": _ld32("r12", cfg.funcs["fastboot_info"]),
@@ -2556,6 +2570,14 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
     mov     r3, #0
     ldr     ip, lit_fb_register
     blx     ip
+    @ fastboot_publish("lkf-ver", "<build_tag>") -- RAM-only identity, zero storage I/O.
+    @   This unit's LK-side storage path wedges the fastboot thread on failure and then
+    @   needs a power cycle, so "which image is running" must be answerable without any
+    @   partition read.
+    ldr     r0, lit_ver_name
+    ldr     r1, lit_ver_value
+    ldr     ip, lit_ff_pub
+    blx     ip
     @ fastboot_register("oem lkr", fn_cmd_lkr, 1, 0) -- bounded read-only probe
     ldr     r0, lit_lkr_cmd_name
     ldr     r1, lit_lkr_handler
@@ -2592,6 +2614,8 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
             "lit_lkg_handler:     .word fn_probe_store\n"
             "lit_lkh_cmd_name:    .word str_lkh_cmd\n"
             "lit_lkh_handler:     .word fn_probe_store_ok\n"
+            "lit_ver_name:        .word str_ff_ver_name\n"
+            "lit_ver_value:       .word str_ff_ver_value\n"
             "lit_lkr_cmd_name:    .word str_lkr_cmd\n"
             "lit_lkr_handler:     .word fn_cmd_lkr\n"
             "lit_lkamb_cmd_name:  .word str_lkamb_cmd\n"
