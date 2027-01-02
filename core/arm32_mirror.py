@@ -256,6 +256,17 @@ class Arm32MirrorConfig:
     banner: bool = False
     banner_product: str = ""    # on-screen product name (from `getvar product`, profile-declared)
     image_sha256: str = ""      # stock base sha256 from [image].sha256 (first 12 hex shown)
+    # Menu (`[mirror] menu = true`, needs banner = true): three-item text menu with a bounded
+    # timeout. Default false, and when false nothing at all is emitted -> byte-identical image.
+    menu: bool = False
+    menu_timeout_s: int = 0     # auto-select Start after this many ticks-seconds
+    # PROBE-20270102-GPIO: draw the raw GPIO word once (no loop, no key logic, no stock call).
+    probe_gpio: bool = False
+    # MENU3: record (gpio<<16 | choice) into our POLICY page so a mtkclient readback shows it.
+    menu_record: bool = False
+    menu_reset_arg: int = -1    # Start -> mtk_arch_reset(arg); -1 = not declared (refuses to build)
+    menu_cmd_continue_bin: int = -1   # Start's primary entry (bin offset), menu-only
+    menu_set_recovery_bin: int = -1   # fallback: clear the recovery flag (bin offset), menu-only
 
     @property
     def console_ctx_va(self) -> int:
@@ -326,6 +337,7 @@ class Arm32MirrorConfig:
             raise Arm32MirrorConfigError(f"invalid [image].alias_base: {alias_base!r}")
         image_sha256 = str(img.get("sha256", "")).strip().lower()
 
+        partition_size_guard = int((prof.get("layout") or {}).get("partition_size", 0x100000))
         # ---- [mirror] console / log_buf declaration (fail closed: no silent defaults on typo) --
         mir_raw = prof.get("mirror")
         if mir_raw is None:
@@ -349,6 +361,15 @@ class Arm32MirrorConfig:
                 raise Arm32MirrorConfigError(
                     f"[mirror].{bad_key} must be declared as a [[sym]] address, not inside [mirror]"
                 )
+        probe_raw = mir.get("probe_gpio", False)
+        if isinstance(probe_raw, bool):
+            probe_gpio = probe_raw
+        elif isinstance(probe_raw, str) and probe_raw.strip().lower() in (
+            "true", "false", "1", "0", "yes", "no", "on", "off",
+        ):
+            probe_gpio = probe_raw.strip().lower() in ("true", "1", "yes", "on")
+        else:
+            raise Arm32MirrorConfigError(f"invalid [mirror].probe_gpio {probe_raw!r} (want a boolean)")
         selfdraw_scalar_keys = ("stride_px", "format", "width", "height")
         fb_va_ptr = 0
         fb_stride_px = 0
@@ -421,6 +442,106 @@ class Arm32MirrorConfig:
         # NOTE: banner_product is deliberately allowed while banner = false so that flipping the
         # single `banner` key is enough to reproduce the previous (banner-less) image byte for byte.
         # It is inert data (a display string), never a coordinate or a size.
+
+        if probe_gpio:
+            if not banner:
+                raise Arm32MirrorConfigError(
+                    "[mirror].probe_gpio = true requires [mirror].banner = true "
+                    "(the line is drawn under the banner)"
+                )
+            if console_mode != "selfdraw":
+                raise Arm32MirrorConfigError(
+                    "[mirror].probe_gpio = true requires console = 'selfdraw'"
+                )
+
+        # ---- [mirror] menu (default off; off emits nothing at all) ----------------------------
+        menu_raw = mir.get("menu", False)
+        if isinstance(menu_raw, bool):
+            menu = menu_raw
+        elif isinstance(menu_raw, str) and menu_raw.strip().lower() in (
+            "true", "false", "1", "0", "yes", "no", "on", "off",
+        ):
+            menu = menu_raw.strip().lower() in ("true", "1", "yes", "on")
+        else:
+            raise Arm32MirrorConfigError(f"invalid [mirror].menu {menu_raw!r} (want a boolean)")
+        menu_timeout_s = 0
+        if "menu_timeout_s" in mir:
+            try:
+                menu_timeout_s = int(mir["menu_timeout_s"])
+            except (TypeError, ValueError) as exc:
+                raise Arm32MirrorConfigError(f"invalid [mirror].menu_timeout_s: {exc}") from exc
+        rec_raw = mir.get("menu_record", False)
+        if isinstance(rec_raw, bool):
+            menu_record = rec_raw
+        elif isinstance(rec_raw, str) and rec_raw.strip().lower() in (
+            "true", "false", "1", "0", "yes", "no", "on", "off",
+        ):
+            menu_record = rec_raw.strip().lower() in ("true", "1", "yes", "on")
+        else:
+            raise Arm32MirrorConfigError(f"invalid [mirror].menu_record {rec_raw!r} (want a boolean)")
+        menu_reset_arg = -1
+        menu_cmd_continue_bin = -1
+        menu_set_recovery_bin = -1
+        for key in ("menu_cmd_continue_bin", "menu_set_recovery_bin"):
+            if key in mir:
+                try:
+                    val = int(mir[key])
+                except (TypeError, ValueError) as exc:
+                    raise Arm32MirrorConfigError(f"invalid [mirror].{key}: {exc}") from exc
+                if key == "menu_cmd_continue_bin":
+                    menu_cmd_continue_bin = val
+                else:
+                    menu_set_recovery_bin = val
+        if "menu_reset_arg" in mir:
+            try:
+                menu_reset_arg = int(mir["menu_reset_arg"])
+            except (TypeError, ValueError) as exc:
+                raise Arm32MirrorConfigError(f"invalid [mirror].menu_reset_arg: {exc}") from exc
+        if menu:
+            if not banner:
+                raise Arm32MirrorConfigError(
+                    "[mirror].menu = true requires [mirror].banner = true "
+                    "(the menu is drawn under the banner header and needs its console output)"
+                )
+            if probe_gpio:
+                raise Arm32MirrorConfigError(
+                    "[mirror].menu and [mirror].probe_gpio both use the first row under the banner; "
+                    "enable one at a time"
+                )
+            if not (1 <= menu_timeout_s <= 300):
+                raise Arm32MirrorConfigError(
+                    f"[mirror].menu = true requires menu_timeout_s in [1, 300], got {menu_timeout_s}"
+                )
+            # Start = clear the "boot to fastboot" flag, then reset the SoC. The reset argument
+            # selects the WDT_MODE bits (mtk_arch_reset: r0==0 -> |4, r0!=0 -> |0x14). Stock passes 1
+            # on every reboot path (0x4602BC96 fastboot reboot / 0x4602BCB4 reboot-bootloader /
+            # 0x4602B9AC oem reboot-recovery) and 0 only on power-off (0x460001C0). It stays a
+            # DECLARED value: without it the build is refused instead of guessing.
+            if menu_record and not menu:
+                raise Arm32MirrorConfigError(
+                    "[mirror].menu_record = true requires [mirror].menu = true"
+                )
+            if menu_cmd_continue_bin <= 0:
+                raise Arm32MirrorConfigError(
+                    "[mirror].menu = true requires [mirror].menu_cmd_continue_bin "
+                    "(Start's primary entry = stock cmd_continue, lk-re sec 11)"
+                )
+            if menu_set_recovery_bin <= 0:
+                raise Arm32MirrorConfigError(
+                    "[mirror].menu = true requires [mirror].menu_set_recovery_bin "
+                    "(the fallback clears the recovery flag before resetting)"
+                )
+            for key in ("menu_cmd_continue_bin", "menu_set_recovery_bin"):
+                val = menu_cmd_continue_bin if key == "menu_cmd_continue_bin" else menu_set_recovery_bin
+                if val >= partition_size_guard:
+                    raise Arm32MirrorConfigError(
+                        f"[mirror].{key} 0x{val:x} is outside the stock payload"
+                    )
+            if menu_reset_arg not in (0, 1):
+                raise Arm32MirrorConfigError(
+                    "[mirror].menu = true requires an explicit [mirror].menu_reset_arg (0 or 1); "
+                    "stock passes 1 on every reboot path, see the FIX report"
+                )
 
         req_func_syms, req_data_syms = required_symbol_sets(console_mode, log_buf_mode)
 
@@ -641,6 +762,13 @@ class Arm32MirrorConfig:
             banner=banner,
             banner_product=banner_product,
             image_sha256=image_sha256,
+            menu=menu,
+            menu_timeout_s=menu_timeout_s,
+            probe_gpio=probe_gpio,
+            menu_record=menu_record,
+            menu_reset_arg=menu_reset_arg,
+            menu_cmd_continue_bin=menu_cmd_continue_bin,
+            menu_set_recovery_bin=menu_set_recovery_bin,
         )
 
 
@@ -684,6 +812,55 @@ def encode_thumb2_blx(pc_va: int, target_arm_va: int) -> bytes:
     hw1 = 0xF000 | (s << 10) | imm10h
     hw2 = 0xC000 | (j1 << 13) | (j2 << 11) | (imm10l << 1)
     return struct.pack("<HH", hw1, hw2)
+
+
+def scan_arm_indirect_calls(code: bytes, base_va: int) -> list[tuple[int, int]]:
+    """Return [(site_va, target_va)] for every `ldr ip,[pc,#imm]` + `blx ip` pair.
+
+    All stock calls in the mirror go through a literal + `blx ip`, so this is the exact set of
+    addresses the mirror can branch to. It is checked against a forbidden list (boot_linux /
+    0x2A31C / 0x28C70 - the call sites that hang, see FIX-20270102-MENU-HANG) and, optionally,
+    against the profile-declared symbol VAs.
+    """
+    out: list[tuple[int, int]] = []
+    for off in range(0, len(code) - 7, 4):
+        (w1,) = struct.unpack_from("<I", code, off)
+        (w2,) = struct.unpack_from("<I", code, off + 4)
+        if (w1 & 0xFFFFF000) != 0xE59FC000 or w2 != 0xE12FFF3C:     # ldr ip,[pc,#imm] ; blx ip
+            continue
+        imm = w1 & 0xFFF
+        if not (w1 >> 23) & 1:
+            imm = -imm
+        lit_va = base_va + off + 8 + imm
+        lit_off = lit_va - base_va
+        if 0 <= lit_off <= len(code) - 4:
+            (target,) = struct.unpack_from("<I", code, lit_off)
+            out.append((base_va + off, target))
+    return out
+
+
+def scan_arm_branch_targets(code: bytes, base_va: int) -> dict[int, int]:
+    """Return {target_va: instruction_va} for every A32 `BL` / `BLX(imm)` in `code`.
+
+    Used as a structural guard: the mirror must not branch into stock `boot_linux_from_storage`
+    from the fastboot hook (that call site has no boot args / DTB - see FIX-20270102-MENU-HANG).
+    """
+    out: dict[int, int] = {}
+    for off in range(0, len(code) - 3, 4):
+        (word,) = struct.unpack_from("<I", code, off)
+        pc = base_va + off
+        if (word & 0xFF000000) == 0xEB000000:          # BL<c> with cond=1110
+            imm = word & 0xFFFFFF
+            if imm & 0x800000:
+                imm -= 1 << 24
+            out[pc + 8 + (imm << 2)] = pc
+        elif (word & 0xFE000000) == 0xFA000000:        # BLX(imm) with cond=1111
+            imm = word & 0xFFFFFF
+            if imm & 0x800000:
+                imm -= 1 << 24
+            h = (word >> 24) & 1
+            out[pc + 8 + (imm << 2) + (h << 1)] = pc
+    return out
 
 
 def _asm_bytes(asm: str, base_va: int, *, thumb: bool = False) -> bytes:
@@ -1118,9 +1295,110 @@ def _selfdraw_vtable_asm(cfg: Arm32MirrorConfig) -> str:
 
 
 
+def _selfdraw_probe_asm(cfg: Arm32MirrorConfig) -> str:
+    """Render the one-shot GPIO probe line for `[mirror] probe_gpio = true`."""
+    if not cfg.probe_gpio:
+        return ""
+    if not cfg.banner or cfg.console_mode != "selfdraw":
+        raise RuntimeError("probe_gpio requires banner + selfdraw (config validation must have caught this)")
+    raw = PROBE_GPIO_PREFIX.encode("ascii") + b"\x00"
+    raw += b"\x00" * ((-len(raw)) & 3)
+    rows = [
+        "    .byte " + ", ".join(f"0x{b:02x}" for b in raw[n : n + 16])
+        for n in range(0, len(raw), 16)
+    ]
+    return _SELFDRAW_PROBE_ASM % {
+        "gpio": MENU_GPIO_VA,
+        "origin_x": PROBE_ORIGIN_X,
+        "origin_y": PROBE_ORIGIN_Y,
+        "prefix_bytes": "\n".join(rows),
+    }
+
+
 BANNER_TAG_PLACEHOLDER = "0" * 12   # replaced in place by the blob digest after assembly
 BANNER_ORIGIN_X = 64                  # text origin on the panel (panel 1200x1920, 8x16 glyphs)
 BANNER_ORIGIN_Y = 64
+
+# --- three-item text menu (`[mirror] menu = true`, requires banner = true) ---------------------
+MENU_ITEM_COUNT = 3
+MENU_ORIGIN_X = BANNER_ORIGIN_X
+MENU_ORIGIN_Y = BANNER_ORIGIN_Y + 5 * FONT_H + FONT_H   # one blank line below the banner block
+
+# PROBE-20270102-GPIO: draw "gpio 10010004 = 0xXXXX" once, under the banner.
+# One LDRH, no loop around it, no key decision, no new stock call (puts/putc are our own code,
+# whose only stock call is the already-proven arch_clean_cache_range cache flush).
+PROBE_GPIO_PREFIX = "gpio 10010004 = 0x"
+PROBE_ORIGIN_X = BANNER_ORIGIN_X
+PROBE_ORIGIN_Y = BANNER_ORIGIN_Y + 5 * FONT_H + FONT_H      # same row the menu would use
+
+_SELFDRAW_PROBE_ASM = r"""
+    @ =========================================================================
+    @ GPIO probe line (PROBE-20270102-GPIO): one read, then format as 0xXXXX
+    @ =========================================================================
+fn_console_probe_line:
+    push    {r4, r5, lr}
+    ldr     r4, lit_console_ctx_va
+    ldr     r0, lit_probe_org_x
+    str     r0, [r4, #0x10]            @ cur_x = origin
+    ldr     r0, lit_probe_org_y
+    str     r0, [r4, #0x14]            @ cur_y = one blank line below the banner
+    ldr     r0, lit_probe_gpio
+    ldrh    r5, [r0]                   @ the one and only GPIO read; value kept in a saved register
+    ldr     r0, lit_probe_prefix
+    bl      fn_console_puts
+    mov     r4, #12                    @ nibble shift: 12, 8, 4, 0 (most significant first)
+probe_digit:
+    mov     r0, r5, lsr r4
+    and     r0, r0, #0x0f
+    cmp     r0, #9
+    addgt   r0, r0, #0x37              @ 'A' - 10
+    addle   r0, r0, #0x30              @ '0'
+    bl      fn_console_putc
+    subs    r4, r4, #4
+    bpl     probe_digit
+    pop     {r4, r5, pc}
+
+    .balign 4
+lit_probe_gpio:      .word 0x%(gpio)08x
+lit_probe_org_x:     .word %(origin_x)d
+lit_probe_org_y:     .word %(origin_y)d
+lit_probe_prefix:    .word str_probe_prefix
+
+    .balign 4
+str_probe_prefix:
+%(prefix_bytes)s
+"""
+
+
+# --- THREE-ITEM MENU, v2 (FIX-20270102-MENU-HANG) ----------------------------------------------
+# v1 called stock from inside the poll loop (current_time / thread_sleep / mtk_detect_key->dprintf)
+# and hung on the real device (watchdog reset loop). v2 keeps the loop 100% self-contained:
+#   * keys are read straight from the GPIO input word (no stock call, no dprintf),
+#   * the timeout is a pure instruction count (no clock at all),
+#   * nothing sleeps, nothing prints, nothing is called until the final action.
+MENU_GPIO_VA = 0x10010004      # mtk_detect_key's GPIO input word; bit0 = VolUp, bit9 = VolDn
+MENU_KEY_VOL_UP_BIT = 0        # coords-re sec 10.2 (active low: bit == 0 means pressed)
+MENU_KEY_VOL_DN_BIT = 9
+# One round = one GPIO sample + one dog kick + one fixed busy wait. The wait is a pure instruction
+# count (no clock, no sleep): MENU_ROUND_DELAY_LOOPS iterations of `subs/bne`.
+#   ~1 ms per round at ~1.5 GHz with ~3 cycles per iteration => ~500k iterations.
+# The hard cap is therefore `menu_timeout_s` x 1000 rounds (20 s -> 20000 rounds). A wrong clock
+# estimate only scales the wall-clock timeout; it can never make the loop unbounded.
+MENU_ROUND_DELAY_LOOPS = 500_000
+MENU_ROUNDS_PER_SEC = 1000
+MENU_ACT_START = 0
+MENU_ACT_FASTBOOT = 1
+MENU_ACT_POWEROFF = 2
+# Boot entries the menu must NEVER call from this hook (lk-re sec 11): boot_linux_fdt / the bare
+# dispatcher / boot_linux_from_storage all need the boot args + cmdline + FDT that only
+# `cmd_continue` prepares (calling them directly ends in "decompress kernel image fail!!!" -> B .).
+MENU_FORBIDDEN_BINS = (0x28C70, 0x2A31C, 0x2A32C)
+MENU_WDT_RESTART_OFF = 0x08     # TOPRGU: write 0x1971 to restart the watchdog
+MENU_WDT_RESTART_KEY = 0x1971
+# Where the last GPIO sample + the final choice are recorded inside our POLICY page: the 8-byte
+# reserved field at +0x14 = {u32 gpio (zero-extended raw word), u32 choice (0/1/2)}; the page
+# CRC32 (over the first 28 B) is recomputed, so the next boot's loader still accepts the page.
+MENU_RECORD_OFFSET = 20
 
 
 def banner_text_lines(cfg: Arm32MirrorConfig) -> list[str]:
@@ -1164,7 +1442,7 @@ bn_line:
     add     r6, r6, #%(line_h)d
     b       bn_line
 bn_done:
-    pop     {r4, r5, r6, pc}
+%(probe_line_call)s    pop     {r4, r5, r6, pc}
 
     .balign 4
 lit_banner_tbl:      .word banner_tbl
@@ -1203,6 +1481,8 @@ def _selfdraw_banner_asm(cfg: Arm32MirrorConfig) -> str:
         "line_h": FONT_H,
         "banner_strings": "\n".join(strings),
         "banner_table": "\n".join(table),
+        # PROBE-20270102-GPIO: one extra call at the end of the banner, nothing else
+        "probe_line_call": "    bl      fn_console_probe_line\n" if cfg.probe_gpio else "",
     }
 
 
@@ -1212,6 +1492,312 @@ _SELFDRAW_BANNER_HOOK_CALL = (
     "    pop     {r0, r1, r2, r3}\n"
 )
 
+
+# ---------------------------------------------------------------------------------------------
+# Three-item text menu (`[mirror] menu = true`), v3
+#
+# Drawn under the banner, before stock fastboot_init is called. Returns in r0:
+#   0 = Start    -> hook calls stock cmd_continue (treated as noreturn: it stops USB, then the
+#                   real boot dispatcher which loads boot.img + builds cmdline + maps FDT).
+#                   If it ever returns, the fallback clears both boot flags and resets:
+#                   set_clr_fastboot_mode(0) -> set_recovery_mode(0) -> mtk_arch_reset(arg)
+#   1 = Fastboot -> hook falls through to stock fastboot_init (today's behaviour)
+#   2 = Poweroff -> hook calls stock mt_power_off (never returns in practice)
+#
+# Keys (coords-re sec 10.2, active low): GPIO 0x10010004 bit0 = Volume Up (move up),
+# bit9 = Volume Down (confirm). The PMIC power key is NOT used. The poll loop is fully
+# self-contained: one LDRH per round + edge detection against the previous round's bitmap
+# (the FIRST sample is the baseline: a key already down at menu start, or a stuck-low bit,
+# can never phantom-trigger) + one watchdog kick + one fixed busy wait. No stock call at all.
+#
+# Termination is a hard round cap: menu_timeout_s x MENU_ROUNDS_PER_SEC rounds (20 s -> 20000),
+# so a wrong clock estimate only scales the wall-clock timeout; the loop is never unbounded.
+# Fail-closed path straight to Start: framebuffer not ready (stack stays balanced there).
+# On exit the last GPIO word + the choice are recorded into the POLICY page's 8-B reserved
+# field (`[mirror] menu_record`), so a dead screen never hides what the keys really read.
+# ---------------------------------------------------------------------------------------------
+_SELFDRAW_MENU_ASM = r"""
+    @ =========================================================================
+    @ Three-item text menu v2 (`[mirror] menu = true`) -- FIX-20270102-MENU-HANG
+    @ Everything in the poll loop is our own code:
+    @   keys   : one LDRH from the GPIO input word (no stock call, no dprintf)
+    @   timeout: a pure instruction count (no clock, no sleep)
+    @   dog    : one STR to TOPRGU WDT_RESTART per tick (the loop is bounded, so this
+    @            cannot mask a hang -- the counter is the hard exit)
+    @ Returns r0 = 0 Start / 1 Fastboot / 2 Poweroff.
+    @ Keys follow the stock boot menu (coords-re sec 10.2/sec 10.4): Vol Up moves the cursor,
+    @ Vol Down confirms. Both are plain GPIO bits -- the PMIC power key is NOT used.
+    @ =========================================================================
+fn_console_menu:                       @ -> r0 = 0 Start / 1 Fastboot / 2 Poweroff
+    push    {r4, r5, r6, r7, r8, r9, r10, r11, lr}
+    sub     sp, sp, #8                 @ [sp+0] = raw GPIO word of the last round; pushed on
+    mov     r0, #0xffff                @ EVERY exit path (cm_return pops it unconditionally)
+    str     r0, [sp, #0]
+    mvn     r10, #0                    @ previous-pressed sentinel: the FIRST sample is the
+    @                                  @ baseline, so a key held at menu start (or a stuck-low
+    @                                  @ GPIO bit) produces NO phantom edge and can never
+    @                                  @ phantom-confirm; a held key acts at most once per press.
+    ldr     r4, lit_console_ctx_va
+    bl      fn_console_probe           @ r0 = fb base (0 = not ready), r4 = ctx
+    cmp     r0, #0
+    beq     cm_start                   @ no framebuffer -> no menu -> Start (stack stays balanced)
+    mov     r9, #0                     @ selected index
+    mov     r0, r9                     @ draw(selected) -- r0 was the fb base before
+    bl      fn_console_menu_draw
+    mov     r8, #0                     @ round counter
+cm_poll:
+    add     r8, r8, #1
+    ldr     r0, lit_menu_max_rounds
+    cmp     r8, r0
+    bhi     cm_start                   @ hard exit: bounded even if a key is stuck
+    ldr     r0, lit_menu_wdt_base      @ restart the watchdog for this tick
+    cmp     r0, #0
+    beq     cm_keys
+    movw    r1, #0x1971
+    str     r1, [r0, #8]               @ TOPRGU WDT_RESTART
+cm_keys:
+    ldr     r5, lit_menu_gpio          @ 0x10010004: bit0 VolUp, bit9 VolDown, active low
+    ldrh    r6, [r5]
+    str     r6, [sp, #0]               @ remember this round's raw word (recorded at the end)
+    mvn     r7, r6                     @ 1 = pressed
+    and     r6, r7, #1                 @ bit0 -> VolUp pressed
+    mov     r0, r7, lsr #9             @ bit9 -> bit0
+    and     r0, r0, #1
+    orr     r7, r6, r0, lsl #1         @ r7 = {bit0: VolUp, bit1: VolDown}
+    mvn     r0, r10
+    and     r0, r0, r7                 @ r0 = pressed & ~previous  (rising edges only)
+    mov     r10, r7                    @ previous = this sample
+    tst     r0, #2                     @ VolDown edge -> confirm (stock habit)
+    bne     cm_confirm
+    tst     r0, #1                     @ VolUp edge -> move up one item
+    beq     cm_delay
+    subs    r9, r9, #1
+    bpl     cm_redraw
+    mov     r9, #2                     @ wrap 0 -> last item
+cm_redraw:
+    mov     r0, r9                     @ draw(selected) -- r0 holds the edge bitmap here
+    bl      fn_console_menu_draw
+cm_delay:
+    ldr     r1, lit_menu_delay_loops   @ fixed-length busy wait: no call, no clock
+cm_delay_loop:
+    subs    r1, r1, #1
+    bne     cm_delay_loop
+    b       cm_poll
+cm_confirm:
+    mov     r0, r9
+    b       cm_return
+cm_start:
+    mov     r0, #0
+cm_return:
+    mov     r5, r0                     @ choice
+    ldr     r6, [sp, #0]               @ last sampled GPIO word
+    add     sp, sp, #8
+%(menu_record_code)s    mov     r0, r5                     @ r0 = choice AGAIN: the record block
+    @                                  @ clobbers r0 (partition_read/write results) and the
+    @                                  @ hook dispatches on r0 -- without this every exit
+    @                                  @ would misroute to the plain fastboot continue path.
+    ldr     r1, lit_menu_fg            @ restore the console colours
+    str     r1, [r4, #0x18]
+    ldr     r1, lit_menu_bg
+    str     r1, [r4, #0x1c]
+    pop     {r4, r5, r6, r7, r8, r9, r10, r11, pc}
+
+fn_console_menu_draw:                  @ r0 = selected index
+    push    {r4, r5, r6, r7, r8, lr}
+    ldr     r4, lit_console_ctx_va
+    mov     r5, r0
+    mov     r6, #0
+    ldr     r7, lit_menu_org_y
+    ldr     r8, lit_menu_tbl
+cm_draw_loop:
+    cmp     r6, #3
+    bge     cm_draw_done
+    ldr     r0, lit_menu_fg            @ the cursor glyph always uses the plain colours,
+    str     r0, [r4, #0x18]            @ otherwise a leftover reverse-video pair would paint
+    ldr     r0, lit_menu_bg            @ an 8x16 white block for the ' ' glyph
+    str     r0, [r4, #0x1c]
+    ldr     r0, lit_menu_org_x
+    sub     r0, r0, #16                @ cursor column, one glyph left of the text
+    str     r0, [r4, #0x10]
+    str     r7, [r4, #0x14]
+    mov     r0, #0x20                  @ ' '
+    cmp     r6, r5
+    moveq   r0, #0x3e                  @ '>'
+    bl      fn_console_putc
+    cmp     r6, r5
+    bne     cm_draw_plain
+    ldr     r0, lit_menu_bg            @ selected: reverse video (bg as fg)
+    str     r0, [r4, #0x18]
+    ldr     r0, lit_menu_fg
+    str     r0, [r4, #0x1c]
+    b       cm_draw_text
+cm_draw_plain:
+    ldr     r0, lit_menu_fg
+    str     r0, [r4, #0x18]
+    ldr     r0, lit_menu_bg
+    str     r0, [r4, #0x1c]
+cm_draw_text:
+    ldr     r0, lit_menu_org_x
+    str     r0, [r4, #0x10]
+    str     r7, [r4, #0x14]
+    ldr     r0, [r8], #4
+    bl      fn_console_puts
+    add     r7, r7, #16
+    add     r6, r6, #1
+    b       cm_draw_loop
+cm_draw_done:
+    ldr     r0, lit_menu_fg            @ restore the console colours
+    str     r0, [r4, #0x18]
+    ldr     r0, lit_menu_bg
+    str     r0, [r4, #0x1c]
+    pop     {r4, r5, r6, r7, r8, pc}
+
+    .balign 4
+lit_menu_gpio:        .word 0x%(gpio)08x
+lit_menu_wdt_base:    .word 0x%(wdt_base)08x
+lit_menu_max_rounds:  .word %(max_rounds)d
+lit_menu_delay_loops: .word 0x%(delay_loops)08x
+lit_menu_rec_part:    .word str_slot_part
+lit_menu_rec_scratch: .word 0x%(scratch_va)08x
+lit_menu_rec_policy:  .word 0x%(policy_off)08x
+lit_menu_org_x:       .word %(origin_x)d
+lit_menu_org_y:       .word %(origin_y)d
+lit_menu_tbl:         .word menu_tbl
+lit_menu_fg:          .word 0x%(fg)08x
+lit_menu_bg:          .word 0x%(bg)08x
+
+    .balign 4
+%(menu_strings)s
+    .balign 4
+menu_tbl:
+%(menu_table)s
+"""
+
+
+def menu_item_labels() -> list[str]:
+    """The three menu items, in index order == the action code fn_console_menu returns."""
+    return ["Start", "Fastboot", "Poweroff"]
+
+
+def menu_max_rounds(timeout_s: int) -> int:
+    """Hard round cap: `menu_timeout_s` x 1000, clamped so it is never unbounded.
+
+    The cap is what actually terminates the loop; the per-round busy wait only scales how long
+    that takes on the wall clock (see MENU_ROUND_DELAY_LOOPS).
+    """
+    return max(1, min(300_000, int(timeout_s) * MENU_ROUNDS_PER_SEC))
+
+
+_MENU_RECORD_CODE = """    @ --- record {u32 gpio, u32 choice} into our POLICY page (8-B reserved field @ +%(off)d) -------
+    @ read-modify-write, CRC32 recomputed; every failure is ignored and never blocks the boot
+    ldr     r0, lit_menu_rec_part
+    ldr     r1, lit_menu_rec_scratch
+    ldr     r2, lit_menu_rec_policy
+    mov     r3, #0
+    sub     sp, sp, #8
+    mov     r7, #32
+    str     r7, [sp, #0]
+    bl      adapter_bio_read
+    add     sp, sp, #8
+    cmp     r0, #32
+    blt     cm_rec_done                @ page unreadable -> do not touch it
+    ldr     r7, lit_menu_rec_scratch
+    str     r6, [r7, #%(off)d]         @ reserved[0] = raw GPIO word of the last round (u32)
+    str     r5, [r7, #%(off4)d]        @ reserved[1] = final choice (0 Start / 1 FB / 2 Poweroff)
+    mov     r0, r7
+    mov     r1, #28
+    bl      fn_crc32                   @ our own CRC32 (same one the POLICY loader uses)
+    str     r0, [r7, #28]
+    ldr     r0, lit_menu_rec_part
+    mov     r1, r7
+    ldr     r2, lit_menu_rec_policy
+    mov     r3, #0
+    sub     sp, sp, #8
+    mov     r7, #32
+    str     r7, [sp, #0]
+    bl      adapter_bio_write          @ red-line guarded; result intentionally ignored
+    add     sp, sp, #8
+cm_rec_done:
+"""
+
+
+def _menu_record_block(cfg: Arm32MirrorConfig) -> str:
+    """Render the POLICY-record block (empty unless `[mirror] menu_record = true`)."""
+    if not (cfg.menu and cfg.menu_record):
+        return ""
+    return _MENU_RECORD_CODE % {"off": MENU_RECORD_OFFSET, "off4": MENU_RECORD_OFFSET + 4}
+
+
+def _selfdraw_menu_asm(cfg: Arm32MirrorConfig) -> str:
+    """Render the menu function + its item strings for `[mirror] menu = true` (fail closed)."""
+    if not cfg.menu:
+        return ""
+    if not cfg.banner or cfg.console_mode != "selfdraw":
+        raise RuntimeError("menu requires banner + selfdraw (config validation must have caught this)")
+    if cfg.boot_linux_target_bin is None:
+        raise RuntimeError("menu requires hooks.boot_linux_target_bin")
+    strings: list[str] = []
+    table: list[str] = []
+    for idx, label in enumerate(menu_item_labels()):
+        raw = label.encode("ascii") + b"\x00"
+        raw += b"\x00" * ((-len(raw)) & 3)
+        rows = [
+            "    .byte " + ", ".join(f"0x{b:02x}" for b in raw[n : n + 16])
+            for n in range(0, len(raw), 16)
+        ]
+        strings.append(f"menu_item_{idx}:\n" + "\n".join(rows))
+        table.append(f"    .word menu_item_{idx}")
+    table.append("    .word 0")
+    return _SELFDRAW_MENU_ASM % {
+        "gpio": MENU_GPIO_VA,
+        "wdt_base": cfg.data.get("wdt_base", 0),
+        "max_rounds": menu_max_rounds(cfg.menu_timeout_s),
+        "delay_loops": MENU_ROUND_DELAY_LOOPS,
+        "scratch_va": cfg.scratch_va,
+        "policy_off": cfg.policy_off,
+        "menu_record_code": _menu_record_block(cfg),
+        "origin_x": MENU_ORIGIN_X,
+        "origin_y": MENU_ORIGIN_Y,
+        "fg": CONSOLE_COLOR_FG,
+        "bg": CONSOLE_COLOR_BG,
+        "menu_strings": "\n".join(strings),
+        "menu_table": "\n".join(table),
+    }
+
+
+_SELFDRAW_MENU_HOOK_CALL = (
+    "    push    {r0, r1, r2, r3, r12, lr}  @ save the stock fastboot_init args/ip/lr\n"
+    "    bl      fn_console_menu\n"
+    "    mov     r4, r0                      @ 0 Start / 1 Fastboot / 2 Poweroff\n"
+    "    pop     {r0, r1, r2, r3, r12, lr}\n"
+    "    cmp     r4, #0\n"
+    "    beq     menu_do_start\n"
+    "    cmp     r4, #2\n"
+    "    beq     menu_do_poweroff\n"
+    "    b       menu_do_continue\n"
+    "menu_do_start:\n"
+    "    mov     r0, #0\n"
+    "    mov     r1, #0\n"
+    "    mov     r2, #0\n"
+    "    mov     r3, #0\n"
+    "    ldr     ip, lit_menu_cmd_continue   @ stock cmd_continue: stops USB, waits, then the real\n"
+    "    blx     ip                          @ boot dispatcher (boot args + cmdline + FDT + jump)\n"
+    "    @ only reached when cmd_continue returns (it should not): clear both flags and reset\n"
+    "    mov     r0, #0\n"
+    "    ldr     ip, lit_menu_set_clr_fb\n"
+    "    blx     ip\n"
+    "    mov     r0, #0\n"
+    "    ldr     ip, lit_menu_set_recovery\n"
+    "    blx     ip\n"
+    "    ldr     r0, lit_menu_reset_arg\n"
+    "    ldr     ip, lit_menu_arch_reset\n"
+    "    blx     ip\n"
+    "    b       menu_do_continue            @ unreachable in practice; keeps the path well formed\n"
+    "menu_do_poweroff:\n"
+    "    ldr     ip, lit_menu_power_off\n"
+    "    blx     ip                          @ stock mt_power_off (does not return in practice)\n"
+    "menu_do_continue:\n"
+)
 
 def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
     """Build the 24 KiB ARM-mode Mirror Stage-0 image mapped at `cfg.mirror_va`.
@@ -1286,7 +1872,31 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
     console_vtable = _selfdraw_vtable_asm(cfg)
     banner_enabled = bool(cfg.banner)
     banner_asm = _selfdraw_banner_asm(cfg)
+    probe_asm = _selfdraw_probe_asm(cfg)
     banner_hook_call = _SELFDRAW_BANNER_HOOK_CALL if banner_enabled else ""
+    menu_enabled = bool(cfg.menu)
+    menu_asm = _selfdraw_menu_asm(cfg)
+    menu_hook_call = _SELFDRAW_MENU_HOOK_CALL if menu_enabled else ""
+    # The hook sits far from the menu block's own literal pool, so the two targets it needs live in
+    # the main pool (emitted only when the menu is on -> banner-only builds stay byte-identical).
+    menu_pool_extra = (
+        "lit_menu_cmd_continue:   .word 0x%08x\n"
+        "lit_menu_set_clr_fb:     .word 0x%08x\n"
+        "lit_menu_set_recovery:   .word 0x%08x\n"
+        "lit_menu_arch_reset:     .word 0x%08x\n"
+        "lit_menu_reset_arg:      .word %d\n"
+        "lit_menu_power_off:      .word 0x%08x\n"
+        % (
+            (cfg.alias_base + cfg.menu_cmd_continue_bin) | 1,
+            cfg.funcs["set_clr_fastboot_mode"],
+            (cfg.alias_base + cfg.menu_set_recovery_bin) | 1,
+            cfg.funcs["mtk_arch_reset"],
+            cfg.menu_reset_arg,
+            cfg.funcs["mt_power_off"],
+        )
+        if menu_enabled
+        else ""
+    )
     console_ctx_init_call = "    bl      fn_console_ctx_init\n" if selfdraw else ""
     if selfdraw:
         lit_gd_expr = "0x00000000"                       # no cfb GraphDevice on a selfdraw image
@@ -2232,7 +2842,7 @@ lit_ptr_bio_write:     .word adapter_bio_write
 lit_ptr_key_pressed:   .word adapter_key_pressed
 lit_ptr_mtk_halt:      .word adapter_mtk_halt
 lit_ptr_set_nonrst2:   .word adapter_set_nonrst2
-lit_crc_poly:        .word 0xEDB88320
+{menu_pool_extra}lit_crc_poly:        .word 0xEDB88320
 lit_api_magic:       .word 0x{API_MAGIC_A32:08x}
 lit_policy_magic:    .word 0x{POLICY_MAGIC_U32:08x}
 lit_sltx_magic:      .word 0x{SLTX_MAGIC_U32:08x}
@@ -3089,7 +3699,7 @@ fn_mirror_fastboot_hook:
 call_stock_fb_init:
     mov     r0, r5
     mov     r1, r6
-{banner_hook_call}    ldr     ip, lit_fastboot_init
+{banner_hook_call}{menu_hook_call}    ldr     ip, lit_fastboot_init
     blx     ip
     mov     r4, r0                    @ preserve stock fastboot_init return value
 
@@ -3486,8 +4096,25 @@ str_dev_model:
 {dev_model_words}
 str_dev_soc:
 {dev_soc_words}
-{console_asm}{banner_asm}{console_font}{console_vtable}"""
+{console_asm}{banner_asm}{probe_asm}{menu_asm}{console_font}{console_vtable}"""
     code = _asm_bytes(asm, mva, thumb=False)
+    branch_targets = scan_arm_branch_targets(code, mva)
+    indirect_calls = scan_arm_indirect_calls(code, mva)
+    forbidden: dict[int, str] = {
+        cfg.alias_base + MENU_FORBIDDEN_BINS[0]: "boot_linux_fdt (no boot args/cmdline/FDT at this point)",
+        cfg.alias_base + MENU_FORBIDDEN_BINS[1]: "boot dispatch next-stage (needs the boot_linux_from_fdt wrapper)",
+        cfg.alias_base + MENU_FORBIDDEN_BINS[2]: "boot_linux_from_storage (hangs: decompress fail -> B .)",
+    }
+    if cfg.boot_linux_target_bin is not None:
+        forbidden[cfg.alias_base + cfg.boot_linux_target_bin] = "hooks.boot_linux_target_bin"
+    for target, why in forbidden.items():
+        if target in branch_targets or target | 1 in branch_targets:
+            raise RuntimeError(f"mirror branches into {why} (0x{target:08x}); FIX-MENU-HANG forbids it")
+        for site, called in indirect_calls:
+            if (called & ~1) == (target & ~1):
+                raise RuntimeError(
+                    f"mirror calls {why} (0x{target:08x}) from 0x{site:08x}; FIX-MENU-HANG forbids it"
+                )
     banner_meta: dict[str, Any] = {"enabled": banner_enabled}
     if banner_enabled:
         # `build <tag>`: tag = sha256(blob with the 12 tag chars left as '0')[:12].
@@ -3549,5 +4176,31 @@ str_dev_soc:
         "console_mode": cfg.console_mode,
         "selfdraw": selfdraw_entries,
         "banner": banner_meta,
+        "probe_gpio": {
+            "enabled": bool(cfg.probe_gpio),
+            "gpio_va": MENU_GPIO_VA,
+            "prefix": PROBE_GPIO_PREFIX,
+            "origin": (PROBE_ORIGIN_X, PROBE_ORIGIN_Y),
+        },
+        "branch_targets": {f"0x{k:08x}": f"0x{v:08x}" for k, v in sorted(branch_targets.items())},
+        "indirect_calls": [f"0x{s:08x}->0x{t:08x}" for s, t in indirect_calls],
+        "menu": {
+            "enabled": menu_enabled,
+            "labels": menu_item_labels(),
+            "timeout_s": cfg.menu_timeout_s,
+            "max_rounds": menu_max_rounds(cfg.menu_timeout_s) if menu_enabled else 0,
+            "round_delay_loops": MENU_ROUND_DELAY_LOOPS if menu_enabled else 0,
+            "record": bool(menu_enabled and cfg.menu_record),
+            "record_offset": MENU_RECORD_OFFSET,
+            "record_size": 8 if (menu_enabled and cfg.menu_record) else 0,
+            "gpio_va": MENU_GPIO_VA,
+            "wdt_base": cfg.data.get("wdt_base", 0),
+            "origin": (MENU_ORIGIN_X, MENU_ORIGIN_Y),
+            "boot_linux_va": (cfg.alias_base + cfg.boot_linux_target_bin) | 1
+            if cfg.boot_linux_target_bin is not None
+            else 0,
+            "power_off_va": cfg.funcs.get("mt_power_off", 0),
+            "detect_key_va": cfg.funcs.get("mtk_detect_key", 0),
+        },
     }
     return padded, meta

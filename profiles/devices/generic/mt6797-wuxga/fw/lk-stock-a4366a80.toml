@@ -81,6 +81,45 @@ banner = true
 #   `banner = true` 的产物不再与 V2 同 sha（回归判据会红）。所以 banner 用专用键，`[device] model` 仍留 UNKNOWN。
 banner_product = "X970_T10_FHD_V2_5"
 
+# --- 诊断探针（PROBE-20270102-GPIO）-----------------------------------------------------------
+# probe_gpio = true ⇒ 在 banner 五行下面空一行画 `gpio 10010004 = 0xXXXX`：
+#   **只读一次**（一条 ldrh）、不循环、不做按键判定、不新增任何 stock 调用。
+# 菜单（menu）与本探针抢同一行，构建时会拒绝同时打开。
+probe_gpio = false
+
+# --- 三键文字菜单（BUILD-20270102-MENU；menu3 = FIX-20270102-MENU-HANG 修复版）------------------
+# menu = false（默认）= 不生成任何菜单字节 ⇒ 产物与 banner 版逐字节相同（sha 50cca481…41d4ec）。
+# menu = true         = banner 之后画三项（Start / Fastboot / Poweroff）；Vol Up 上移、Vol Down 确认
+#   （stock 习惯，RE §10.4 两路互证；不依赖电源键）；超时 ⇒ 自动选 Start（绝不把机器挂在菜单里）。
+# 前提：banner = true（菜单画在 banner 标题下面）。轮询循环零 stock 调用：每轮只有
+#   1 次裸 ldrh 0x10010004 + 1 次喂狗（0x10007008←0x1971）+ 1 段固定忙等。
+menu = true
+# 超时 = **硬轮数上限**（不调任何时钟/睡眠函数）：轮数 = 秒数 × MENU_ROUNDS_PER_SEC(=1000)，
+#   本机 20 s ⇒ 20000 轮。每轮忙等 MENU_ROUND_DELAY_LOOPS = 500 000 次 `subs/bne`
+#   （依据：≈1.5 GHz × 3 周期/迭代 ÷ 500 000 ≈ 1 ms/轮；时钟估错只会伸缩墙钟时长，
+#   轮数上限保证必然退出——这正是 menu2 挂死教训的对症设计）。
+#   真机体验：10 s 来不及按键 ⇒ 本单提到 20 s。
+menu_timeout_s = 20
+# Start 分支的复位参数（mtk_arch_reset(r0)）。**必须显式声明，缺了构建直接拒绝**。
+#   证据（本轮反汇编，3 处一致）：stock 的所有重启路径都传 1 ——
+#     `fastboot reboot`     0x4602BC96 `movs r0,#1` → `b.w mtk_arch_reset`
+#     `reboot-bootloader`   0x4602BCB4 `movs r0,#1` → `b.w mtk_arch_reset`（前一条先调 set_clr_fastboot_mode(1)）
+#     `oem reboot-recovery` 0x4602B9AC `movs r0,#1` → `b.w mtk_arch_reset`
+#   只有关机路径 mt_power_off 传 0（0x460001C0 `movs r0,#0`）。r0==0 ⇒ WDT_MODE |= 4；
+#   r0!=0 ⇒ WDT_MODE |= 0x14（mtk_arch_reset 内 0x460116BE 的 `cbnz r0`）。
+#   ⚠ 若 RE-20270102-RESET 单给出不同结论，只改这一个值并重跑闸门。
+menu_reset_arg = 1
+# 兜底分支要调的两个入口（**bin 偏移**，只在 menu=true 时被消费；不进共享字面量池，
+#   所以 banner-only 构建仍然与 50cca481… 逐字节相同）。
+#   cmd_continue   = bin 0x2B8A8（Start 首选入口，RE-20270102-RESET §11）
+#   set_recovery_mode = bin 0x11CAC（`oem reboot-recovery` 0x4602B9A0 `bl 0x46011CAC` 同址）
+menu_cmd_continue_bin    = 0x2B8A8
+menu_set_recovery_bin    = 0x11CAC
+# MENU3：把"本拍 GPIO 原始字 + 最终选择"写进我们 POLICY 页 **+0x14 起的 8 B 保留区**
+#   （reserved[0] = GPIO 原始字 u32、reserved[1] = 最终选择 u32），并重算页 CRC32 ——
+#   这样将来用 mtkclient 回读就能知道真机上的实际键值，不靠人眼看屏。写失败被忽略。
+menu_record = true
+
 [hooks]
 # ---------------------------------------------------------------------------------------------
 # 三件套：站点 bin@ / 该处原字节 / 原指令目标。四处硬取键全部逐字节核过。
