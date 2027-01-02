@@ -285,6 +285,7 @@ class Arm32MirrorConfig:
     menu_reset_arg: int = -1    # Start -> mtk_arch_reset(arg); -1 = not declared (refuses to build)
     menu_cmd_continue_bin: int = -1   # Start's primary entry (bin offset), menu-only
     menu_set_recovery_bin: int = -1   # fallback: clear the recovery flag (bin offset), menu-only
+    remote_max_cmd: int = 0           # [mirror] remote_max_cmd: highest EVT_REMOTE_CMD value we forward
     # Raw board key codes for the normalized slot key ABI (1=Vol+/2=Vol-/3=Power).
     # Defaults are the identity (1/2/3) -> zero bytes added, Y7s builds stay byte-identical.
     key_code_vol_up: int = 1
@@ -502,6 +503,14 @@ class Arm32MirrorConfig:
             fetch_enabled_cfg = fe_raw.strip().lower() in ("true", "1", "yes", "on")
         else:
             raise Arm32MirrorConfigError(f"invalid [mirror].fetch {fe_raw!r} (want a boolean)")
+        rmx_raw = mir.get("remote_max_cmd", 0)
+        try:
+            remote_max_cmd = int(rmx_raw) if str(rmx_raw).strip() else 0
+        except ValueError as exc:
+            raise Arm32MirrorConfigError(f"invalid [mirror].remote_max_cmd: {exc}") from exc
+        if not (0 <= remote_max_cmd <= 0xFFFF):
+            raise Arm32MirrorConfigError("invalid [mirror].remote_max_cmd range")
+
         st_raw = mir.get("fastboot_status_addr", "")
         fastboot_status_addr = 0
         if str(st_raw).strip():
@@ -841,6 +850,7 @@ class Arm32MirrorConfig:
             menu_record=menu_record,
             build_tag=build_tag,
             fastboot_status_addr=fastboot_status_addr,
+            remote_max_cmd=remote_max_cmd,
             fetch=fetch_enabled_cfg,
             menu_reset_arg=menu_reset_arg,
             key_code_vol_up=key_codes["key_code_vol_up"],
@@ -2566,6 +2576,7 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
     str_io_fail_words = _bytes_to_asm_words(_cstr_bytes_aligned("LKF: io fail"))
     str_reload_fail_words = _bytes_to_asm_words(_cstr_bytes_aligned("LKF: reload fail"))
     str_usage_words = _bytes_to_asm_words(_cstr_bytes_aligned("LKF: stg1 [slot|policy|assets|remote hex]"))
+    str_remote_trim_words = _bytes_to_asm_words(_cstr_bytes_aligned("LKF: remote trimmed (no runtime storage read on this target)"))
     str_slot_ok_words = _bytes_to_asm_words(_cstr_bytes_aligned("LKF: sltx flashed+reloaded"))
     str_policy_ok_words = _bytes_to_asm_words(_cstr_bytes_aligned("LKF: policy updated+reloaded"))
     str_policy_off_ok_words = _bytes_to_asm_words(_cstr_bytes_aligned("LKF: policy saved, sltx off"))
@@ -2796,6 +2807,18 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
     # command only answers "flash write failure" (power-cycle / BROM needed). When the
     # profile tells us where that word lives we self-reset instead. The address is
     # target-specific (MT6797 0x46088F04, Y7s different base) -> never hardcode it.
+    # CAPABILITIES trim: values at/above REMOTE_CMD_EXPDB_BASE make the SLOT read expdb,
+    # and a runtime storage read from a command handler wedges this unit's UDC (measured
+    # five times). Refusing them here keeps the guarantee at the dispatch point.
+    remote_cap_check = ""
+    if cfg.remote_max_cmd:
+        _rm = cfg.remote_max_cmd
+        remote_cap_check = (f"    movw    r0, #0x{_rm & 0xFFFF:04x}" + chr(10)
+                            + f"    movt    r0, #0x{(_rm >> 16) & 0xFFFF:04x}" + chr(10)
+                            + "    cmp     r5, r0" + chr(10)
+                            + "    bhi     stg1_remote_trimmed" + chr(10))
+        s_extra = ""
+
     flash_latch_check = ""
     if cfg.fastboot_status_addr:
         _sa = cfg.fastboot_status_addr
@@ -3863,6 +3886,7 @@ lit_ptr_arg_slot:        .word str_arg_slot
 lit_ptr_arg_policy:      .word str_arg_policy
 lit_ptr_arg_remote:      .word str_arg_remote
 lit_ptr_str_protected:   .word str_protected
+lit_ptr_str_remote_trim:  .word str_remote_trim
 lit_ptr_str_bad_pkg:     .word str_bad_pkg
 lit_ptr_str_io_fail:     .word str_io_fail
 lit_ptr_str_reload_fail: .word str_reload_fail
@@ -4190,11 +4214,16 @@ stg1_rem_acc:
 stg1_rem_done:
     cmp     r6, #0
     beq     stg1_bad
-    mov     r0, #7                    @ EVT_REMOTE_CMD
+{remote_cap_check}    mov     r0, #7                    @ EVT_REMOTE_CMD
     mov     r1, r5
     bl      fn_mirror_dispatch
     b       stg1_okay
 
+stg1_remote_trimmed:
+    ldr     r0, lit_ptr_str_remote_trim
+    ldr     ip, lit_fb_fail
+    blx     ip
+    pop     {{r4, r5, r6, r7, r8, pc}}
 stg1_fail_bad:
     ldr     r0, lit_ptr_str_bad_pkg
     b       stg1_fail_common
@@ -5035,6 +5064,8 @@ str_io_fail:
 {str_io_fail_words}
 str_reload_fail:
 {str_reload_fail_words}
+str_remote_trim:
+{str_remote_trim_words}
 str_usage:
 {str_usage_words}
 str_slot_ok:
