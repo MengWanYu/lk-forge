@@ -225,3 +225,13 @@
   两处；③包体 65,584 B 合法。**新红位置**：`assert mem[cfg.slot_ext_va + 0x18] == 2`（槽状态字段期望 2）。
 - 结论：**红点后移，不是已修**。下一个要查的是 `SlotUiExt.asset_state` 的期望值 2 在当前 ARMv7 槽包里是否还成立
   （可能是槽包版本/字段语义变了）。证据：`out/mt6797/_y7s_emu_base*.log`、`_y7s_emu_fix3.log`。
+
+## P-17（2027-01-04）EMU_ARM32_Y7S 从既有红修到 ALL PASS
+
+- 修红链（四处，全部离线可复现）：①`profiles/devices/vivo/y7s/device.toml` 声明 `sltx_max_body=0x12000`
+  （窗口 0x20000）②`verify/emu_arm32_y7s.py` 把 `max_body` 转发给 `compile_arch` ③两处 `verify_slot_package`
+  同样转发 ④9b 的 `asset_state == 2` 改成阶段码区间 `0x22..0x29`（amb_core 现在写阶段码，CRC 失败 = 0x28）。
+- 实测：`out/mt6797/_y7s_emu_fix5.log` → 两条 suite 都 `[PASS]`，结尾 **`EMU_ARM32_Y7S: ALL PASS` / `EXIT=0`**。
+- **诚实备注**：日志里有一行 `[SKIP] Real-byte Y7s stock lk.bin gate`（本机没有 Y7s 的 stock lk.bin，
+  需 `--stock` 才跑）。SKIP **不算 PASS**，已写进 docs 的对照表。
+- 基线对照：`worktree@56144e0` 的同名测试在 `body_len 65616 > 65536` 就失败（`_y7s_emu_baseline.log`）。

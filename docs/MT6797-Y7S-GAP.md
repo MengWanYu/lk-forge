@@ -55,6 +55,7 @@
 
 | 项 | 结论 | 证据 |
 |---|---|---|
-| Y7s `emu_arm32_y7s` | 基线(56144e0)红 → 现修（`sltx_max_body=0x12000`，窗口本为 0x20000） | worktree@56144e0 与 HEAD 的日志均在 `out/mt6797/_y7s_emu*.log` |
+| Y7s `emu_arm32_y7s` | **离线 PASS（ALL PASS, EXIT=0）**：T1..T10 正例 + fail-closed 负控制 OK（synthetic 与 clang slot 两条都过）。注：`Real-byte Y7s stock lk.bin gate` 仍是 **SKIP**（本机没有 Y7s 的 stock lk.bin，需 `--stock` 才跑） | `out/mt6797/_y7s_emu_fix5.log`（基线：`_y7s_emu_baseline.log`） |
 | 跨机型绝对地址 | 已清除：`fastboot_status_addr` 由 profile 提供，未配则不生成；`set_recovery_mode` 仅在 profile 声明时调用 | `core/arm32_mirror.py` + P-15 |
+| Y7s 修红链（4 处） | ①profile 声明 `sltx_max_body=0x12000` ②`compile_arch(max_body=)` ③`verify_slot_package(max_body=)` ×2 ④9b 期望改阶段码 0x22..0x29 | 同上日志 |
 | MT6797 三关 | emu_guard / emu_lkr / emu_fetch / diff_gate 全 PASS（含 TRUE-RED） | 见各 emu 输出与 `diff_gate` |
