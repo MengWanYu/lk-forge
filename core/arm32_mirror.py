@@ -1759,6 +1759,69 @@ ffp_bad:
     mov     r1, r4
     pop     {r3, r4, pc}
 
+    @ --- ambient diagnostics: fastboot oem lkamb --------------------------------
+    @   writes SlotUiExt.asset_state (+0x18) and ui_flags (+0x2C) as 2 hex digits
+    @   each into the trace ring (trace[0..1] = asset_state, trace[2..3] = ui_flags),
+    @   then replies OKAY. Read back with: fastboot getvar lkf-tr
+    .balign 4
+fn_cmd_lkamb:
+    push    {r4, r5, lr}
+%(m_ext)s
+    mov     r4, r12
+    mov     r5, #0
+    ldrb    r0, [r4, #0x18]
+    bl      lkamb_hex2
+    ldrb    r0, [r4, #0x2c]
+    bl      lkamb_hex2
+%(m_okay_amb)s
+    mov     r0, #0
+    blx     r12
+    pop     {r4, r5, pc}
+
+@ r0 = byte, r5 = trace index -> writes two ASCII hex digits at trace[r5..]
+lkamb_hex2:
+    push    {r1, r2, r3, lr}
+    mov     r1, r0, lsr #4
+    and     r1, r1, #0xf
+    cmp     r1, #9
+    addhi   r1, r1, #0x57
+    addls   r1, r1, #0x30
+    and     r2, r0, #0xf
+    cmp     r2, #9
+    addhi   r2, r2, #0x57
+    addls   r2, r2, #0x30
+%(m_trace)s
+    strb    r1, [r12, r5]
+    add     r3, r5, #1
+    strb    r2, [r12, r3]
+    add     r5, r5, #2
+    pop     {r1, r2, r3, pc}
+
+    @ --- heap probe: fastboot oem lkmem 0x<size> --------------------------------
+    @   calls stock memalign(4096, size) and writes 'Y' (ok) / 'N' (NULL) into
+    @   trace[0]. Read back with: fastboot getvar lkf-tr
+    .balign 4
+fn_cmd_lkmem:
+    push    {r4, r5, lr}               @ r0 = arg cursor (dispatcher passes buf+prefix)
+    bl      ff_parse_0x
+    cmp     r2, #0
+    beq     lkmem_done
+    mov     r1, r0                     @ size
+    mov     r0, #4096
+%(m_memalign)s
+    blx     r12
+    cmp     r0, #0
+    moveq   r3, #0x4e                  @ 'N'
+    movne   r3, #0x59                  @ 'Y'
+    mov     r5, r3
+%(m_trace_mem)s
+    strb    r5, [r12, #0]
+lkmem_done:
+%(m_okay_mem)s
+    mov     r0, #0
+    blx     r12
+    pop     {r4, r5, pc}
+
     @ --- dispatch probes: fastboot oem lkf / lkg / lkh ----------------------------
     .balign 4
 fn_probe_ret:
@@ -1793,6 +1856,10 @@ str_lkg_cmd:
     .asciz "oem lkg"
 str_lkh_cmd:
     .asciz "oem lkh"
+str_lkamb_cmd:
+    .asciz "oem lkamb"
+str_lkmem_cmd:
+    .asciz "oem lkmem"
 str_ff_mfs_name:
     .asciz "max-fetch-size"
 str_ff_mfs_value:
@@ -2243,6 +2310,11 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
             "m_fail": _ld32("r12", cfg.funcs["fastboot_fail"]),
             "m_probe_trace": _ld32("r12", trace_va),
             "m_okay_probe": _ld32("r12", cfg.funcs["fastboot_okay"]),
+            "m_ext": _ld32("r12", mva + MIRROR_OFF_SLOT_EXT),
+            "m_okay_amb": _ld32("r12", cfg.funcs["fastboot_okay"]),
+            "m_memalign": _ld32("r12", cfg.funcs["memalign"]),
+            "m_trace_mem": _ld32("r12", trace_va),
+            "m_okay_mem": _ld32("r12", cfg.funcs["fastboot_okay"]),
         }
         fetch_reg = f"""    @ fastboot_register("fetch:", fn_cmd_fetch, 1, 0) -- MENU-FETCH
     ldr     r0, lit_ff_cmd_name
@@ -2285,6 +2357,19 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
     mov     r3, #0
     ldr     ip, lit_fb_register
     blx     ip
+    @ fastboot_register("oem lkamb", fn_cmd_lkamb, 1, 0) -- ambient reason channel
+    ldr     r0, lit_lkamb_cmd_name
+    ldr     r1, lit_lkamb_handler
+    mov     r2, #1
+    mov     r3, #0
+    ldr     ip, lit_fb_register
+    blx     ip
+    ldr     r0, lit_lkmem_cmd_name
+    ldr     r1, lit_lkmem_handler
+    mov     r2, #1
+    mov     r3, #0
+    ldr     ip, lit_fb_register
+    blx     ip
 """
         fetch_pool_extra = (
             "lit_ff_cmd_name:     .word str_ff_cmd\n"
@@ -2301,6 +2386,10 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
             "lit_lkg_handler:     .word fn_probe_store\n"
             "lit_lkh_cmd_name:    .word str_lkh_cmd\n"
             "lit_lkh_handler:     .word fn_probe_store_ok\n"
+            "lit_lkamb_cmd_name:  .word str_lkamb_cmd\n"
+            "lit_lkamb_handler:   .word fn_cmd_lkamb\n"
+            "lit_lkmem_cmd_name:  .word str_lkmem_cmd\n"
+            "lit_lkmem_handler:   .word fn_cmd_lkmem\n"
         )
     else:
         fetch_asm = ""

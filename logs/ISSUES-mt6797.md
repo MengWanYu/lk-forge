@@ -41,7 +41,10 @@
   `oem stg1 remote 4` 仍报 `UI:CLASSIC_OK` ⇒ 强制位不是唯一原因。
 - 资产位姿已自查：`lk2@0` 实读头 = `414d 4241 0200 0000 949a 0800 ad05 fb84`（"AMBA" v2 / raw_len 0x89A94 / crc 0x84FB05AD）【真机验证，`fastboot fetch lk2`】；
   槽包 `slot-amb1`（65,628 B，`--amb-asset-part lk2 --amb-asset-off 0` + `SLOT_FB_W/H=1200/1920`，sha 前 16 位 `8a10cb69f818cdd7`）已烘进 `lk-baked-v8/v9`；镜区 SlotUiExt 写的是 `asset_part="lk2"`（`core/arm32_mirror.py:2596`）。
-- 下一步（未做）：ambient 的**启动期入场判定**与 memalign/CRC 失败点需要设备侧原因码——
+- **已定位（真机验证 2027-01-02 20:2x）**：新增 `oem lkamb` 读出 `SlotUiExt.asset_state=0x26`，即 `memalign` 返回 NULL。
+  IDA 反编译 `0x460317F0`（profile 的 `memalign`）：函数首部就是 `((size-1)&size)==0` 的 2 的幂前置检查，**非 2 的幂请求直接不分配**；AMBA 包 0x89A94 B 刚好不是 2 的幂 ⇒ 一直 OOM 假象。
+  修法：`amb_core.h` 里把申请长度向上取到 2 的幂（1 MiB），已出 `slot-amb3`(65,596 B, sha `83c33574…`) + `lk-baked-v14`(policy 0x01)，待断电重启后上机验证。
+- 遗留（未做）：ambient 的**启动期入场判定**与 memalign/CRC 失败点需要设备侧原因码——
   现状 `REMOTE_CMD_UI_STATE` 只报 `drawn&0xF`，没有原因；建议先加一个 `remote <n>` 原因码（AMB_NOEXT / AMB_BADHDR / AMB_CRC / AMB_OOM），再判。
 
 ## I-3-orig Aurora 主题未接管（原始记录，留档）
