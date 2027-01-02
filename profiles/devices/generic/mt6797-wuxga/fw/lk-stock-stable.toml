@@ -46,7 +46,10 @@ build_tag = "lkf-stable"
 fastboot_status_addr = "0x46088F04"
 # CAPABILITIES trim: expdb paging (values >= 0x100) makes the SLOT read expdb at
 # runtime, which wedges this unit's UDC. Keep the dispatch ceiling below it.
-remote_max_cmd = 255     # published as getvar lkf-ver (RAM only, no storage I/O)
+remote_max_cmd = 255
+# debug anchor words (WGD!/DSP!/KMP!/BOT!/EUS!) + fn_panic_reset: MT6797-only, keeps
+# other targets byte-identical (measured against the pre-MT6797 baseline)
+test_anchors = true     # published as getvar lkf-ver (RAM only, no storage I/O)
 console = "selfdraw"
 
 # 日志缓冲取用方式（显式声明，不许静默跳过）：

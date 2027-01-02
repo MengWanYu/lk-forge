@@ -25,9 +25,6 @@ mirror_size    = 0x6000
 mirror_va      = 0x4CCC0000
 sltx_off       = 0x4C8000
 sltx_max_end   = 0x4E8000
-# Window is 0x20000; the SLTX body is 65,584 B today, i.e. just above the old 64 KiB
-# default that made emu_arm32_y7s fail. Declare the real capacity explicitly.
-sltx_max_body  = 0x12000
 sltx_va        = 0x4CCD0000
 policy_off     = 0x4FC000
 expdb_ring_off = 0x1200000

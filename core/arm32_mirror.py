@@ -286,6 +286,7 @@ class Arm32MirrorConfig:
     menu_cmd_continue_bin: int = -1   # Start's primary entry (bin offset), menu-only
     menu_set_recovery_bin: int = -1   # fallback: clear the recovery flag (bin offset), menu-only
     remote_max_cmd: int = 0           # [mirror] remote_max_cmd: highest EVT_REMOTE_CMD value we forward
+    test_anchors: bool = False        # [mirror] test_anchors: emit debug anchor words (off = byte-identical)
     # Raw board key codes for the normalized slot key ABI (1=Vol+/2=Vol-/3=Power).
     # Defaults are the identity (1/2/3) -> zero bytes added, Y7s builds stay byte-identical.
     key_code_vol_up: int = 1
@@ -503,6 +504,14 @@ class Arm32MirrorConfig:
             fetch_enabled_cfg = fe_raw.strip().lower() in ("true", "1", "yes", "on")
         else:
             raise Arm32MirrorConfigError(f"invalid [mirror].fetch {fe_raw!r} (want a boolean)")
+        ta_raw = mir.get("test_anchors", False)
+        if isinstance(ta_raw, bool):
+            test_anchors = ta_raw
+        elif isinstance(ta_raw, str):
+            test_anchors = ta_raw.strip().lower() in ("true", "1", "yes", "on")
+        else:
+            raise Arm32MirrorConfigError(f"invalid [mirror].test_anchors {ta_raw!r}")
+
         rmx_raw = mir.get("remote_max_cmd", 0)
         try:
             remote_max_cmd = int(rmx_raw) if str(rmx_raw).strip() else 0
@@ -851,6 +860,7 @@ class Arm32MirrorConfig:
             build_tag=build_tag,
             fastboot_status_addr=fastboot_status_addr,
             remote_max_cmd=remote_max_cmd,
+            test_anchors=test_anchors,
             fetch=fetch_enabled_cfg,
             menu_reset_arg=menu_reset_arg,
             key_code_vol_up=key_codes["key_code_vol_up"],
@@ -2577,6 +2587,8 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
     str_reload_fail_words = _bytes_to_asm_words(_cstr_bytes_aligned("LKF: reload fail"))
     str_usage_words = _bytes_to_asm_words(_cstr_bytes_aligned("LKF: stg1 [slot|policy|assets|remote hex]"))
     str_remote_trim_words = _bytes_to_asm_words(_cstr_bytes_aligned("LKF: remote trimmed (no runtime storage read on this target)"))
+    trim_str = ("str_remote_trim:" + chr(10) + str_remote_trim_words + chr(10)
+                ) if cfg.remote_max_cmd else ""
     str_slot_ok_words = _bytes_to_asm_words(_cstr_bytes_aligned("LKF: sltx flashed+reloaded"))
     str_policy_ok_words = _bytes_to_asm_words(_cstr_bytes_aligned("LKF: policy updated+reloaded"))
     str_policy_off_ok_words = _bytes_to_asm_words(_cstr_bytes_aligned("LKF: policy saved, sltx off"))
@@ -2819,6 +2831,13 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
                             + "    bhi     stg1_remote_trimmed" + chr(10))
         s_extra = ""
 
+    # The latch literal is MT6797-specific; emitting it unconditionally changed every
+    # other target's bytes (measured on Y7s). Default-off = byte-identical.
+    tx_status_lit = ""
+    if cfg.fastboot_status_addr:
+        tx_status_lit = (f"lit_tx_status:       .word 0x{cfg.fastboot_status_addr:08x}"
+                         "     @ stock fastboot status latch (3 = dead)")
+
     flash_latch_check = ""
     if cfg.fastboot_status_addr:
         _sa = cfg.fastboot_status_addr
@@ -2901,6 +2920,48 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
 
     # Note: Keystone ARM mode supports `.word` and label references cleanly.
     # Header is 16 bytes (+0x00..+0x0F), followed by 4 fixed branch vectors (+0x10..+0x1C).
+    # Debug anchors (WGD!/DSP!/KMP!/BOT!/EUS!) and the panic-reset helper are emitted ONLY
+    # when the profile opts in. Default-off keeps every existing target byte-identical --
+    # measured: the Y7s mirror code sha must equal the pre-MT6797 baseline.
+    test_anchors = bool(getattr(cfg, "test_anchors", False))
+    _nl = chr(10)
+    anc = {}
+    for _nm, _val in (("WGD", 0x21444757), ("DSP", 0x21505344), ("KMP", 0x21504d4b),
+                      ("BOT", 0x21544f42), ("EUS", 0x21535545)):
+        anc[_nm] = ("    .balign 4" + _nl + _nm.lower() + "_anchor:" + _nl
+                    + f"    .word 0x{_val:08x}   @ debug anchor" + _nl) if test_anchors else ""
+    # The reset helper is referenced by the flash-latch check and by the fetch/lkr error
+    # paths; when none of those exist we must not emit a single byte (byte-identity).
+    # The trim message/label only exist when a ceiling is configured; otherwise the build
+    # must stay byte-identical to the pre-MT6797 baseline.
+    trim_block = trim_pool = ""      # trim_str is built next to its words above
+    if cfg.remote_max_cmd:
+        _nl3 = chr(10)
+        trim_block = ("stg1_remote_trimmed:" + _nl3
+                      + "    ldr     r0, lit_ptr_str_remote_trim" + _nl3
+                      + "    ldr     ip, lit_fb_fail" + _nl3
+                      + "    blx     ip" + _nl3
+                      + "    pop     {r4, r5, r6, r7, r8, pc}" + _nl3 + _nl3)
+        trim_pool = "lit_ptr_str_remote_trim:  .word str_remote_trim"
+
+    panic_block = ""
+    if cfg.fastboot_status_addr or cfg.fetch:
+        _nl2 = chr(10)
+        panic_block = ("fn_panic_reset:" + " " * 24 + "@ clear modes, then reset" + _nl2)
+        for _fn, _va, _arg in (("clr_fastboot_mode", cfg.funcs["set_clr_fastboot_mode"], 0),):
+            panic_block += (f"    movw    ip, #0x{_va & 0xFFFF:04x}" + _nl2
+                            + f"    movt    ip, #0x{(_va >> 16) & 0xFFFF:04x}" + _nl2
+                            + f"    mov     r0, #{_arg}" + _nl2 + "    blx     ip" + _nl2)
+        if getattr(cfg, "menu_set_recovery_bin", -1) >= 0:
+            _rv = cfg.alias_base + cfg.menu_set_recovery_bin
+            panic_block += (f"    movw    ip, #0x{_rv & 0xFFFF:04x}" + _nl2
+                            + f"    movt    ip, #0x{(_rv >> 16) & 0xFFFF:04x}" + _nl2
+                            + "    mov     r0, #0" + _nl2 + "    blx     ip" + _nl2)
+        _rv2 = cfg.funcs["mtk_arch_reset"]
+        panic_block += (f"    movw    ip, #0x{_rv2 & 0xFFFF:04x}" + _nl2
+                        + f"    movt    ip, #0x{(_rv2 >> 16) & 0xFFFF:04x}" + _nl2
+                        + "    mov     r0, #1" + _nl2 + "    blx     ip" + _nl2
+                        + "fn_panic_spin:" + _nl2 + "    b       fn_panic_spin" + _nl2)
     asm = f"""
     .syntax unified
     @ ---- 16-byte LKM0 Header (+0x00..+0x0F) ----
@@ -3047,10 +3108,7 @@ halt_poweroff:
     blx     ip
     pop     {{r4, pc}}
 
-    .balign 4
-kmp_anchor:
-    .word 0x21504d4b              @ "KMP!" anchor for the offline keymap emu
-adapter_key_pressed:
+{anc['KMP']}adapter_key_pressed:
     @ (code=r0: 1=Vol+, 2=Vol-, 3=Power) -> board key helper if present, else mtk_detect_key(code)
     push    {{r4, lr}}
     cmp     r0, #1
@@ -3362,10 +3420,7 @@ load_fail:
     @ =========================================================================
     @ fn_mirror_dispatch(r0=event, r1=arg) -> r0
     @ =========================================================================
-    .balign 4
-dsp_anchor:
-    .word 0x21505344              @ "DSP!" anchor: offline remote-dispatch emu
-fn_mirror_dispatch:
+{anc['DSP']}fn_mirror_dispatch:
     push    {{r4, r5, r6, lr}}
     ldr     r4, lit_ui_state_va
     ldr     r2, [r4, #0x00]           @ ui.loaded
@@ -3397,10 +3452,7 @@ disp_fail:
     @ Red-line guard: refuses fallback (lk2) + preloader* writes when the matching
     @ POLICY RO bit is set, and ALWAYS when ui.policy_flags == 0 (fail-closed).
     @ =========================================================================
-    .balign 4
-wgd_anchor:
-    .word 0x21444757              @ "WGD!" anchor for the offline write-guard emu
-fn_write_guard:
+{anc['WGD']}fn_write_guard:
     push    {{r4, r5, r6, lr}}
     mov     r4, r0
     ldr     r1, lit_ptr_fallback_part
@@ -3442,10 +3494,7 @@ guard_refuse_bit:
     @   Populates UsbStatusArgs @ mirror_va + 0x46C0 and dispatches EVT_USB_STATUS(8)
     @   to SLTX when ui.loaded == 1. Zero side effects when SLTX is disabled.
     @ =========================================================================
-    .balign 4
-eus_anchor:
-    .word 0x21535545              @ "EUS!" anchor for the offline USB-status emu
-fn_emit_usb_status:
+{anc['EUS']}fn_emit_usb_status:
     push    {{r4, r5, r6, r7, r8, lr}}
     ldr     r4, lit_ui_state_va
     ldr     r4, [r4, #0x00]           @ ui.loaded
@@ -3522,19 +3571,7 @@ eus_done:
     @   handler ABI (r0=part, r1=dl_base, r2=dl_size).
     @ Fail-closed write-guard ALWAYS runs first; telemetry fires only when SLTX loaded.
     @ =========================================================================
-fn_panic_reset:                        @ always present: clear modes, then reset
-    movw    ip, #0x{cfg.funcs["set_clr_fastboot_mode"] & 0xFFFF:04x}
-    movt    ip, #0x{(cfg.funcs["set_clr_fastboot_mode"] >> 16) & 0xFFFF:04x}
-    mov     r0, #0
-    blx     ip
-    {reset_rec_call}
-    movw    ip, #0x{cfg.funcs["mtk_arch_reset"] & 0xFFFF:04x}
-    movt    ip, #0x{(cfg.funcs["mtk_arch_reset"] >> 16) & 0xFFFF:04x}
-    mov     r0, #1
-    blx     ip
-fn_panic_spin:
-    b       fn_panic_spin
-    .balign 4
+{panic_block}
 
 fn_guard_flash:
     push    {{r4, r5, r6, r7, lr}}
@@ -3892,7 +3929,7 @@ lit_ptr_arg_slot:        .word str_arg_slot
 lit_ptr_arg_policy:      .word str_arg_policy
 lit_ptr_arg_remote:      .word str_arg_remote
 lit_ptr_str_protected:   .word str_protected
-lit_ptr_str_remote_trim:  .word str_remote_trim
+{trim_pool}
 lit_ptr_str_bad_pkg:     .word str_bad_pkg
 lit_ptr_str_io_fail:     .word str_io_fail
 lit_ptr_str_reload_fail: .word str_reload_fail
@@ -3904,7 +3941,7 @@ lit_fn_guard_flash:      .word fn_guard_flash
 lit_fn_guard_erase:      .word fn_guard_erase
 lit_fn_guard_ultraflash: .word fn_guard_ultraflash
 lit_cmd_flash:       .word 0x{cfg.funcs.get('cmd_flash', 0):08x}
-lit_tx_status:       .word 0x46088f04     @ stock fastboot status latch (3 = dead)
+{tx_status_lit}
 lit_cmd_erase:       .word 0x{cfg.funcs.get('cmd_erase', 0):08x}
 lit_cmd_ultraflash:  .word 0x{cfg.funcs.get('cmd_ultraflash', 0):08x}
 lit_cmd_continue:    .word 0x{cfg.funcs.get('cmd_continue', 0):08x}
@@ -4225,12 +4262,7 @@ stg1_rem_done:
     bl      fn_mirror_dispatch
     b       stg1_okay
 
-stg1_remote_trimmed:
-    ldr     r0, lit_ptr_str_remote_trim
-    ldr     ip, lit_fb_fail
-    blx     ip
-    pop     {{r4, r5, r6, r7, r8, pc}}
-stg1_fail_bad:
+{trim_block}stg1_fail_bad:
     ldr     r0, lit_ptr_str_bad_pkg
     b       stg1_fail_common
 stg1_fail_io:
@@ -4441,10 +4473,7 @@ ram_bs_ret:
     @      and syncs D/I cache + ISB.
     @   5. Stops abl_ui thread (ui->loaded = 2) and tail-calls stock cmd_continue!
     @ =========================================================================
-    .balign 4
-bot_anchor:
-    .word 0x21544f42              @ "BOT!" anchor for the offline RAM-boot emu
-fn_cmd_boot:
+{anc['BOT']}fn_cmd_boot:
     push    {{r4, r5, r6, r7, r8, r9, lr}}
     mov     r4, r1                    @ dl_base
     mov     r5, r2                    @ dl_size
@@ -5073,8 +5102,7 @@ str_io_fail:
 {str_io_fail_words}
 str_reload_fail:
 {str_reload_fail_words}
-str_remote_trim:
-{str_remote_trim_words}
+{trim_str}
 str_usage:
 {str_usage_words}
 str_slot_ok:

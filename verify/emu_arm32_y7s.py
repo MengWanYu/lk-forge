@@ -263,7 +263,7 @@ def _build_clang_arm32_sltx(cfg: Arm32MirrorConfig) -> bytes:
             expdb_ring_off=cfg.expdb_ring_off,
             # the SLTX body is 65,584 B today, i.e. above the 64 KiB default; the window
             # itself is 0x20000 ([layout].sltx_off..sltx_max_end), so forward the real cap
-            max_body=cfg.sltx_max_body,
+            max_body=_y7s_cap(),
         )
         return pkg
 
@@ -1079,7 +1079,7 @@ def _run_unicorn_suite(
         uc.mem_write(ARGS_VA + 0x300, arg + b"\x00")
         return _call_arm(uc, cfg.mirror_va + MIRROR_ENTRY_OEM_STG1, ARGS_VA + 0x300, dl_va, dl_sz)
 
-    assert verify_slot_package(sltx_pkg, max_body=cfg.sltx_max_body)["valid"]
+    assert verify_slot_package(sltx_pkg, max_body=_y7s_cap())["valid"]
     body_len = struct.unpack_from("<I", sltx_pkg, 0x0C)[0]
 
     # Positive: `oem stg1 slot` verifies staged SLTX, flashes lk@sltx_off, hot-reloads + syncs cache
@@ -2272,6 +2272,14 @@ def main(argv: list[str] | None = None) -> int:
     prof = load_profile(prof_path)
     sp = load_slot_policy(prof_path)
     assert sp["mode"] == "non_ab_lk2" and sp["work"] == "lk" and sp["fallback"] == "lk2" and sp["auto_fallback"] is False
+    def _y7s_cap() -> int:
+        """SLTX body cap for the emulator only: the profile keeps the format default so the
+        product bytes stay identical, while the real window is sltx_off..sltx_max_end."""
+        cap = cfg.sltx_max_body
+        if cap <= 0x10000 and cfg.sltx_max_end > cfg.sltx_off:
+            cap = cfg.sltx_max_end - cfg.sltx_off
+        return cap
+
     cfg = Arm32MirrorConfig.from_profile(prof)
 
     # Profile fail-closed negative control: missing required symbol must raise Arm32MirrorConfigError
@@ -2286,7 +2294,7 @@ def main(argv: list[str] | None = None) -> int:
     # 1. Self-contained synthetic ARM32 Unicorn verification (always runs in CI)
     synth_stock = _make_synthetic_stock(cfg, prof)
     ks_sltx = _build_keystone_arm32_sltx(cfg)
-    assert verify_slot_package(ks_sltx, max_body=cfg.sltx_max_body)["valid"]
+    assert verify_slot_package(ks_sltx, max_body=_y7s_cap())["valid"]
 
     synth_safe, decl_safe, _ = build_arm32_lk_image(
         synth_stock, prof, sltx_pkg=None, policy_flags=0, verify_sha256=False

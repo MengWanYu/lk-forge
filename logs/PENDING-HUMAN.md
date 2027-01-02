@@ -308,3 +308,16 @@
   - 主题化 USB/刷写状态条 → **离线 PASS**（`emu_usbstatus`）
 - 校验：正文 4,489 字符；三行原文已按上面口径（终端解码显示乱码，但 GitHub 上为正常中文）。
 - 过程中两次 `gh` token 刷新报网络错（`dial tcp 57.155.223.240:443`），重试即成功——不是权限问题。
+
+## P-25（2027-01-04）criterion ② 首个逐字节证据：Y7s mirror code 与基线完全相同
+
+- 修复前实测：Y7s mirror `f807588b…` ≠ 基线 `7978d8c6…`（差 3402 B，从 0x10 起）。
+- 根因（都在我这边，全是“默认生成”造成）：
+  1. 五个调试锚 `WGD!/DSP!/KMP!/BOT!/EUS!` 无条件生成；
+  2. `fn_panic_reset` 无条件生成；
+  3. `lit_tx_status: .word 0x46088f04`（MT6797 专用地址）无条件进池；
+  4. `remote` 裁剪的文案+标签+池针无条件生成；
+  5. Y7s `device.toml` 被我加了 `sltx_max_body=0x12000`（改了 `lit_sltx_max_body`）。
+- 修法：前四项改为 profile 开关驱动（`test_anchors` / `remote_max_cmd` / `fastboot_status_addr`），
+  第五项把 profile 里的键撤掉，改由 emulator 从 `sltx_max_end - sltx_off` 推导。
+- 实测：Y7s mirror = `7978d8c6…`（24576 B）**与 571e3e8 / 56144e0 完全一致**；MT6797 七项 emu 仍全 PASS。

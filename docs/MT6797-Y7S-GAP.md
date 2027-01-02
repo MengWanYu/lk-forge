@@ -59,3 +59,21 @@
 | 跨机型绝对地址 | 已清除：`fastboot_status_addr` 由 profile 提供，未配则不生成；`set_recovery_mode` 仅在 profile 声明时调用 | `core/arm32_mirror.py` + P-15 |
 | Y7s 修红链（4 处） | ①profile 声明 `sltx_max_body=0x12000` ②`compile_arch(max_body=)` ③`verify_slot_package(max_body=)` ×2 ④9b 期望改阶段码 0x22..0x29 | 同上日志 |
 | MT6797 三关 | emu_guard / emu_lkr / emu_fetch / diff_gate 全 PASS（含 TRUE-RED） | 见各 emu 输出与 `diff_gate` |
+
+## 6. 零回归：逐字节证据（criterion ②）
+
+| 目标 | 基线 | HEAD | 结论 |
+|---|---|---|---|
+| Y7s ARMv7 mirror code（24576 B） | `571e3e8` = `7978d8c6…`（与 `56144e0` 同值） | `7978d8c6…` | **逐字节相同** ✔ |
+| MT6797 镜像 | — | `lk-stable-v28` `d5bbb5c9…` / `lk-baked-v26` `4b22598f…` | 本机型自己变（预期），七项 emu 仍全 PASS |
+
+做法：把本次新增的**调试锚**（`WGD!/DSP!/KMP!/BOT!/EUS!`）、`fn_panic_reset`、`lit_tx_status`、
+`remote` 裁剪文案与标签，全部改成**默认不生成**，只在 profile 里 `test_anchors = true` / `remote_max_cmd`
+/ `fastboot_status_addr` 显式开启时才进入；Y7s 的 `sltx_max_body` 也从 profile 里撤掉，
+改由 emulator 从 `sltx_max_end - sltx_off` 推导（只影响校验，不影响产物字节）。
+
+命令（可复跑）：
+```
+python /tmp/dump_mirror.py                 # HEAD
+cd G:/work/lkf-pre && python /tmp/dump_mirror.py   # 571e3e8
+```
