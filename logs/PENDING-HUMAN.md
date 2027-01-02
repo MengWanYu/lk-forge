@@ -235,3 +235,16 @@
 - **诚实备注**：日志里有一行 `[SKIP] Real-byte Y7s stock lk.bin gate`（本机没有 Y7s 的 stock lk.bin，
   需 `--stock` 才跑）。SKIP **不算 PASS**，已写进 docs 的对照表。
 - 基线对照：`worktree@56144e0` 的同名测试在 `body_len 65616 > 65536` 就失败（`_y7s_emu_baseline.log`）。
+
+## P-18（2027-01-04）run_all 对证 + 修掉 SLOT_C_BUILD 红
+
+- **HEAD run_all（`out/mt6797/_run_all_head.log`）**：`17/22 PASS, 2 FAIL, 3 SKIP`
+  - FAIL：`SLOT_C_BUILD`（z8 slot body 65,564 B > 64 KiB 默认）、`EMU_MT6991_SLOT_C`（`state["nonrst"]==[2]` 不匹配，另一机型）
+  - SKIP：`EMU_MT6991_LOADER`、`EMU_MT6991_FETCH`、`EMU_V24`（需要真机/z8 原片）
+- **修 `SLOT_C_BUILD`**：把 SLTX body 上限改成**从 profile 推导**
+  （`slot_c/build_slot_c.py::_profile_sltx_max_body`：先读 `[layout].sltx_max_body`，否则用 `sltx_max_end-sltx_off`）；
+  `build_c_route`（arm64 路径）与 armv7 路径都转发。z8 profile 增 `[layout].sltx_max_body = 0x12000`
+  （标注：这是**格式上限**，不是窗口声明；z8 的包落在 `append_limit=6 MiB` 区）。
+  - 实测：`python slot_c/build_slot_c.py --profile profiles/z8-v24-public.toml` → `arm64 + armv7 ALL PASS`、`EXIT=0`。
+- **仍未修的既有红**：`EMU_MT6991_SLOT_C`（OnePlus Ace 5 Ultra，A64 线；与本机移植无关，记录在案）。
+- 顺带修：`--max-body` 传 int 时不再 `int(x,0)`（run_all 之前在这里 TypeError）。

@@ -1482,6 +1482,26 @@ def _emu_anim_verify(arch: str, code: bytes, *, work_part: str = "lk_a",
     print(f"[ANIM-{tag}] PASS: full-event 60FPS animation verification (AMBA v2 real asset path)")
 
 
+def _profile_sltx_max_body(profile: Path | None) -> int:
+    """SLTX body cap declared by the device profile (0 = unknown, keep the 64 KiB default).
+
+    The slot body grows with features (PING/STATUS/EXPDB/UI_STATE...), and the window is
+    per-device: z8 65,564 B and Y7s 65,584 B are already over the old default. Deriving the
+    cap from [layout] keeps every target building without hand-passing --max-body.
+    """
+    if profile is None:
+        return 0
+    try:
+        from core.profile_loader import load_profile
+        lay = (load_profile(profile) or {}).get("layout") or {}
+    except Exception:
+        return 0
+    mb = int(str(lay.get("sltx_max_body") or 0), 0)
+    if not mb and lay.get("sltx_max_end") and lay.get("sltx_off"):
+        mb = int(str(lay["sltx_max_end"]), 0) - int(str(lay["sltx_off"]), 0)
+    return mb
+
+
 def build_c_route(profile: Path | None, *, work_part: str = "lk_a") -> tuple[bytes, bytes]:
     """Build the arm64 C-route module exactly as install-fbui flashes it.
 
@@ -1503,6 +1523,7 @@ def build_c_route(profile: Path | None, *, work_part: str = "lk_a") -> tuple[byt
         ROOT / "src" / "slot_universal.c",
         out_dir=DEFAULT_OUT_DIR,
         work_part=work_part,
+        max_body=_profile_sltx_max_body(profile),
         extra_defines=extra,
         branding=branding,
     )
@@ -1578,7 +1599,9 @@ def main(argv: list[str] | None = None) -> int:
                 work_part=a.work_part,
                 policy_off=policy_off,
                 expdb_ring_off=expdb_ring_off,
-                max_body=(a.max_body if isinstance(a.max_body, int) else int(str(a.max_body), 0)),
+                max_body=(int(a.max_body) if isinstance(a.max_body, int) and int(a.max_body)
+                          else int(str(a.max_body), 0) if not isinstance(a.max_body, int)
+                          else _profile_sltx_max_body(profile)),
                 extra_defines=extra_defines,
                 branding=branding,
             )
