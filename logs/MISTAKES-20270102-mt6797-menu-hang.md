@@ -74,3 +74,14 @@
 - **"在 A 上下文可用的 stock 函数"不能假设在 B 上下文可用**：尤其 `boot_linux_from_storage` 只能在正常引导路径调用；在 `fastboot_init` 之前的钩子里调用 = 缺 boot args/DTB。
 - 菜单里的 "Start" 语义应改为 **清 fastboot 标志 + 复位**（走 stock 自己的复位/重启路径），不许直接调 `boot_linux`。
 - 事故取证必须走"读回 expdb"这一步：本次就是靠它把"猜"变成"证据"（耗时 2 分钟，10 MiB）。
+
+## 8 主对话复核（字节级，2027-01-02）
+
+| 断言 | 我的复核（hexdump 基座 `a4366a80…`，`file = bin + 0x200`） | 结果 |
+|---|---|---|
+| `0x46028DC0` = `B .` | bin `0x28DC0` 前两字节 `fe e7` | ✅ 自跳死等 |
+| `cmd_continue` = bin `0x2B8A8` 函数起点 | `15 4a 00 21 08 b5 15 4b 7a 44 …`（`08 b5`=`push {r3,lr}` + 字面量池） | ✅ 形如函数入口 |
+| `set_recovery_mode` = bin `0x11CAC` | `10 b5 82 b0 04 46 ff f7 b1 fd …` | ✅ 与 `set_clr_fastboot_mode`(0x11BE8) 同形 |
+| `set_clr_fastboot_mode` = bin `0x11BE8` | `10 b5 82 b0 04 46 ff f7 13 fe …` | ✅ 同一模板 |
+
+⇒ 修复方向定为：**Start = `cmd_continue`（noreturn），兜底 = `set_clr_fastboot_mode(0)` + `set_recovery_mode(0)` + `mtk_arch_reset(1)`**。
