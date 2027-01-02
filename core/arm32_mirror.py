@@ -3442,6 +3442,9 @@ guard_refuse_bit:
     @   Populates UsbStatusArgs @ mirror_va + 0x46C0 and dispatches EVT_USB_STATUS(8)
     @   to SLTX when ui.loaded == 1. Zero side effects when SLTX is disabled.
     @ =========================================================================
+    .balign 4
+eus_anchor:
+    .word 0x21535545              @ "EUS!" anchor for the offline USB-status emu
 fn_emit_usb_status:
     push    {{r4, r5, r6, r7, r8, lr}}
     ldr     r4, lit_ui_state_va
@@ -5162,7 +5165,8 @@ str_dev_soc:
     for _name, _pat, _key in (("WGD!", b"WGD!", "write_guard_va"),
                               ("DSP!", b"DSP!", "dispatch_va"),
                               ("KMP!", b"KMP!", "key_pressed_va"),
-                              ("BOT!", b"BOT!", "cmd_boot_va")):
+                              ("BOT!", b"BOT!", "cmd_boot_va"),
+                              ("EUS!", b"EUS!", "emit_usb_va")):
         _off = code.find(_pat)
         fetch_meta[_key] = mva + _off + 4 if _off >= 0 else 0
     if cfg.fetch:

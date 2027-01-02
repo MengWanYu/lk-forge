@@ -32,7 +32,7 @@
 | L3 | Deep Space Aurora（AMBA 资产） | ✔ | 曾真机 `AMBIENT_OK`；当前 lk2 无资产 → `asset_state=0x25` 回退 Classic | 真机 | 重新生成/校验 AMBA 并写 lk2，再验 `AMBIENT_OK` |
 | L3 | 60 FPS 微动画 + Push/Pop | ✔ | 代码在 `slot_c`，菜单已跑但动画未单独验证 | 离线 | 仿真 + 真机目视 |
 | L3 | 60 s AOD burn-in saver | ✔ | 代码在 `slot_c`，未验证（需 `current_time`） | 离线 | 仿真 + 真机静置 60 s |
-| L3 | 主题化 USB/刷写状态条（`EVT_USB_STATUS`） | ✔ | 镜区有事件发射（4 处），未验证 | 离线 | 仿真 + 真机刷写时看屏 |
+| L3 | 主题化 USB/刷写状态条（`EVT_USB_STATUS`） | ✔ | **离线 PASS**（`emu_usbstatus`）：`ui.loaded=0` ⇒ 零副作用（args 全零、不分发）；loaded=1 ⇒ magic `USBS`、op/done/total/reason 正确、起始 op `elapsed=0`、`part_name[]` 拷到 `preloader`、分发 `(8,args)` | 离线（`out/mt6797/emu_usbstatus.py`） | 真机刷写时目视状态条 |
 
 ## 2. 推进顺序（一项一提交，不混）
 

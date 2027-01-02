@@ -281,3 +281,11 @@
   - **TRUE-RED**：把镜像里 `AVB0` 魔数改一字节 ⇒ 合成出 `XVB0`，检查能抓到。
 - 六项 emu + diff_gate(v26) 全 PASS；`lk-baked-v26.img` 新 sha `32bfeaacd6f10981de96e5e35feb31a50b5246d51c774b46c3c8f75e4346c3f1`。
 - 仍待：真机跑一次 `fastboot boot <bare boot.img>` 才算真机验证。
+
+## P-22（2027-01-04）L3 主题化 USB/刷写状态条离线验证 PASS
+
+- 新增 `out/mt6797/emu_usbstatus.py`（跑发货镜像真实 `fn_emit_usb_status`，`EUS!` 锚 + 镜像过期断言）。
+- 用例（全 PASS）：U1 `ui.loaded=0` ⇒ **零副作用**（args 全零、不分发）；U2 loaded=1 ⇒ magic `USBS`(0x53425355)、
+  op/done/total 正确、起始 op `elapsed_ms=0`、分发 `EVT_USB_STATUS(8)`；U3 denied（op=6, reason=2）⇒ `elapsed=0`；
+  U4 `part_name[]` 拷到 `preloader`。
+- 七项 emu + 两条 diff_gate 全 PASS；镜像：`lk-stable-v28` `d5bbb5c9…f99b`、`lk-baked-v26` `4b22598f…61470`。
