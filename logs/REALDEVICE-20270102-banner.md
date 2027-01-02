@@ -74,3 +74,16 @@
 `%s Loading LK2 Partition...`、`%s lk active = %x, lk2 active = %x`、`Enter mtk_kpd_gpio_set!`、
 `download keys are pressed`。⇒ 之前关于 `lk2` 与"LK 里读 GPIO 是否需要初始化"的 UNKNOWN，有望用这个件关掉。
 分析单：RE-20270102-PRELOADER。
+
+## 8 GPIO 探针版（2027-01-02 15:4x，真机）
+
+| 项 | 值 |
+|---|---|
+| 镜像 | `out/mt6797/lk-probe-gpio.img`，sha256 `fd728c91be47d5648e465ea5f53a8826b7f0d64266ab0bc3fd8a8115033eda22` |
+| 与 banner 的差异 | **1,564 B**，全在 `file@0x7EDDC..0x7F53F`（mirror 段内） |
+| 新增内容 | 唯一一条 `ldrh` 读 `0x10010004` + 一行文字 `gpio 10010004 = 0xXXXX`（画在 `(64,160)`） |
+| 刷入 | `fastboot flash lk` OKAY → `reboot-bootloader` |
+| **真机结果** | **9 秒内 fastboot 枚举成功** ⇒ “在钩子点读一次该寄存器”是安全的，且不影响 USB |
+| 仍缺 | 屏上 `0xXXXX` 的**读数**（只有人眼能读；机器可读通道要等 menu3 把值写进 POLICY 页后用 mtkclient 回读） |
+
+结论：探针版**PASS**（安全、不破坏枚举）；它把“读寄存器”这一变量从“菜单卡死”里排除了。
