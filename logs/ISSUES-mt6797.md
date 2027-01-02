@@ -34,7 +34,17 @@
 - **修复方向（未实施）**：构建期把**当前 SLTX + POLICY 直接烘进可刷镜像**（`build_arm32_lk.py` 增 `--embed-sltx/--policy-flags`），
   做到"一次刷 = 镜区+槽+策略全一致"；另配 `scripts/restore_mt6797.sh` 一条命令复位三件套。未落地前：刷后必跑三件套清单（见 REALDEVICE 日志）。
 
-## I-3 Aurora 主题未接管（P1，B 项）
+## I-3 Aurora 主题未接管（P1，B 项）—— 进展 2027-01-02 20:3x
+
+- 已证伪一条【真机验证】：策略页 `flags=0x401` 里的 `0x400` 就是 **`POLICY_FLAG_UI_CLASSIC`**（`slot_c/include/lk_l1_api.h:107`），
+  等于我们一直在**强制 Classic**。改用 `flags=0x01`（只留 SLOT_EXEC）+ 重装带 `AMB_ASSET_PART="lk2"` 的槽后，
+  `oem stg1 remote 4` 仍报 `UI:CLASSIC_OK` ⇒ 强制位不是唯一原因。
+- 资产位姿已自查：`lk2@0` 实读头 = `414d 4241 0200 0000 949a 0800 ad05 fb84`（"AMBA" v2 / raw_len 0x89A94 / crc 0x84FB05AD）【真机验证，`fastboot fetch lk2`】；
+  槽包 `slot-amb1`（65,628 B，`--amb-asset-part lk2 --amb-asset-off 0` + `SLOT_FB_W/H=1200/1920`，sha 前 16 位 `8a10cb69f818cdd7`）已烘进 `lk-baked-v8/v9`；镜区 SlotUiExt 写的是 `asset_part="lk2"`（`core/arm32_mirror.py:2596`）。
+- 下一步（未做）：ambient 的**启动期入场判定**与 memalign/CRC 失败点需要设备侧原因码——
+  现状 `REMOTE_CMD_UI_STATE` 只报 `drawn&0xF`，没有原因；建议先加一个 `remote <n>` 原因码（AMB_NOEXT / AMB_BADHDR / AMB_CRC / AMB_OOM），再判。
+
+## I-3-orig Aurora 主题未接管（原始记录，留档）
 
 - 现状【真机验证】：AMBA 包已在 `lk2@0`（`LKF: assets flashed`，563,876 B，AMBA v2 头+CRC 合法，AMBA_MAX_LEN 0xC0000 ✓），
   POLICY 不含 `UI_CLASSIC` 位时 `remote 4` 仍报 `UI:CLASSIC_OK` ⇒ ambient 装载在真机 fail-closed。
