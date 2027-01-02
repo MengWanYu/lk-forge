@@ -30,8 +30,8 @@
 | L2 | Early Smart Gate / `boot_ticket` / Orange skip | ✔ | 代码在（orange 11 处、boot_ticket 2 处），本机未验证 | 离线 | 非 A/B 目标按 CAPABILITIES 裁剪 + 仿真 |
 | L3 | Classic ABL 菜单 | ✔ | ✔ 真机出图 + 音量/电源键可用 | 真机 | 保持 |
 | L3 | Deep Space Aurora（AMBA 资产） | ✔ | 曾真机 `AMBIENT_OK`；当前 lk2 无资产 → `asset_state=0x25` 回退 Classic | 真机 | 重新生成/校验 AMBA 并写 lk2，再验 `AMBIENT_OK` |
-| L3 | 60 FPS 微动画 + Push/Pop | ✔ | 代码在 `slot_c`，菜单已跑但动画未单独验证 | 离线 | 仿真 + 真机目视 |
-| L3 | 60 s AOD burn-in saver | ✔ | 代码在 `slot_c`，未验证（需 `current_time`） | 离线 | 仿真 + 真机静置 60 s |
+| L3 | 60 FPS 微动画 + Push/Pop | ✔ | **离线 PASS**：`build_slot_c --arch armv7 --anim --profile <mt6797>` → `[BUILD] armv7 code=65,564 B`、`[EMU-A32] PASS: all 8 events + fail-closed negatives`、`ALL PASS`/`EXIT=0`（sha `65d3549d…`）；arm64 同参数亦 PASS | 离线（`out/mt6797/_slotc_anim_a32.log`） | 真机目视动画/Push-Pop |
+| L3 | 60 s AOD burn-in saver | ✔ | 实现**在**（`slot_c/include/abl_fbui.h`：`ABL_DRAWN_PREDIM_ACTIVE` 50–60 s 预热+琥珀提示、`ABL_DRAWN_AOD_ACTIVE` 超暗漂移、按键/事件即唤醒）；**但 slot EMU 没有专门跑 idle→predim→AOD 序列** | 离线（代码存在性；未跑序列） | ①写一条 idle-tick 序列的离线断言 ②真机静置 60 s 目视 |
 | L3 | 主题化 USB/刷写状态条（`EVT_USB_STATUS`） | ✔ | **离线 PASS**（`emu_usbstatus`）：`ui.loaded=0` ⇒ 零副作用（args 全零、不分发）；loaded=1 ⇒ magic `USBS`、op/done/total/reason 正确、起始 op `elapsed=0`、`part_name[]` 拷到 `preloader`、分发 `(8,args)` | 离线（`out/mt6797/emu_usbstatus.py`） | 真机刷写时目视状态条 |
 
 ## 2. 推进顺序（一项一提交，不混）

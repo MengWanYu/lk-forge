@@ -289,3 +289,13 @@
   op/done/total 正确、起始 op `elapsed_ms=0`、分发 `EVT_USB_STATUS(8)`；U3 denied（op=6, reason=2）⇒ `elapsed=0`；
   U4 `part_name[]` 拷到 `preloader`。
 - 七项 emu + 两条 diff_gate 全 PASS；镜像：`lk-stable-v28` `d5bbb5c9…f99b`、`lk-baked-v26` `4b22598f…61470`。
+
+## P-23（2027-01-04）L3 60FPS 微动画离线 PASS；AOD 只有代码存在性证据
+
+- **动画（PASS）**：`python slot_c/build_slot_c.py --arch armv7 --anim --profile <mt6797 stable>`
+  → `[BUILD] armv7: code=65,564 B, sltx=65,596 B (SLTX CRC OK)`、`[EMU-A32] PASS: all 8 events + negative controls`、
+  `CROSS-ARCH FREESTANDING C SLTX: ALL PASS (armv7)`、`EXIT=0`（日志 `out/mt6797/_slotc_anim_a32.log`）。
+  arm64 同参数亦 PASS（`_slotc_anim_all.log`，但那是 demo-boot 模式，与本机无关，仅作对照）。
+- **AOD（不是 PASS）**：实现确实在 `slot_c/include/abl_fbui.h`（`ABL_DRAWN_PREDIM_ACTIVE` / `ABL_DRAWN_AOD_ACTIVE`、
+  50–60 s 预热、超暗漂移、唤醒清除），但 `build_slot_c` 的 EMU **没有** idle→predim→AOD 的序列断言。
+  所以只能写“代码存在、未跑序列”，不能写“已验证”。下一步：补一条按 30 ms tick 推进到 51 s/61 s 的离线断言。
