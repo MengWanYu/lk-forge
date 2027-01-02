@@ -42,7 +42,8 @@ allow_bin  = [0x200, 0x7C434]
 #   那 4 个槽在这台机上是空集。等效替代路径是本机唯一存在的 fb 直写（disp-re §4）。
 # =============================================================================================
 [mirror]
-build_tag = "lkf-v26"     # published as getvar lkf-ver (RAM only, no storage I/O)
+build_tag = "lkf-v26"
+fastboot_status_addr = "0x46088F04"   # stock fastboot status latch (3 = session dead)     # published as getvar lkf-ver (RAM only, no storage I/O)
 console = "selfdraw"
 
 # 日志缓冲取用方式（显式声明，不许静默跳过）：

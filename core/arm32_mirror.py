@@ -280,6 +280,7 @@ class Arm32MirrorConfig:
     # MENU3: record (gpio<<16 | choice) into our POLICY page so a mtkclient readback shows it.
     menu_record: bool = False
     build_tag: str = ""           # [mirror] build_tag: published as lkf-ver (RAM-only identity)
+    fastboot_status_addr: int = 0  # [mirror] fastboot_status_addr: stock fastboot status latch VA
     fetch: bool = False          # [mirror].fetch: fastboot `fetch:` partition readback
     menu_reset_arg: int = -1    # Start -> mtk_arch_reset(arg); -1 = not declared (refuses to build)
     menu_cmd_continue_bin: int = -1   # Start's primary entry (bin offset), menu-only
@@ -501,6 +502,16 @@ class Arm32MirrorConfig:
             fetch_enabled_cfg = fe_raw.strip().lower() in ("true", "1", "yes", "on")
         else:
             raise Arm32MirrorConfigError(f"invalid [mirror].fetch {fe_raw!r} (want a boolean)")
+        st_raw = mir.get("fastboot_status_addr", "")
+        fastboot_status_addr = 0
+        if str(st_raw).strip():
+            try:
+                fastboot_status_addr = int(str(st_raw).strip(), 0)
+            except ValueError as exc:
+                raise Arm32MirrorConfigError(f"invalid [mirror].fastboot_status_addr: {exc}") from exc
+            if not (0 < fastboot_status_addr < 0x100000000):
+                raise Arm32MirrorConfigError("invalid [mirror].fastboot_status_addr range")
+
         tag_raw = mir.get("build_tag", "")
         build_tag = str(tag_raw).strip()
         if len(build_tag) > 24:
@@ -829,6 +840,7 @@ class Arm32MirrorConfig:
             probe_gpio=probe_gpio,
             menu_record=menu_record,
             build_tag=build_tag,
+            fastboot_status_addr=fastboot_status_addr,
             fetch=fetch_enabled_cfg,
             menu_reset_arg=menu_reset_arg,
             key_code_vol_up=key_codes["key_code_vol_up"],
@@ -2037,22 +2049,9 @@ ff_di_done:
 
     .balign 4
 pnc_anchor:
-    .word 0x434e4150              @ "PANC" anchor: the offline self-reset emu enters here
-ff_panic_reset:                        @ any storage/transport error lands here
-    @ On this unit a failed storage access leaves the fastboot session unusable (stock
-    @ fastboot_tx latches status=3, the host then only sees "no link"). Rebooting into
-    @ fastboot ourselves turns "operator must power-cycle" into "10 s reboot".
-%(m_clrfb)s
-    mov     r0, #0
-    blx     r12
-%(m_rec)s
-    mov     r0, #0
-    blx     r12
-%(m_reset)s
-    mov     r0, #1                     @ mode 1 = normal reset (TOPRGU)
-    blx     r12
-ff_panic_spin:
-    b       ff_panic_spin              @ mtk_arch_reset should not return
+    .word 0x434e4150              @ "PANC" anchor for the offline self-reset emu
+ff_panic_reset:                        @ single implementation lives in the main asm
+    b       fn_panic_reset
 
 ff_parse_0x:                           @ r0=cursor -> r0=value, r1=cursor, r2=1/0
     push    {r3, r4, lr}
@@ -2793,6 +2792,29 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
         fetch_reg = ""
         fetch_pool_extra = ""
 
+    # Stock latches its fastboot status word to 3 after a failed write, after which every
+    # command only answers "flash write failure" (power-cycle / BROM needed). When the
+    # profile tells us where that word lives we self-reset instead. The address is
+    # target-specific (MT6797 0x46088F04, Y7s different base) -> never hardcode it.
+    flash_latch_check = ""
+    if cfg.fastboot_status_addr:
+        _sa = cfg.fastboot_status_addr
+        flash_latch_check = (f"    movw    ip, #0x{_sa & 0xFFFF:04x}" + chr(10)
+                            + f"    movt    ip, #0x{(_sa >> 16) & 0xFFFF:04x}" + chr(10)
+                            + "    ldr     r1, [ip]" + chr(10)
+                            + "    cmp     r1, #3" + chr(10)
+                            + "    bne     guard_flash_ok" + chr(10)
+                            + "    bl      fn_panic_reset" + chr(10))
+
+    reset_rec_call = ""
+    if getattr(cfg, "menu_set_recovery_bin", -1) >= 0:
+        _rv = cfg.alias_base + cfg.menu_set_recovery_bin
+        _nl = chr(10)
+        reset_rec_call = (f"    movw    ip, #0x{_rv & 0xFFFF:04x}" + _nl
+                          + f"    movt    ip, #0x{(_rv >> 16) & 0xFFFF:04x}" + _nl
+                          + "    mov     r0, #0" + _nl
+                          + "    blx     ip" + _nl)
+
     menu_pool_extra = (
         "lit_menu_cmd_continue:   .word 0x%08x\n"
         "lit_menu_set_clr_fb:     .word 0x%08x\n"
@@ -3468,15 +3490,12 @@ eus_done:
     @   handler ABI (r0=part, r1=dl_base, r2=dl_size).
     @ Fail-closed write-guard ALWAYS runs first; telemetry fires only when SLTX loaded.
     @ =========================================================================
-fn_panic_reset:                        @ always present: set_clr_fb(0) + recovery(0) + reset(1)
+fn_panic_reset:                        @ always present: clear modes, then reset
     movw    ip, #0x{cfg.funcs["set_clr_fastboot_mode"] & 0xFFFF:04x}
     movt    ip, #0x{(cfg.funcs["set_clr_fastboot_mode"] >> 16) & 0xFFFF:04x}
     mov     r0, #0
     blx     ip
-    movw    ip, #0x{(cfg.alias_base + cfg.menu_set_recovery_bin) & 0xFFFF:04x}
-    movt    ip, #0x{((cfg.alias_base + cfg.menu_set_recovery_bin) >> 16) & 0xFFFF:04x}
-    mov     r0, #0
-    blx     ip
+    {reset_rec_call}
     movw    ip, #0x{cfg.funcs["mtk_arch_reset"] & 0xFFFF:04x}
     movt    ip, #0x{(cfg.funcs["mtk_arch_reset"] >> 16) & 0xFFFF:04x}
     mov     r0, #1
@@ -3513,16 +3532,7 @@ fn_guard_flash:
     mov     r2, r6
     ldr     ip, lit_cmd_flash
     blx     ip
-    @ A failed write makes stock latch [0x46088F04] = 3, after which every fastboot
-    @ command only answers "flash write failure" and the operator has to power-cycle or
-    @ go BROM. Reboot into fastboot ourselves instead: the next attempt then starts from
-    @ a clean UDC, i.e. one flash failure costs ~10 s, not a manual rescue.
-    ldr     ip, lit_tx_status
-    ldr     r1, [ip]
-    cmp     r1, #3
-    bne     guard_flash_ok
-    bl      fn_panic_reset
-guard_flash_ok:
+{flash_latch_check}guard_flash_ok:
     mov     r1, #0
     str     r1, [r7, #0x00]           @ active = 0
     mov     r0, #5                    @ USB_OP_FLASH_OK

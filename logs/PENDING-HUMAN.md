@@ -201,3 +201,19 @@
 - v28 重新构建（加了 `WGD!` 锚，供 emu 定位）：sha256
   `d2879cbd75562d2cd5f721819e324b9235811df8d8c627b895320ba8caf561c4`；`diff_gate` PASS + SELFCHECK TRUE-RED。
 - 已知：v28 仍是“零运行时存储 I/O”的菜单件（`FTCH`/`RKL!`/`!BPB` 均无）。
+
+## P-15（2027-01-04）零回归发现自己引入的跨机型 bug —— 已修
+
+- **基线对证（criterion ④）**：`git worktree add G:/work/lkf-base 56144e0` 跑 `verify/emu_arm32_y7s.py`
+  → **基线也是红**（`ValueError: body_len 65616 out of range [4, 65536]`），所以 Y7s 这条是既有红。
+- **但今天的红换了位置**（`UC_ERR_READ_UNMAPPED`），说明是我的改动让流程走得更远后崩的。查出两处**我引入的跨机型 bug**：
+  1. `fn_panic_reset` 无条件调用 `set_recovery_mode`，而 Y7s 的 profile **没有** `menu_set_recovery_bin`（值 -1）
+     ⇒ 会跳到 `0x4C3FFFFF`。修：只在 `>= 0` 时生成这次调用。
+  2. flash 包装器里把 `[0x46088F04]`（MT6797 的 status latch）**写死**在代码里；Y7s 基址是 `0x4C400000`，
+     该地址在 Y7s 上非法 ⇒ 仿真直接 READ_UNMAPPED。修：改成 profile 键 `[mirror].fastboot_status_addr`，
+     没配就不生成这段检查（MT6797 配 `0x46088F04`）。
+- 顺带：`ff_panic_reset` 改成 `b fn_panic_reset` 的别名，复位序列只有**一份**实现（不再两处重复）。
+- 重建后 MT6797 两条线仍全绿：`emu_guard` PASS、`emu_lkr` PASS、`emu_fetch` PASS、`diff_gate` PASS。
+  - `lk-stable-v28.img` sha `363949f74fb5cf75176ff088e32a12230471046f7b3f5ec9f5e4f7e330f5b006`
+  - `lk-baked-v26.img` sha `c66b63d847ef0772b27017bb4a7a05128a13407dfda969614be320ecd85e92f2`
+- **教训**：任何“绝对地址”进共享代码前必须先问“别的机型有没有这个地址”，并由 profile 提供、缺省不生成。
