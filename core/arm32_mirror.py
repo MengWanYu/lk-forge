@@ -64,6 +64,9 @@ MIRROR_OFF_API_TBL = 0x4100        # 104 B L1ApiTable (26 x 4 B)
 MIRROR_OFF_SCRATCH = 0x4200        # 64 B scratch for fn_mirror_load_slot
 MIRROR_OFF_GUARD_SCRATCH = 0x4280  # 64 B scratch for write-guard & oem stg1 policy
 FF_TRACE_OFF = 0x5000  # fetch trace ring inside the mirror window (fixed VA, no labels)
+FF_HDR_OFF = 0x4900    # 16 B DATA<len> header staging for fetch: (NOT the download buffer:
+                       # the payload lives there and a header written on top of it corrupts
+                       # bytes 0..11 of every response -- v15 bug, 2027-01-02)
 MIRROR_OFF_RAM_BOOT = 0x4300       # 32 B RamBootState (dynamic fastboot boot)
 MIRROR_OFF_SYNTH_AVB0 = 0x4400     # 512 B synthesized AVB0 + AvbHashDescriptor
 MIRROR_OFF_VIRT_AVBF = 0x4600      # 64 B virtual/relocated AVBf footer
@@ -1618,23 +1621,54 @@ ff_part_end:
 %(m_trace)s
     mov     r3, #0x4f                  @ 'O' bio_open ok
     strb    r3, [r12, #2]
-    @ --- read the WHOLE requested range first ------------------------------------
+    @ --- read the WHOLE requested range first, ACCUMULATING ----------------------
     @   A short bio_read must fail BEFORE the DATA header goes out: once the host
     @   has the DATA + 8 hex digits status it reads that many payload bytes, so a FAIL
     @   afterwards is consumed as payload ("Failed to read all 32768 bytes").
+    @   Real device (v14, 2027-01-02): single 0x8000 reads came back SHORT at random
+    @   offsets (0x8000 / 0x48000 / 0x30000 on three consecutive runs), so one shot
+    @   per chunk is not enough -- ask for the REMAINDER until the segment is full and
+    @   only give up after 8 consecutive stalls.
+    @   r4 = got, r6 = stall counter, r7 = want (r6 was the part-name scratch, dead here)
+    mov     r4, #0
+    mov     r6, #0
+ff_rd_loop:
+    cmp     r4, r9
+    bhs     ff_rd_done
+    sub     r7, r9, r4                 @ remaining
+    cmp     r7, #0x8000
+    movhi   r7, #0x8000
     sub     sp, sp, #8
-    str     r9, [sp, #0]
+    str     r7, [sp, #0]
     mov     r0, r10
-    mov     r1, r5
-    mov     r2, r8
+    add     r1, r5, r4
+    add     r2, r8, r4
     mov     r3, #0
     bl      adapter_bio_read
     add     sp, sp, #8
-    cmp     r0, r9
-    blt     ff_fail_io
-    @ --- DATA<total-len> header, staged in the stock download buffer -------------
-    ldr     r0, lit_ff_data_magic
-    str     r0, [r5, #0]
+    cmp     r0, #0
+    ble     ff_rd_stall
+    add     r4, r4, r0                 @ accept the partial, next round takes the rest
+    mov     r6, #0
+    b       ff_rd_loop
+ff_rd_stall:
+    add     r6, r6, #1
+    cmp     r6, #8
+    bhi     ff_rd_dead
+    b       ff_rd_loop
+ff_rd_dead:
+%(m_trace)s
+    mov     r3, #0x72                  @ 'r' read stalled out (disk side)
+    strb    r3, [r12, #7]
+    b       ff_fail_io
+ff_rd_done:
+    @ --- DATA<total-len> header, staged in the MIRROR WINDOW --------------------
+    @   NOT in the download buffer: the payload lives there, and writing the header
+    @   over it destroyed the first 12 bytes of every response (v15 bug, caught by the
+    @   offline payload-integrity assertion before it ever reached the device).
+%(m_magic)s
+%(m_hdr)s
+    str     r0, [r12, #0]
     mov     r4, #4
     mov     r2, #28
     mov     r7, r9                     @ total length
@@ -1644,7 +1678,7 @@ ff_hexloop:
     cmp     r3, #9
     addhi   r3, r3, #0x57
     addls   r3, r3, #0x30
-    strb    r3, [r5, r4]
+    strb    r3, [r12, r4]
     add     r4, r4, #1
     subs    r2, r2, #4
     bpl     ff_hexloop
@@ -1652,7 +1686,8 @@ ff_hexloop:
     ldr     r0, [r12]
     cmp     r0, #0
     beq     ff_tx_fail                 @ not connected -> FAIL, never wait on the event
-    mov     r0, r5
+%(m_hdr)s
+    mov     r0, r12
     mov     r1, #12
 %(m_tx)s
     blx     r12
@@ -1699,6 +1734,9 @@ ff_ok:
     blx     r12
     b       ff_done
 ff_tx_fail:
+%(m_trace)s
+    mov     r3, #0x74                  @ 't' tx/transport failed (USB side)
+    strb    r3, [r12, #7]
 %(m_fail)s
     mov     r0, #0
     blx     r12
@@ -2303,8 +2341,14 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
                 f"    movt    {reg}, #0x{(val >> 16) & 0xFFFF:04x}\n"
             )
 
+        hdr_va = mva + FF_HDR_OFF
+        if FF_HDR_OFF + 16 > FF_TRACE_OFF:
+            raise Arm32MirrorConfigError("FF_HDR_OFF overlaps the fetch trace ring")
+
         fetch_asm = _FETCH_ASM_TMPL % {
             "m_scratch": _ld32("r12", cfg.guard_scratch_va),
+            "m_hdr": _ld32("r12", hdr_va),
+            "m_magic": _ld32("r0", 0x41544144),          # "DATA" little-endian
             "m_trace": _ld32("r12", trace_va),
             "m_dl": _ld32("r12", 0x4609E048),
             "m_gate": _ld32("r12", 0x460807C4),

@@ -45,3 +45,22 @@
 
 ---
 维护：本文件只记“必须有手才能做”的事；其余继续推进不受影响。
+
+## P-4（2027-01-02 晚）需要一次断电 —— fetch lk2 把 LK 命令线程卡死
+
+- **现象**：`fastboot devices` 仍列出设备，但任何命令回 `FAILED (Write to device failed (no link))`；`getvar` 三次超时。
+- **机制（真机 + IDA）**：我把 `fastboot fetch lk2` 放在前台命令里，工具 180 s 预算到点杀掉主机 `fastboot.exe`；
+  设备侧仍在 stock `fastboot_tx`（`0x4602AE58`）里等那笔 USB 完成事件，而**这个等待没有超时** ⇒ 线程永久阻塞。
+- **软件侧救不了**：只能彻底断电（拔 USB 供电 + 长按电源 ≥10 s）再上电。
+- **恢复后顺序**（每步都要判据）：
+  1. `fastboot fetch lk out/mt6797/lk-after-v16.bin`（**后台进程跑，别放在会被预算杀的命令里**）→
+     `sha256sum` 应等于 `76634fca1397034cc66f67049e0e03747c55fe498fdf16891a4c679d4ad19d6d`（v16 写入成功 + 累加读盘可用）。
+  2. `fastboot flash lk2 out/mt6797/ambient_assets.amba`（563,876 B）→ `reboot-bootloader` →
+     `oem lkamb` 应回 `lkf-tr: 0100`，`oem stg1 remote 4` 应回 `UI:AMBIENT_OK`。
+  3. 若第 1 步 sha 不符 ⇒ 先 `fetch lk` 取全量对证、再决定重刷，不许连刷。
+- **回退件**：`out/mt6797/lk-baked-v14.img`（sha `e809430c…`，真机验证 AMBIENT_OK 的那颗）、稳定锚 `lk-banner-v3.img`（`f5b5c863…`）。
+
+## P-5 当前 lk2 状态（判读）
+
+- `oem lkamb` → `lkf-tr: 2500` ⇒ `asset_state=0x25`（AMBA 魔数/版本/长度校验失败）、`ui_flags=0x00`。
+- 即 **lk2 里没有有效 AMBA 包**（上一轮 `flash lk2` 还原进行中被预算打断 + 随后断电）。Aurora 因此按设计 fail-closed 退 Classic。
