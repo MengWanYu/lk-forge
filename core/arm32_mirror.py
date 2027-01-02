@@ -64,6 +64,11 @@ MIRROR_OFF_API_TBL = 0x4100        # 104 B L1ApiTable (26 x 4 B)
 MIRROR_OFF_SCRATCH = 0x4200        # 64 B scratch for fn_mirror_load_slot
 MIRROR_OFF_GUARD_SCRATCH = 0x4280  # 64 B scratch for write-guard & oem stg1 policy
 FF_TRACE_OFF = 0x5000  # fetch trace ring inside the mirror window (fixed VA, no labels)
+FF_LKR_BUF = 0x4A00    # 512 B `oem lkr` sector window. Sub-sector reads (16 B) returned the
+                       # right bytes ONCE and then wedged the UDC on this unit, so the probe
+                       # always reads one full 0x200 sector at a 0x200-aligned offset and
+                       # slices the requested bytes out of it.
+FF_LKR_OUT = 0x4C80    # 160 B `oem lkr` hex output (2 chars/byte + NUL)
 FF_HDR_OFF = 0x4900    # 16 B DATA<len> header staging for fetch: (NOT the download buffer:
                        # the payload lives there and a header written on top of it corrupts
                        # bytes 0..11 of every response -- v15 bug, 2027-01-02)
@@ -1809,16 +1814,30 @@ lkr_len:
     bl      adapter_bio_open
     cmp     r0, #0
     beq     lkr_ioerr
+%(m_trace)s
+    mov     r3, #0x31                  @ '1' bio_open ok
+    strb    r3, [r12, #7]
+    movw    r8, #0x1ff                 @ 0x1ff is NOT an ARM rotated-8-bit immediate
+    and     r8, r6, r8                 @ slice offset inside the sector
+    bic     r6, r6, r8                 @ sector-aligned read offset (clear those bits)
     sub     sp, sp, #8
-    str     r7, [sp, #0]
+    mov     r3, #0x200                 @ always read one whole sector
+    str     r3, [sp, #0]
+%(m_lkrbuf)s
+    mov     r5, r12                    @ read into our own mirror buffer
     mov     r1, r5
     mov     r2, r6
     mov     r3, #0
     bl      adapter_bio_read
     add     sp, sp, #8
-    cmp     r0, r7
+    cmp     r0, #0x200
     blt     lkr_ioerr
-    add     r9, r5, #0x100             @ hex out (max 128 chars + NUL)
+    add     r5, r5, r8                 @ start of the requested bytes
+%(m_trace)s
+    mov     r3, #0x32                  @ '2' bio_read ok
+    strb    r3, [r12, #7]
+%(m_lkrout)s
+    mov     r9, r12                    @ hex out in the mirror window (max 128 + NUL)
     mov     r10, #0
 lkr_hex:
     cmp     r10, r7
@@ -1840,19 +1859,32 @@ lkr_hex:
 lkr_hex_done:
     mov     r3, #0
     strb    r3, [r9]
-%(m_info)s
-    add     r0, r5, #0x100
+%(m_lkrout)s                           @ r9 advanced by 2*len: reload the base
+    mov     r0, r12
+%(m_info)s                             @ must come LAST: it sets ip to fastboot_info
     blx     r12
+%(m_trace)s
+    mov     r3, #0x33                  @ '3' info sent
+    strb    r3, [r12, #7]
 %(m_okay)s
     mov     r0, #0
     blx     r12
+%(m_trace)s
+    mov     r3, #0x34                  @ '4' okay sent
+    strb    r3, [r12, #7]
     b       lkr_done
 lkr_bad:
+%(m_trace)s
+    mov     r3, #0x46                  @ 'F' bad args
+    strb    r3, [r12, #7]
 %(m_fail)s
     adr     r0, str_lkr_badmsg
     blx     r12
     b       lkr_done
 lkr_ioerr:
+%(m_trace)s
+    mov     r3, #0x45                  @ 'E' io error
+    strb    r3, [r12, #7]
 %(m_fail)s
     adr     r0, str_lkr_ioerr
     blx     r12
@@ -2459,10 +2491,14 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
         hdr_va = mva + FF_HDR_OFF
         if FF_HDR_OFF + 16 > FF_TRACE_OFF:
             raise Arm32MirrorConfigError("FF_HDR_OFF overlaps the fetch trace ring")
+        if FF_LKR_OUT + 160 > FF_TRACE_OFF or FF_LKR_BUF + 0x200 > FF_LKR_OUT:
+            raise Arm32MirrorConfigError("FF_LKR_* overlaps the fetch trace ring")
 
         fetch_asm = _FETCH_ASM_TMPL % {
             "m_scratch": _ld32("r12", cfg.guard_scratch_va),
             "m_hdr": _ld32("r12", hdr_va),
+            "m_lkrbuf": _ld32("r12", mva + FF_LKR_BUF),
+            "m_lkrout": _ld32("r12", mva + FF_LKR_OUT),
             "m_info": _ld32("r12", cfg.funcs["fastboot_info"]),
             "m_magic": _ld32("r0", 0x41544144),          # "DATA" little-endian
             "m_trace": _ld32("r12", trace_va),
