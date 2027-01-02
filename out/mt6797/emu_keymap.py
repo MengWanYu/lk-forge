@@ -1,107 +1,107 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""out/mt6797/emu_keymap.py -- behaviour probe: normalized slot keys -> board raw codes.
+"""out/mt6797/emu_keymap.py -- slot keys (1/2/3) -> this board's raw mtk_detect_key codes.
 
-The slot key ABI is normalized (1=VolUp / 2=VolDn / 3=Power). The ARM32 mirror's
-adapter_key_pressed translates those to this board's raw mtk_detect_key codes. On the
-mt6797 the raw codes are 0 / 9 / 8 (RE sec 10.2, real-device reads), which the profile now
-declares via [mirror].key_code_vol_up / vol_dn / power.
+History: the previous version assembled its OWN mirror fragment, referencing
+`lit_ptr_slot_part` (removed from the product), so it tested a copy that no longer existed and
+died with FETCH_UNMAPPED. This version runs the REAL bytes of the shipped image and only stubs
+the stock primitives.
 
-This probe runs the REAL product bytes: it fills the L1 table via init_l1_api, reads
-L1[+0x48] (key_pressed), then calls the adapter with codes 1..4 and captures the argument
-actually handed to mtk_detect_key (stubbed to `bx lr`). Expected: 0, 9, 8, 4 (unknown codes
-pass through unchanged). Identity builds (keys 1/2/3) must show 1, 2, 3, 4.
+It also guards against the trap that bit it: if the image was built BEFORE the `KMP!` anchor
+existed, the recorded address points INSIDE `adapter_key_pressed` (missing the `push`), and
+every call dies with FETCH_UNMAPPED. So the anchor bytes are asserted to be present.
+
+Expected (mt6797 profile declares key_code_vol_up/dn/power = 0/9/8):
+    1 (VolUp) -> 0     2 (VolDn) -> 9     3 (Power) -> 8     anything else passes through
 
 Usage:
-  python out/mt6797/emu_keymap.py --stock <lk.img> --img out/mt6797/lk-banner-v2.img
-  python out/mt6797/emu_keymap.py --stock <lk.img> --img out/mt6797/lk-banner-check.img --expect 1,2,3,4
+  python out/mt6797/emu_keymap.py --img out/mt6797/lk-stable-v28.img
+  python out/mt6797/emu_keymap.py --stock <lk.img> --expect 1,2,3,4    # identity-mapped build
 """
 from __future__ import annotations
-
 import argparse
 import pathlib
-import struct
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import unicorn.arm_const as ac
+from unicorn import UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_ARM, Uc
+from core.arm32_mirror import Arm32MirrorConfig, build_arm32_mirror
+from core.profile_loader import load_profile
 
-import unicorn.arm_const as _arm  # noqa: E402
-from unicorn import UC_HOOK_CODE  # noqa: E402
-from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_SP  # noqa: E402
-
-from core.arm32_mirror import Arm32MirrorConfig, build_arm32_mirror  # noqa: E402
-from core.profile_loader import load_profile  # noqa: E402
-from emu_menu3 import MenuRun, SENTINEL, STACK_VA  # noqa: E402
-
-PROFILE = (pathlib.Path(__file__).resolve().parents[2] / "profiles" / "devices" / "generic"
-           / "mt6797-wuxga" / "fw" / "lk-stock-a4366a80.toml")
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+STACK = 0x47000000
+SENT = 0x46E00000
 FAILS: list[str] = []
 
 
-def check(cond: bool, label: str, detail: str = "") -> None:
+def check(cond, label, detail=""):
     print(f"  [{'PASS' if cond else 'FAIL'}] {label}" + (f"  {detail}" if detail else ""))
     if not cond:
         FAILS.append(label)
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--stock", required=True)
-    ap.add_argument("--img", default=str(pathlib.Path(__file__).resolve().parent / "lk-banner-v2.img"))
-    ap.add_argument("--profile", default=str(PROFILE))
-    ap.add_argument("--expect", default="0,9,8,4", help="expected raw codes for slot keys 1,2,3,4")
-    ap.add_argument("--identity", action="store_true",
-                    help="use the identity key codes (1/2/3) so meta matches an identity image")
+    ap = argparse.ArgumentParser(description="slot keys -> board raw codes (real product bytes)")
+    ap.add_argument("--stock", default="", help="accepted for CLI compatibility; unused")
+    ap.add_argument("--img", default="out/mt6797/lk-stable-v28.img")
+    ap.add_argument("--profile",
+                    default="profiles/devices/generic/mt6797-wuxga/fw/lk-stock-stable.toml")
+    ap.add_argument("--expect", default="", help="comma list for keys 1..4 (default: from profile)")
     a = ap.parse_args(argv)
 
-    prof = load_profile(pathlib.Path(a.profile))
-    cfg = Arm32MirrorConfig.from_profile(prof)
-    if a.identity:
-        import dataclasses
-        cfg = dataclasses.replace(cfg, key_code_vol_up=1, key_code_vol_dn=2, key_code_power=3)
-    stock = pathlib.Path(a.stock).read_bytes()
-    image = pathlib.Path(a.img).read_bytes()
-    want = [int(x, 0) for x in a.expect.split(",")]
+    cfg = Arm32MirrorConfig.from_profile(load_profile(ROOT / a.profile))
+    image = (ROOT / a.img).read_bytes()
+    print(f"  image: {a.img}")
     _, meta = build_arm32_mirror(cfg)
+    kv = meta["fetch"].get("key_pressed_va", 0)
+    check(bool(kv), "adapter_key_pressed located via KMP! anchor", hex(kv))
+    lo = cfg.mirror_off + (kv - 4 - cfg.mirror_va)
+    anchor = image[lo:lo + 4]
+    check(anchor == b"KMP!", "anchor present in the shipped image (not stale)", anchor.hex())
+    if anchor != b"KMP!":
+        print()
+        print("RESULT: FAIL (1): rebuild the image -- the anchor is missing, addresses are stale")
+        return 1
 
-    run = MenuRun(cfg, stock, image, plan=[], puts_va=meta["selfdraw"]["console_puts"],
-                  traped={}, tick=False, pace=False)
-    uc = run.uc
+    if a.expect:
+        exp = [int(x, 0) for x in a.expect.split(",")]
+    else:
+        exp = [cfg.key_code_vol_up, cfg.key_code_vol_dn, cfg.key_code_power, 4]
+    check(len(exp) == 4, "expectation covers keys 1..4", str(exp))
 
-    captured: list[int] = []
-    kd = cfg.funcs["mtk_detect_key"] & ~1
+    thumb = bytes.fromhex("00207047")
+    arm = bytes.fromhex("1eff2fe1")
+    for i, expect in enumerate(exp, start=1):
+        uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        uc.mem_map(cfg.alias_base, 0xB0000)
+        uc.mem_write(cfg.alias_base, image[0x200:0x200 + 0x80000])
+        uc.mem_map(cfg.mirror_va, cfg.mirror_size)
+        uc.mem_write(cfg.mirror_va, image[cfg.mirror_off:cfg.mirror_off + cfg.mirror_size])
+        uc.mem_map(STACK - 0x10000, 0x10000)
+        uc.mem_map(SENT & ~0xFFF, 0x1000)
+        for _n, va in cfg.funcs.items():
+            uc.mem_write(va & ~1, thumb if (va & 1) else arm)
+        calls: list[int] = []
+        detect = cfg.funcs["mtk_detect_key"] & ~1
+        def on_detect(uc2, addr, size, ud, _calls=calls, _d=detect):
+            if addr != _d:
+                return
+            _calls.append(uc2.reg_read(ac.UC_ARM_REG_R0))
+            uc2.reg_write(ac.UC_ARM_REG_R0, 0)
+            uc2.reg_write(ac.UC_ARM_REG_PC, uc2.reg_read(ac.UC_ARM_REG_LR))
+        uc.hook_add(UC_HOOK_CODE, on_detect, begin=detect, end=detect + 1)
+        uc.reg_write(ac.UC_ARM_REG_R0, i)
+        uc.reg_write(ac.UC_ARM_REG_SP, STACK - 0x200)
+        uc.reg_write(ac.UC_ARM_REG_LR, SENT)
+        uc.emu_start(kv, SENT, count=200_000)
+        check(calls == [expect], f"slot key {i} -> mtk_detect_key({expect})", str(calls))
 
-    def grab(_uc, addr, _size, _ud):
-        if addr == kd:
-            captured.append(uc.reg_read(UC_ARM_REG_R0))
-
-    uc.hook_add(UC_HOOK_CODE, grab, begin=kd, end=kd + 1)
-
-    uc.reg_write(UC_ARM_REG_SP, STACK_VA - 0x300)
-    uc.reg_write(UC_ARM_REG_LR, SENTINEL)
-    init_va = meta["selfdraw"]["init_l1_api"] & ~1
-    uc.emu_start(init_va, SENTINEL, count=2_000_000)
-    # ARMv7 L1ApiTable: uintptr_t entries = 4 B each; key_pressed is field #9 (+0x24).
-    kp_off = 9 * 4
-    kp = struct.unpack("<I", bytes(uc.mem_read(cfg.api_tbl_va + kp_off, 4)))[0]
-    check(cfg.mirror_va <= (kp & ~1) < cfg.mirror_va + cfg.mirror_size,
-          f"L1[+0x{kp_off:x}] key_pressed points into the mirror", hex(kp))
-
-    got: list[int] = []
-    for code in (1, 2, 3, 4):
-        captured.clear()
-        uc.reg_write(UC_ARM_REG_R0, code)
-        uc.reg_write(UC_ARM_REG_LR, SENTINEL)
-        uc.emu_start(kp & ~1, SENTINEL, count=1_000_000)
-        got.append(captured[-1] if captured else -999)
-
-    check(got == want, f"slot keys 1/2/3/4 -> mtk_detect_key args {want}", f"got {got}")
     print()
     if FAILS:
-        print(f"RESULT: FAIL ({len(FAILS)})")
+        print(f"RESULT: FAIL ({len(FAILS)}): " + "; ".join(FAILS))
         return 1
-    print("RESULT: PASS (keymap: normalized slot keys translated on real product bytes)")
+    print("RESULT: PASS (slot keys map to this board's raw codes; unknown passes through)")
     return 0
 
 

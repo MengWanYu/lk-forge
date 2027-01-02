@@ -248,3 +248,14 @@
   - 实测：`python slot_c/build_slot_c.py --profile profiles/z8-v24-public.toml` → `arm64 + armv7 ALL PASS`、`EXIT=0`。
 - **仍未修的既有红**：`EMU_MT6991_SLOT_C`（OnePlus Ace 5 Ultra，A64 线；与本机移植无关，记录在案）。
 - 顺带修：`--max-body` 传 int 时不再 `int(x,0)`（run_all 之前在这里 TypeError）。
+
+## P-19（2027-01-04）emu_keymap 重建 PASS + 抓到“镜像过期”这一类坑
+
+- **真因**：`key_pressed_va` 由**当前源码**算出，但镜像是**锚点加入之前**构建的 ⇒ 地址落在函数体内
+  （少了 `push`），一调用就 `FETCH_UNMAPPED`。同类问题也解释了 `emu_lkr` / `emu_fetch` 本轮为何突然红。
+- **修法**：四个 emu 都加“**锚点必须在镜像字节里**”的断言（`KMP!` / `!BPB` / `FTCH`），并重建镜像。
+- **结果（离线实测，六项全 PASS）**：
+  - `emu_guard` PASS、`emu_remote` PASS、`emu_keymap` PASS（1→0 / 2→9 / 3→8、未知 4→4）、
+    `emu_lkr` PASS、`emu_fetch` PASS、`diff_gate`（v28 与 v26）都 PASS + SELFCHECK TRUE-RED。
+  - `lk-stable-v28.img` sha `c37da8e6dce107a2378354d7406be76d8d3c43f328c98a178d7fb38e6320e2f8`
+  - `lk-baked-v26.img`  sha `122ee16f31476e24ef6b6fd6cc83f6ac9152f14f1a8ca157fb53cf6fd7618161`
