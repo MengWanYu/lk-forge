@@ -87,3 +87,15 @@
 | 仍缺 | 屏上 `0xXXXX` 的**读数**（只有人眼能读；机器可读通道要等 menu3 把值写进 POLICY 页后用 mtkclient 回读） |
 
 结论：探针版**PASS**（安全、不破坏枚举）；它把“读寄存器”这一变量从“菜单卡死”里排除了。
+
+## 9 菜单 v3（menu3）真机：**Start 路径通了**（2027-01-02 16:0x）
+
+| 项 | 值 |
+|---|---|
+| 镜像 | `out/mt6797/lk-menu3.img`，sha256 **`a3a03a29bb79f53a0ae4b4bbdc57783f01fa6c6733e55ae2e90979b6e6e5410e`** |
+| 我的复核 | 差异 8,115 B，**声明外 0**，7 段；mirror 内 **0 处** `boot_linux` 目标、2 处 `cmd_continue|1`；`diff_gate` PASS；我自造负控制**真红** |
+| 刷入 | `fastboot flash lk` OKAY → `reboot-bootloader` |
+| 真机时序 | t=0 复位；**t≈55 s `adb devices` 出现 `device`**（菜单 20 s 超时 → Start → stock `cmd_continue` → 引导系统成功） |
+| 结论 | **上一次让设备复位循环的 Start 路径，这次通了**：`cmd_continue` 在钩子点可用（前提：循环必须有界、不许等松键、每轮喂狗） |
+
+仍未验证：按键（Vol Up 上移 / Vol Down 确认）在真机上是否生效 —— 需要设备进 fastboot 期间人工按键。
