@@ -269,3 +269,15 @@
   八项闸门实测、两张镜像 sha、零回归三处修复、以及“未闭合清单”（EMU_MT6991_SLOT_C 既有红、
   Y7s real-byte gate SKIP、L2/L3 仿真待补、Aurora 资产待写 lk2）。
 - **仍未完成**（不进“完成”）：L2 RAM boot+AVB 仿真、L3 动画/AOD/USB 状态条验证、Aurora 资产落 lk2。
+
+## P-21（2027-01-04）L2 RAM `fastboot boot` + AVB0/AVBf 离线验证 PASS
+
+- 新增 `out/mt6797/emu_boot.py`（跑发货镜像真实 `fn_cmd_boot`，`BOT!` 锚定位，含“镜像过期”断言）。
+- 用例（全 PASS）：
+  - T1 `ui.loaded=0` ⇒ FAIL 帧、零分发、不 continue；
+  - T2 槽侧拒（dispatch 返回 0）⇒ 不 continue；
+  - T3 裸镜像 ⇒ `synth_avb0` 首 4 字节为 `AVB0`（实测 `41564230…`）、`has_synth_avb0=1`、尾调 `cmd_continue`；
+  - T4 镜像自带 AVBf 尾 ⇒ `has_virt_avbf=1`；
+  - **TRUE-RED**：把镜像里 `AVB0` 魔数改一字节 ⇒ 合成出 `XVB0`，检查能抓到。
+- 六项 emu + diff_gate(v26) 全 PASS；`lk-baked-v26.img` 新 sha `32bfeaacd6f10981de96e5e35feb31a50b5246d51c774b46c3c8f75e4346c3f1`。
+- 仍待：真机跑一次 `fastboot boot <bare boot.img>` 才算真机验证。

@@ -25,7 +25,7 @@
 | L1 | 严格 `fetch:`（`0x` 解析 + DATA 分块） | ✔ | **本机不可用**（运行时读盘必挂 UDC） | 真机 ×5 失败 | 改成 **boot 期采样**（`lkf-p0` 已通）或明确禁用；PR 里写清裁剪理由 |
 | L1 | 远程诊断 `EVT_REMOTE_CMD`（PING/STATUS/expdb 分页） | ✔ | **镜区离线 PASS**：`remote 1/3/0x1F` 正确分发 (7,val)+OKAY；9 位十六进制/空载荷被拒；**expdb 段（≥0x100）按 CAPABILITIES 裁剪**（`[mirror].remote_max_cmd=255`，越界直接 FAIL 且不分发——因为槽侧会做运行时 expdb 读，本机必挂 UDC）；TRUE-RED 已红。槽侧 PING/STATUS/UI_STATE/EXPDB/`RESET_AB_RETRY` 均有实现，`RESET_AB_RETRY` 在非 A/B 上读 misc 验 `BCAB`+CRC 失败即返回 0（fail-closed，已读码确认） | 离线（`out/mt6797/emu_remote.py`） | 无（本机已裁剪完毕） |
 | L1 | AEE panic 取证 | ✔ | 有 expdb dump（用户提供，全零 = 已被擦）；我方读取通道受上一条约束 | 真机（dump 存在） | 走 boot 期采样或用户 dd |
-| L2 | RAM `fastboot boot` + AVB0/AVBf 合成 | ✔ | 代码在（`MIRROR_OFF_SYNTH_AVB0`），本机未验证 | 离线 | 离线仿真 + 真机 `fastboot boot` 一次 |
+| L2 | RAM `fastboot boot` + AVB0/AVBf 合成 | ✔ | **离线 PASS**（`emu_boot`）：ui.loaded=0 失败即回 FAIL 且不 continue；槽拒 ⇒ 不 continue；裸镜像 ⇒ 合成 `AVB0`(magic 实测) + `has_synth_avb0=1` + 尾调 `cmd_continue`；带 AVBf 尾 ⇒ `has_virt_avbf=1`；TRUE-RED：改 `AVB0` 魔数 ⇒ 合成出 `XVB0` 被检查抓住 | 离线（`out/mt6797/emu_boot.py`）+ 真机待跑 `fastboot boot` | 真机一次 `fastboot boot <bare boot.img>` |
 | L2 | EFI1 UEFI 交接 | ✔（A64 参考） | 镜区**无 EFI1 代码** | 离线（grep=0） | 本机不适用（无 UEFI 需求）或在 PR 标 SKIP 并写理由 |
 | L2 | Early Smart Gate / `boot_ticket` / Orange skip | ✔ | 代码在（orange 11 处、boot_ticket 2 处），本机未验证 | 离线 | 非 A/B 目标按 CAPABILITIES 裁剪 + 仿真 |
 | L3 | Classic ABL 菜单 | ✔ | ✔ 真机出图 + 音量/电源键可用 | 真机 | 保持 |

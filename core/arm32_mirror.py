@@ -4438,6 +4438,9 @@ ram_bs_ret:
     @      and syncs D/I cache + ISB.
     @   5. Stops abl_ui thread (ui->loaded = 2) and tail-calls stock cmd_continue!
     @ =========================================================================
+    .balign 4
+bot_anchor:
+    .word 0x21544f42              @ "BOT!" anchor for the offline RAM-boot emu
 fn_cmd_boot:
     push    {{r4, r5, r6, r7, r8, r9, lr}}
     mov     r4, r1                    @ dl_base
@@ -5158,7 +5161,8 @@ str_dev_soc:
     # `fetch` is disabled, and the offline emus need their addresses.
     for _name, _pat, _key in (("WGD!", b"WGD!", "write_guard_va"),
                               ("DSP!", b"DSP!", "dispatch_va"),
-                              ("KMP!", b"KMP!", "key_pressed_va")):
+                              ("KMP!", b"KMP!", "key_pressed_va"),
+                              ("BOT!", b"BOT!", "cmd_boot_va")):
         _off = code.find(_pat)
         fetch_meta[_key] = mva + _off + 4 if _off >= 0 else 0
     if cfg.fetch:
