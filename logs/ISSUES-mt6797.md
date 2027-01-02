@@ -3,7 +3,13 @@
 > 本文件是 MT6797 白牌平板线的**唯一开放问题清单**。修复一条删一条（或标 FIXED + 提交号）。
 > 三档：`真机验证` / `离线验证` / `推测`。
 
-## I-1 `fetch:` 传输层 EPIPE（P1，阻塞 A 项收尾）
+## I-1 `fetch:` 传输层 EPIPE —— **FIXED 2027-01-02**（见 `logs/REALDEVICE-20270102-fetch.md`）
+
+> 真因两条：①fetch 模板里的远程 `lit_*` 被解析到错位地址（写野指针→SoC 复位）；②手写 tx 流程不对。
+> 修法：模板改 `movw/movt` 绝对立即数 + 直接调 stock `fastboot_tx`（0x4602AE58，Thumb 0x4602AE59）+ 前置 `[0x460807C4]` 门槛。
+> 判据【真机验证】：`fastboot fetch lk` 回读 sha256 == 刷入镜像 sha256（`143e0bce…`），expdb 10 MiB 45 s。
+
+## I-1-orig `fetch:` 传输层 EPIPE（原始记录，留档）
 
 - 现状【真机验证】：CLI 已按我们的私有格式发 `fetch:lk:0x00000000:0x00008000`（`publish(max-fetch-size)=0x8000` 生效），
   但首帧响应读取即 `Status read failed (Too many links)`（USB EPIPE），16–20 s 挂等 = handler 卡在 TX 完成事件等待。
@@ -14,7 +20,12 @@
   `sub_460276C0`（等待语义/事件值）、`sub_4602ACD0`（完成回调做什么）、`sub_4602AF70` 命令循环里 `0x46088F04` 的状态迁移、
   `sub_46013A7C` 的 `MEMORY[0x460807C4]` 门槛与 GPD/QMU 要求。IDB 会话：`C:/Users/Administrator/AppData/Local/Temp/re-20270102-mt6797/lk_payload_menu3re.elf`（imagebase 0x46000000）。
 
-## I-2 刷 `lk` 策略每次丢载荷（P1，设计缺陷）
+## I-2 刷 `lk` 丢载荷 —— **FIXED 2027-01-02**（见 `logs/REALDEVICE-20270102-fetch.md` §3）
+
+> 修法：`--sltx` + `--policy-flags 0x401` 把槽与策略烘进整分区镜像；构建侧 SLTX 校验改用 `[layout].sltx_max_body`。
+> 判据【真机验证】：刷 v7 后 `oem stg1` 直接回 `SLTX-C:A32_ALIVE`，不再需要两件套。
+
+## I-2-orig 刷 `lk` 策略每次丢载荷（原始记录，留档）
 
 - 现象【真机验证 3 次复现】：`fastboot flash lk <整镜>` 或 root-dd 整分区写入，会把
   **POLICY 页（file@0xFC000）与 SLTX 窗（file@0x84000..0x98000）一并覆盖成镜像里的空白**

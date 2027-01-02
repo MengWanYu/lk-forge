@@ -1516,6 +1516,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--work-part", default="lk_a", help="Default work partition name for EVT_ISSUE_TICKET")
     ap.add_argument("--policy-off", default=f"0x{POLICY_DEFAULT_OFF:X}", help="POLICY page byte offset")
     ap.add_argument("--expdb-ring-off", default="0x7E00000", help="2 MiB expdb tail ring byte offset")
+    ap.add_argument("--amb-asset-part", default="",
+                    help="Override AMB_ASSET_PART (partition holding the AMBA v2 pack, e.g. lk2)")
+    ap.add_argument("--amb-asset-off", default=None,
+                    help="Override AMB_ASSET_OFF (byte offset of the AMBA v2 pack, e.g. 0)")
     ap.add_argument("--max-body", default=0,
                     help="Override the SLTX body cap in bytes (0 = format default 64 KiB); "
                          "must match the mirror [layout].sltx_max_body")
@@ -1553,6 +1557,14 @@ def main(argv: list[str] | None = None) -> int:
             _norm = [d if d.startswith("-D") else f"-D{d}" for d in a.define]
             extra_defines = list(extra_defines or []) + _norm
         branding = None
+        if arch != "arm64":
+            if a.amb_asset_part:
+                branding = dict(branding or {})
+                branding["AMB_ASSET_PART"] = a.amb_asset_part
+            if a.amb_asset_off is not None:
+                extra_defines = list(extra_defines or []) + [
+                    f"-DAMB_ASSET_OFF=0x{int(a.amb_asset_off, 0):08x}u"
+                ]
         if arch == "arm64":
             # v64 route: x4 is never a pointer; ext lives in the loader's RW
             # scratch window. build_c_route is the SINGLE SOURCE shared with

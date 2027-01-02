@@ -196,9 +196,13 @@ def build_arm32_lk_image(
     # 6. Optional SLTX package at file@sltx_off
     sltx_len = 0
     if sltx_pkg is not None:
-        v = verify_slot_package(sltx_pkg)
+        # Cap must match the loader's lit_sltx_max_body ([layout].sltx_max_body);
+        # using the format default here made mt6797 (0x12000) reject its own slot pkg.
+        v = verify_slot_package(sltx_pkg, max_body=cfg.sltx_max_body)
         if not v["valid"]:
-            raise ValueError(f"invalid SLTX package: {v}")
+            raise ValueError(
+                f"invalid SLTX package: {v} (max_body=0x{cfg.sltx_max_body:x} from [layout].sltx_max_body)"
+            )
         validate_sltx_bounds(
             cfg.sltx_off,
             len(sltx_pkg),

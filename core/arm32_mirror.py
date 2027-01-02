@@ -63,6 +63,7 @@ MIRROR_OFF_SLOT_EXT = 0x4080       # 48 B SlotUiExt ("LXE3")
 MIRROR_OFF_API_TBL = 0x4100        # 104 B L1ApiTable (26 x 4 B)
 MIRROR_OFF_SCRATCH = 0x4200        # 64 B scratch for fn_mirror_load_slot
 MIRROR_OFF_GUARD_SCRATCH = 0x4280  # 64 B scratch for write-guard & oem stg1 policy
+FF_TRACE_OFF = 0x5000  # fetch trace ring inside the mirror window (fixed VA, no labels)
 MIRROR_OFF_RAM_BOOT = 0x4300       # 32 B RamBootState (dynamic fastboot boot)
 MIRROR_OFF_SYNTH_AVB0 = 0x4400     # 512 B synthesized AVB0 + AvbHashDescriptor
 MIRROR_OFF_VIRT_AVBF = 0x4600      # 64 B virtual/relocated AVBf footer
@@ -1540,24 +1541,42 @@ _SELFDRAW_BANNER_HOOK_CALL = (
 
 
 
-_FETCH_ASM_TMPL = r"""    @ =========================================================================
+_FETCH_ASM_TMPL = r"""
+    @ =========================================================================
     @ fetch: partition readback ([[mirror] fetch = true])
     @   protocol: fetch:<part>:0x<off>:0x<len>   (lowercase 0x, fail-closed)
-    @   reply   : DATA<8 hex digits> + raw 0x8000 chunks (udc single-request cap
-    @             0xFC00), then OKAY; any bad arg/part/read -> FAIL.
-    @   primitives (IDA-verified on this stock image):
-    @     udc send : sub_46013A7C(ctx, {buf,len,done_cb}); ctx = [0x46087EF0]
-    @     done_cb  : sub_4602ACD0 (same completion stub fastboot_info uses)
+    @   reply   : DATA<8 hex digits> + raw 0x8000 chunks, then OKAY; bad -> FAIL.
+    @   All data/function addresses are movw/movt immediates: the PC-relative
+    @   "ldr rN, lit_*" form used before resolved to the WRONG pool slot on the real
+    @   device (it loaded 0x46302378, a string, not a pointer) so the first strb wrote
+    @   to 0x686b6c26 and reset the SoC. This template keeps no distant literals.
+    @   primitives (IDA 5042bc06, imagebase 0x46000000):
+    @     fastboot_tx : 0x4602AE58 (Thumb) = fill [0x46088F00] descriptor, udc queue,
+    @                   wait event 0x46088F28, return bytes sent or -1 (status=3)
+    @     gadget gate : [0x460807C4] must be non-zero, else udc_send returns 0 without
+    @                   queueing and the wait would never complete -> preflight + FAIL
+    @     download buf: [0x4609E048] (stock fastboot download_base; DMA-proven buffer)
     @ =========================================================================
     .balign 4
 ff_anchor:
     .word 0x48435446              @ "FTCH" anchor for the offline fetch emu
-fn_cmd_fetch:                          @ r0=arg cursor, r1=dl_base (read buffer)
+fn_cmd_fetch:                          @ r0=arg cursor, r1=dl_base
     push    {r4, r5, r6, r7, r8, r9, r10, r11, lr}
     mov     r4, r0                     @ cursor
-    mov     r5, r1                     @ read buffer (download area, idle during fetch)
-    ldr     r6, lit_ff_part_scratch    @ part name scratch (64 B guard window)
+    mov     r5, r1                     @ dl_base (header staging + body buffer)
+%(m_scratch)s
+    mov     r6, r12                    @ part name scratch (64 B guard window)
     mov     r7, #0
+%(m_trace)s
+    mov     r3, #0x41                  @ 'A' entered
+    strb    r3, [r12, #0]
+%(m_dl)s
+    ldr     r0, [r12]
+    cmp     r0, #0
+    moveq   r3, #0x30                  @ '0' dl_base == 0
+    movne   r3, #0x44                  @ 'D' dl_base != 0
+%(m_trace)s
+    strb    r3, [r12, #6]
 ff_part:
     ldrb    r0, [r4], #1
     cmp     r0, #0x3a                  @ ':'
@@ -1588,15 +1607,20 @@ ff_part_end:
     mov     r9, r0                     @ len
     cmp     r9, #0
     beq     ff_bad
+%(m_trace)s
+    mov     r3, #0x50                  @ 'P' args parsed
+    strb    r3, [r12, #1]
     mov     r0, r6
     bl      adapter_bio_open
     cmp     r0, #0
     beq     ff_fail_io
     mov     r10, r0                    @ handle
-    @ --- one DATA<total-len> header before the body chunks (z8 contract) ---
-    ldr     r12, lit_ff_hdr_buf        @ 64-byte aligned header buffer (udc GPD align)
+%(m_trace)s
+    mov     r3, #0x4f                  @ 'O' bio_open ok
+    strb    r3, [r12, #2]
+    @ --- DATA<total-len> header, staged in the stock download buffer -------------
     ldr     r0, lit_ff_data_magic
-    str     r0, [r12, #0]
+    str     r0, [r5, #0]
     mov     r4, #4
     mov     r2, #28
     mov     r7, r9                     @ total length
@@ -1606,32 +1630,30 @@ ff_hexloop:
     cmp     r3, #9
     addhi   r3, r3, #0x57
     addls   r3, r3, #0x30
-    strb    r3, [r12, r4]
+    strb    r3, [r5, r4]
     add     r4, r4, #1
     subs    r2, r2, #4
     bpl     ff_hexloop
-    ldr     r0, lit_ff_hdr_buf         @ header buffer (64-byte aligned)
-    ldr     r12, lit_ff_xfer_slot      @ stock global xfer descriptor slot (async-owned)
-    ldr     r12, [r12]
-    str     r0, [r12, #0]              @ buf = aligned header
-    mov     r0, #12
-    str     r0, [r12, #4]
-    ldr     r0, lit_ff_done_cb
-    str     r0, [r12, #8]
-    ldr     r0, lit_ff_state
-    mov     r1, #2
-    str     r1, [r0]                   @ fastboot state=2 (same as sub_4602AE58)
-    ldr     r0, lit_ff_ctx_slot
-    ldr     r0, [r0]
-    mov     r1, r12
-    ldr     ip, lit_ff_udc_send
-    blx     ip
+%(m_gate)s
+    ldr     r0, [r12]
     cmp     r0, #0
-    beq     ff_tx0_fail
-    blt     ff_tx_fail
-    ldr     r0, lit_ff_tx_event
-    ldr     ip, lit_ff_wait
-    blx     ip
+    beq     ff_tx_fail                 @ not connected -> FAIL, never wait on the event
+    mov     r0, r5
+    mov     r1, #12
+%(m_tx)s
+    blx     r12
+    cmp     r0, #0
+    blt     ff_hdr_tx_bad
+%(m_trace)s
+    mov     r3, #0x48                  @ 'H' header tx ok
+    strb    r3, [r12, #3]
+    b       ff_hdr_tx_ok
+ff_hdr_tx_bad:
+%(m_trace)s
+    mov     r3, #0x68                  @ 'h' header tx failed
+    strb    r3, [r12, #3]
+    b       ff_tx_fail
+ff_hdr_tx_ok:
     mov     r11, #0                    @ sent
 ff_loop:
     cmp     r11, r9
@@ -1646,57 +1668,47 @@ ff_loop:
     mov     r1, r5
     add     r2, r8, r11
     mov     r3, #0
-    ldr     ip, lit_ff_bio_read
-    blx     ip
+    bl      adapter_bio_read
+
     add     sp, sp, #8
     cmp     r0, r7
     blt     ff_fail_io
-    ldr     r12, lit_ff_xfer_slot
-    ldr     r12, [r12]
-    str     r5, [r12, #0]              @ body: buf/len/cb in the global descriptor
-    str     r7, [r12, #4]
-    ldr     r0, lit_ff_done_cb
-    str     r0, [r12, #8]
-    ldr     r0, lit_ff_state
-    mov     r1, #2
-    str     r1, [r0]                   @ fastboot state=2 (same as sub_4602AE58)
-    ldr     r0, lit_ff_ctx_slot
-    ldr     r0, [r0]
-    mov     r1, r12
-    ldr     ip, lit_ff_udc_send
-    blx     ip
+    mov     r0, r5
+    mov     r1, r7
+%(m_tx)s
+    blx     r12
     cmp     r0, #0
-    beq     ff_tx0_fail
     blt     ff_tx_fail
-    ldr     r0, lit_ff_tx_event
-    ldr     ip, lit_ff_wait
-    blx     ip
+%(m_trace)s
+    ldrb    r3, [r12, #4]
+    add     r3, r3, #1
+    cmp     r3, #0x39
+    movhi   r3, #0x39
+    strb    r3, [r12, #4]
     add     r11, r11, r7
     b       ff_loop
 ff_ok:
-    ldr     r0, lit_ff_empty
-    ldr     ip, lit_ff_okay
-    blx     ip
-    b       ff_done
-ff_tx0_fail:
-    ldr     r0, lit_ff_fail_tx0
-    ldr     ip, lit_ff_fail
-    blx     ip
+%(m_trace)s
+    mov     r3, #0x4b                  @ 'K' OKAY
+    strb    r3, [r12, #5]
+%(m_okay)s
+    mov     r0, #0
+    blx     r12
     b       ff_done
 ff_tx_fail:
-    ldr     r0, lit_ff_fail_tx
-    ldr     ip, lit_ff_fail
-    blx     ip
+%(m_fail)s
+    mov     r0, #0
+    blx     r12
     b       ff_done
 ff_fail_io:
-    ldr     r0, lit_ff_fail_io
-    ldr     ip, lit_ff_fail
-    blx     ip
+%(m_fail)s
+    mov     r0, #0
+    blx     r12
     b       ff_done
 ff_bad:
-    ldr     r0, lit_ff_fail_args
-    ldr     ip, lit_ff_fail
-    blx     ip
+%(m_fail)s
+    mov     r0, #0
+    blx     r12
 ff_done:
     pop     {r4, r5, r6, r7, r8, r9, r10, r11, pc}
 
@@ -1714,9 +1726,9 @@ ff_parse_0x:                           @ r0=cursor -> r0=value, r1=cursor, r2=1/
     mov     r1, #0
 ffp_loop:
     ldrb    r0, [r4]
-    cmp     r0, #0                  @ NUL terminates (len field)
+    cmp     r0, #0
     beq     ffp_end
-    cmp     r0, #0x3a               @ ':' terminates (off field)
+    cmp     r0, #0x3a
     beq     ffp_end
     cmp     r0, #0x30
     blo     ffp_end
@@ -1731,12 +1743,9 @@ ffp_loop:
 ffp_digit:
     sub     r0, r0, #0x30
 ffp_add:
-    cmp     r1, #8
-    bhi     ffp_bad
-    mov     r3, r3, lsl #4
-    orr     r3, r3, r0
-    add     r4, r4, #1
+    orr     r3, r0, r3, lsl #4
     add     r1, r1, #1
+    add     r4, r4, #1
     b       ffp_loop
 ffp_end:
     cmp     r1, #0
@@ -1747,40 +1756,43 @@ ffp_end:
     pop     {r3, r4, pc}
 ffp_bad:
     mov     r2, #0
+    mov     r1, r4
     pop     {r3, r4, pc}
 
+    @ --- dispatch probes: fastboot oem lkf / lkg / lkh ----------------------------
     .balign 4
-lit_ff_part_scratch: .word 0x%(scratch_va)08x
-lit_ff_bio_read:     .word adapter_bio_read
-lit_ff_udc_send:     .word 0x%(udc_send)08x
-lit_ff_ctx_slot:     .word 0x%(udc_ctx_slot)08x
-lit_ff_done_cb:      .word 0x%(udc_done_cb)08x
-lit_ff_wait:         .word 0x460276C0
-lit_ff_xfer_slot:    .word 0x46088F00
-lit_ff_hdr_buf:      .word ff_hdr_buf
-lit_ff_tx_event:     .word 0x46088F28
-lit_ff_okay:         .word 0x%(fb_okay_va)08x
-lit_ff_fail:         .word 0x%(fb_fail_va)08x
+fn_probe_ret:
+    bx      lr
+    .balign 4
+fn_probe_store:
+    mov     r3, #0x59                  @ 'Y'
+%(m_probe_trace)s
+    strb    r3, [r12, #7]
+    bx      lr
+    .balign 4
+fn_probe_store_ok:
+    push    {r4, lr}
+    mov     r3, #0x5a                  @ 'Z'
+%(m_probe_trace)s
+    strb    r3, [r12, #7]
+%(m_okay_probe)s
+    mov     r0, #0
+    blx     r12
+    pop     {r4, pc}
+
+    @ --- data referenced from the registration block (pool) ----------------------
+    .balign 4
 lit_ff_data_magic:   .word 0x41544144
-lit_ff_empty:        .word str_empty
-lit_ff_fail_args:    .word str_ff_bad_args
-lit_ff_fail_io:      .word str_ff_io
-lit_ff_fail_tx:      .word str_ff_tx
-lit_ff_fail_tx0:     .word str_ff_tx0
-lit_ff_state:        .word 0x46088F04
-str_ff_bad_args:
-    .asciz "LKF: fetch bad args"
-str_ff_io:
-    .asciz "LKF: fetch io fail"
-str_ff_tx:
-    .asciz "LKF: fetch tx fail"
-str_ff_tx0:
-    .asciz "LKF: fetch tx0"
-    .balign 64
-ff_hdr_buf:
-    .space 16
 str_ff_cmd:
     .asciz "fetch:"
+str_ff_tr_name:
+    .asciz "lkf-tr"
+str_lkf_cmd:
+    .asciz "oem lkf"
+str_lkg_cmd:
+    .asciz "oem lkg"
+str_lkh_cmd:
+    .asciz "oem lkh"
 str_ff_mfs_name:
     .asciz "max-fetch-size"
 str_ff_mfs_value:
@@ -2212,27 +2224,67 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
     # ---- fetch: partition readback ([[mirror] fetch]) ------------------------------------
     fetch_enabled = bool(cfg.fetch)
     if fetch_enabled:
+        trace_va = mva + FF_TRACE_OFF
+
+        def _ld32(reg: str, val: int) -> str:
+            """movw/movt pair -- absolute load, no PC-relative literal pool."""
+            return (
+                f"    movw    {reg}, #0x{val & 0xFFFF:04x}\n"
+                f"    movt    {reg}, #0x{(val >> 16) & 0xFFFF:04x}\n"
+            )
+
         fetch_asm = _FETCH_ASM_TMPL % {
-            "scratch_va": cfg.guard_scratch_va,
-            "udc_send": 0x46013A7C,
-            "udc_ctx_slot": 0x46087EF0,
-            "udc_done_cb": 0x4602ACD0,
-            "fb_okay_va": cfg.funcs["fastboot_okay"],
-            "fb_fail_va": cfg.funcs["fastboot_fail"],
+            "m_scratch": _ld32("r12", cfg.guard_scratch_va),
+            "m_trace": _ld32("r12", trace_va),
+            "m_dl": _ld32("r12", 0x4609E048),
+            "m_gate": _ld32("r12", 0x460807C4),
+            "m_tx": _ld32("r12", 0x4602AE59),   # stock fastboot_tx, Thumb bit set
+            "m_okay": _ld32("r12", cfg.funcs["fastboot_okay"]),
+            "m_fail": _ld32("r12", cfg.funcs["fastboot_fail"]),
+            "m_probe_trace": _ld32("r12", trace_va),
+            "m_okay_probe": _ld32("r12", cfg.funcs["fastboot_okay"]),
         }
-        fetch_reg = """    @ fastboot_register("fetch:", fn_cmd_fetch, 1, 0) -- MENU-FETCH
+        fetch_reg = f"""    @ fastboot_register("fetch:", fn_cmd_fetch, 1, 0) -- MENU-FETCH
     ldr     r0, lit_ff_cmd_name
     ldr     r1, lit_ff_handler
     mov     r2, #1
     mov     r3, #0
     ldr     ip, lit_fb_register
     blx     ip
-    @ fastboot_publish("max-fetch-size", "0x8000000") -- enables the stock `fastboot fetch` CLI
+    @ fastboot_publish("max-fetch-size", "0x8000") -- enables the stock fastboot fetch CLI
     ldr     r0, lit_ff_var_name
     ldr     r1, lit_ff_var_value
     ldr     ip, lit_ff_pub
     blx     ip
-
+    @ seed the fetch trace with dots, then publish it as lkf-tr (read it with getvar)
+    movw    r12, #0x{FF_TRACE_OFF & 0xFFFF:04x}
+    movt    r12, #0x{(mva >> 16) & 0xFFFF:04x}
+    ldr     r1, lit_ff_dots
+    str     r1, [r12, #0]
+    str     r1, [r12, #4]
+    ldr     r0, lit_ff_tr_name
+    ldr     r1, lit_ff_tr_buf
+    ldr     ip, lit_ff_pub
+    blx     ip
+    @ dispatch probes: fastboot oem lkf / oem lkg / oem lkh
+    ldr     r0, lit_lkf_cmd_name
+    ldr     r1, lit_lkf_handler
+    mov     r2, #1
+    mov     r3, #0
+    ldr     ip, lit_fb_register
+    blx     ip
+    ldr     r0, lit_lkg_cmd_name
+    ldr     r1, lit_lkg_handler
+    mov     r2, #1
+    mov     r3, #0
+    ldr     ip, lit_fb_register
+    blx     ip
+    ldr     r0, lit_lkh_cmd_name
+    ldr     r1, lit_lkh_handler
+    mov     r2, #1
+    mov     r3, #0
+    ldr     ip, lit_fb_register
+    blx     ip
 """
         fetch_pool_extra = (
             "lit_ff_cmd_name:     .word str_ff_cmd\n"
@@ -2240,6 +2292,15 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
             "lit_ff_var_name:     .word str_ff_mfs_name\n"
             "lit_ff_var_value:    .word str_ff_mfs_value\n"
             f"lit_ff_pub:          .word 0x{cfg.funcs['fastboot_publish']:08x}\n"
+            "lit_ff_tr_name:      .word str_ff_tr_name\n"
+            f"lit_ff_tr_buf:       .word 0x{trace_va:08x}\n"
+            "lit_ff_dots:         .word 0x2e2e2e2e\n"
+            "lit_lkf_cmd_name:    .word str_lkf_cmd\n"
+            "lit_lkf_handler:     .word fn_probe_ret\n"
+            "lit_lkg_cmd_name:    .word str_lkg_cmd\n"
+            "lit_lkg_handler:     .word fn_probe_store\n"
+            "lit_lkh_cmd_name:    .word str_lkh_cmd\n"
+            "lit_lkh_handler:     .word fn_probe_store_ok\n"
         )
     else:
         fetch_asm = ""
