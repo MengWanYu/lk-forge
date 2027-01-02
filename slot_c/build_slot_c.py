@@ -466,6 +466,7 @@ def _emu_verify_arch(
     fb_syms: dict[str, int] | None = None,
     ab_slots_ui: bool = False,
     no_ambient: bool = False,
+    aod_test: bool = False,
 ) -> None:
     is_a64 = arch == "arm64"
     BASE = 0x10000000
@@ -1002,6 +1003,7 @@ def _emu_verify_arch(
         assert rd_ext(0x38) == 1                          # back on Tools
         assert struct.unpack_from("<I", bytes(mu.mem_read(UI_STATE, 64)), 0x0C)[0] == 0
 
+
         # 9b. Tools row 4 (reset retries) -> modal act=6 -> handle_reset_ab_retry
         make_ext(1, 4)
         state["keys"] = {1: 0, 6: 0}
@@ -1037,6 +1039,31 @@ def _emu_verify_arch(
         assert call(3, ARG_CANARY) == 1
         assert not state["writes"] and not state["infos"]  # silent fail-closed
         assert rd_ext(0x38) == 1                          # modal still closes back to Tools
+
+    if aod_test:
+        # AMOLED burn-in saver (Classic ABL): 50 s -> PREDIM(bit27), 60 s -> AOD(bit28).
+        # 30 ms/tick => ABL_AOD_WARN_TICKS=1667, ABL_AOD_IDLE_TICKS=2000.
+        ui2 = bytearray(64)
+        struct.pack_into("<I", ui2, 0x00, 1)                  # loaded
+        struct.pack_into("<I", ui2, 0x1C, 1)                  # drawn: classic mode 1, idle 0
+        struct.pack_into("<I", ui2, 0x34, FLAG_SLOT_EXEC)     # UI_CLASSIC=0, AOD not disabled
+        mu.mem_write(UI_STATE, bytes(ui2))
+        state["keys"] = {}
+        saw_predim = saw_aod = False
+        aod_tick = 0
+        for n in range(1, 2060):
+            call(3, 0)
+            d = struct.unpack_from("<I", bytes(mu.mem_read(UI_STATE, 64)), 0x1C)[0]
+            if d & 0x08000000:
+                saw_predim = True
+            if d & 0x10000000:
+                saw_aod = True
+                aod_tick = n
+                break
+        assert saw_predim, "AOD: PREDIM bit never appeared within 2059 ticks"
+        assert saw_aod, "AOD: AOD bit never appeared within 2059 ticks"
+        assert 1660 <= aod_tick <= 2060, f"AOD entered at unexpected tick {aod_tick}"
+        print(f"  [AOD] PASS: predim then AOD at tick {aod_tick} (k={arch})")
 
     print(f"[EMU-{tag}] PASS: all 8 events + negative controls verified (ARM64/ARM32 parity)")
 
@@ -1545,6 +1572,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="Override the SLTX body cap in bytes (0 = format default 64 KiB); "
                          "must match the mirror [layout].sltx_max_body")
     ap.add_argument("--no-emu", action="store_true", help="Compile & pack SLTX only (skip Unicorn checks)")
+    ap.add_argument("--aod-test", action="store_true",
+                    help="also drive the Classic ABL idle->predim->AOD sequence (2059 ticks)")
     ap.add_argument("--anim", action="store_true",
                     help="Opt-in full-event 60FPS animation verification (fake fb + real AMBA v2 "
                          "pack). ARM64 only by default -- ARMv7 has its own Y7s animation suite "
@@ -1615,6 +1644,7 @@ def main(argv: list[str] | None = None) -> int:
                 fb_syms=fb_syms,
                 ab_slots_ui=("-DLK_FORGE_AB_SLOTS" in (extra_defines or [])),
                 no_ambient=("-DSLOT_NO_AMBIENT" in (extra_defines or [])),
+                aod_test=bool(a.aod_test),
             )
             if a.anim and (arch == "arm64" or os.environ.get("LK_FORGE_SLOT_C_ANIM_ALL") == "1"):
                 _emu_anim_verify(

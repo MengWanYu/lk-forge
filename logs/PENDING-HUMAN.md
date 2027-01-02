@@ -340,3 +340,14 @@
   - `[PASS] EMU_ARM32_Y7S (synthetic + Keystone SLTX): T1..T10 ...`
   - `EMU_ARM32_Y7S: ALL PASS` / `EXIT=0`（`[SKIP] Real-byte Y7s stock lk.bin gate` 仍是 SKIP，缺原片）
 - 与 P-26 合起来，判据②的口径完整：**新增件默认不生成**，唯一差异是 `lit_sltx_max_body` 的 1 字节（有据、有理由）。
+
+## P-28（2027-01-04）L3 AOD 序列离线验证 PASS（不再只是“代码存在”）
+
+- `slot_c/build_slot_c.py` 新增 `--aod-test`：用现有 slot emu 的 `call(3)` 机制驱动 2059 拍
+  （30 ms/tick），逐拍读 `UiState.drawn` 检查 bit27（PREDIM）/bit28（AOD）。
+- 实测（`out/mt6797/_slotc_aod2.log`）：`[AOD] PASS: predim then AOD at tick 2000`；
+  同时 `[EMU-A32] PASS`、`CROSS-ARCH ... ALL PASS (armv7)`、`EXIT=0`。
+- 与源码常量互证：`ABL_AOD_WARN_TICKS=1667`（50 s 出 PREDIM）、`ABL_AOD_IDLE_TICKS=2000`（60 s 进 AOD），
+  与实测拍数一致。
+- 首次插入位置错误（落在 `ab_slots_ui` 分支里，我们的构建没开 ⇒ 用例没跑但仍打印全局 PASS）——
+  已移到函数尾部；**这也是“看到 PASS 不能算过”的又一例**：必须看到那条 `[AOD] PASS` 本行。
