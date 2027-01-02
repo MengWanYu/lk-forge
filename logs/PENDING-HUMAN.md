@@ -64,3 +64,19 @@
 
 - `oem lkamb` → `lkf-tr: 2500` ⇒ `asset_state=0x25`（AMBA 魔数/版本/长度校验失败）、`ui_flags=0x00`。
 - 即 **lk2 里没有有效 AMBA 包**（上一轮 `flash lk2` 还原进行中被预算打断 + 随后断电）。Aurora 因此按设计 fail-closed 退 Classic。
+
+## P-6（2027-01-02 深夜）fetch 失败路径仍会打死设备 —— 待断电 + 待修
+
+- **第二次 wedge（真机）**：这次**没有杀主机进程**。`fetch lk` 在 `offset=0x20000` 处设备回 `DATA` 头后失败，
+  主机打印 `Failed (fetch:lk:0x00020000:0x00008000 request failed, device reports 0 bytes available)` 并正常退出；
+  随后设备 `fastboot devices` 仍在，但 `getvar` / `oem lkg` 全 `Write to device failed (no link)`。
+- **结论**：不是"我杀主机"造成的，是**失败路径本身把 UDC 打死**。在没搞清 UDC 出错后如何撤销已排队请求之前，
+  不再刷任何镜像、不再跑 fetch。
+- **速度实测（真机，v16）**：正常块 `0.069–0.135 s`；慢块 `33.714 s` / `33.366 s`（≈ 8 次读盘停滞 × ~4.2 s）。
+  即瓶颈在**读盘重试**，不在 USB 协议开销（32 条命令的往返合计约 3 s/MiB）。
+- **待修（离线，不碰设备）**：
+  1. 失败路径：tx 出错后必须**不再排队任何请求**（stock `fastboot_tx` 出错会置 `[0x46088F04]=3`，但已排队的 URB 仍在），
+     需要 IDA 看 `udc_queue`/`udc_stop`/endpoint reset 之后才能给出安全动作；
+  2. 提速候选（按收益）：① 读盘停滞上限 8→2（失败快，不再 33 s 拖死）；② 读粒度 0x8000→0x2000 试是否避开慢路径；
+     ③ `max-fetch-size` 0x8000→0x40000（命令数 32→8，省 ~2.5 s/MiB）。
+- **待查（UNKNOWN）**：`getvar lkf-tr` 读到 `00008000`（不是我们的 `APOH…` 形状），与本次 wedge 时间上相邻，**原因未证**，不许当结论。
