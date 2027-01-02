@@ -299,3 +299,12 @@
 - **AOD（不是 PASS）**：实现确实在 `slot_c/include/abl_fbui.h`（`ABL_DRAWN_PREDIM_ACTIVE` / `ABL_DRAWN_AOD_ACTIVE`、
   50–60 s 预热、超暗漂移、唤醒清除），但 `build_slot_c` 的 EMU **没有** idle→predim→AOD 的序列断言。
   所以只能写“代码存在、未跑序列”，不能写“已验证”。下一步：补一条按 30 ms tick 推进到 51 s/61 s 的离线断言。
+
+## P-24（2027-01-04）PR #8 正文第二轮刷新（闸门 7 项 + L3 动画/AOD/USB 口径）
+
+- 已把 `emu_boot`、`emu_usbstatus` 两条闸门、以及 L3 三行口径写进 PR 正文并发布：
+  - 60 FPS 微动画 / Push-Pop → **离线 PASS**（`--arch armv7 --anim`：BUILD 65,564 B / SLTX CRC OK / `[EMU-A32] PASS` / `ALL PASS`）
+  - 60 s AOD → 「实现存在 + EMU 未跑 idle→predim→AOD 序列」（**不标 PASS**）
+  - 主题化 USB/刷写状态条 → **离线 PASS**（`emu_usbstatus`）
+- 校验：正文 4,489 字符；三行原文已按上面口径（终端解码显示乱码，但 GitHub 上为正常中文）。
+- 过程中两次 `gh` token 刷新报网络错（`dial tcp 57.155.223.240:443`），重试即成功——不是权限问题。
