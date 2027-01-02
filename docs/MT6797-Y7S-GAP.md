@@ -1,0 +1,52 @@
+# MT6797 ← Y7s 能力对照与移植计划
+
+- **覆盖到**：2027-01-03（本文件为移植主线索引，逐项推进时更新“结论”列）
+- **依据**：`docs/CAPABILITIES.md`（L0–L3）+ 本仓 `core/arm32_mirror.py` / `slot_c/` 实际代码 + 真机证据
+- 三档标注：**真机**=真机输出支撑 / **离线**=仿真·闸门·字节比对 / **推测**=未证
+
+## 0. 本机前置约束（血泪写入，后面每一项都受它约束）
+
+| 约束 | 证据 |
+|---|---|
+| **禁止在 fastboot 命令处理器里做运行时存储读** | 真机五次实验：`fetch` / `oem lkr` 第一次对、随后把 UDC 打死（`Write to device failed (no link)`），必须断电 |
+| 验证只走 RAM 通道 | 真机：`getvar lkf-ver`（banner tag）/ `getvar lkf-p0`（boot 期采样的分区字节） |
+| 刷写后必判指纹 | 真机：v25 报 `flash write failure` 但 `lkf-ver` 已是 `lkf-v25` ⇒ OKAY/FAILED 都不能当写入判据 |
+| 稳定件 | 真机：`lk-banner-v3`(`f5b5c863…`)；零运行时存储 I/O 的菜单版 `lk-stable-v28`(`ab8bdcf3…`) |
+
+## 1. 对照表
+
+| 层 | 能力 | Y7s | MT6797 现状 | 证据档位 | 下一步 |
+|---|---|---|---|---|---|
+| L0 | 双区装载器（mirror + SLTX） | ✔ | ✔ 已装槽包 65,596 B | 真机（菜单出图）+ 离线（diff_gate） | 保持 |
+| L0 | 强制 fastboot 门（永不撤） | ✔ | ✔ `0x2A6E4` 未改动 | 真机（每次都能停在 fb） | 保持，禁改 |
+| L0 | fallback 写保护 `CAP_WRITE_GUARD` | ✔ | 代码在（`fn_write_guard`），本机未单测 | 离线 | 加一条负控制：对 `lk2`/`preloader` 的写必须被拒 |
+| L0 | POLICY 32 B 开关页（CRC） | ✔ | ✔ flags=0x01 生效 | 真机（`oem lkamb` 读到 asset_state）+ 离线 | 保持 |
+| L1 | `oem stg1` 热装 | ✔ | ✔ `oem stg1 remote/assets/policy` 可用 | 真机 | 保持 |
+| L1 | 严格 `fetch:`（`0x` 解析 + DATA 分块） | ✔ | **本机不可用**（运行时读盘必挂 UDC） | 真机 ×5 失败 | 改成 **boot 期采样**（`lkf-p0` 已通）或明确禁用；PR 里写清裁剪理由 |
+| L1 | 远程诊断 `EVT_REMOTE_CMD`（PING/STATUS/expdb 分页） | ✔ | 部分：`oem stg1 remote` 可用；expdb 分页未验证 | 真机（PING/STATUS） | 补 expdb 分页的离线仿真 + 真机一次 |
+| L1 | AEE panic 取证 | ✔ | 有 expdb dump（用户提供，全零 = 已被擦）；我方读取通道受上一条约束 | 真机（dump 存在） | 走 boot 期采样或用户 dd |
+| L2 | RAM `fastboot boot` + AVB0/AVBf 合成 | ✔ | 代码在（`MIRROR_OFF_SYNTH_AVB0`），本机未验证 | 离线 | 离线仿真 + 真机 `fastboot boot` 一次 |
+| L2 | EFI1 UEFI 交接 | ✔（A64 参考） | 镜区**无 EFI1 代码** | 离线（grep=0） | 本机不适用（无 UEFI 需求）或在 PR 标 SKIP 并写理由 |
+| L2 | Early Smart Gate / `boot_ticket` / Orange skip | ✔ | 代码在（orange 11 处、boot_ticket 2 处），本机未验证 | 离线 | 非 A/B 目标按 CAPABILITIES 裁剪 + 仿真 |
+| L3 | Classic ABL 菜单 | ✔ | ✔ 真机出图 + 音量/电源键可用 | 真机 | 保持 |
+| L3 | Deep Space Aurora（AMBA 资产） | ✔ | 曾真机 `AMBIENT_OK`；当前 lk2 无资产 → `asset_state=0x25` 回退 Classic | 真机 | 重新生成/校验 AMBA 并写 lk2，再验 `AMBIENT_OK` |
+| L3 | 60 FPS 微动画 + Push/Pop | ✔ | 代码在 `slot_c`，菜单已跑但动画未单独验证 | 离线 | 仿真 + 真机目视 |
+| L3 | 60 s AOD burn-in saver | ✔ | 代码在 `slot_c`，未验证（需 `current_time`） | 离线 | 仿真 + 真机静置 60 s |
+| L3 | 主题化 USB/刷写状态条（`EVT_USB_STATUS`） | ✔ | 镜区有事件发射（4 处），未验证 | 离线 | 仿真 + 真机刷写时看屏 |
+
+## 2. 推进顺序（一项一提交，不混）
+
+1. **AMBA 资产重装**（L3 Aurora）——收益最高、已 90%：离线生成 + CRC 校验 → 写 lk2 → 真机 `AMBIENT_OK`。
+2. **写保护负控制**（L0）——离线加 emu，保证 `lk2`/`preloader` 写被拒。
+3. **`EVT_REMOTE_CMD` + expdb 分页**（L1）——离线仿真 + 真机一次。
+4. **RAM `fastboot boot` + AVB**（L2）——离线仿真（真实字节）→ 真机一次。
+5. **CAPABILITIES 裁剪**（L2/L3）——本机无效项（FastbootD/UEFI/Orange）在菜单与 PR 里显式标注。
+6. **AOD/动画/USB 状态条**（L3）——离线仿真 + 真机目视。
+7. **零回归复跑**（C 项）：`emu_arm32_y7s`、`emu_keymap`、`slot_c` 双架构、`diff_gate`、`run_all` 基线对证。
+8. **更新 PR #8**（不入 main）。
+
+## 3. 纪律
+
+- 每个能力都要有“真机 / 离线 / 不适用（附理由）”三选一的结论，不许留空。
+- 离线三关不绿不上机；上机前先判会话干净（`getvar lkf-ver` 能答）。
+- 任何“本机不适用”必须在 PR 描述里给出 CAPABILITIES 裁剪依据。
