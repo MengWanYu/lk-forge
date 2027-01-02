@@ -85,3 +85,31 @@
 | `set_clr_fastboot_mode` = bin `0x11BE8` | `10 b5 82 b0 04 46 ff f7 13 fe …` | ✅ 同一模板 |
 
 ⇒ 修复方向定为：**Start = `cmd_continue`（noreturn），兜底 = `set_clr_fastboot_mode(0)` + `set_recovery_mode(0)` + `mtk_arch_reset(1)`**。
+
+## 9 用 mtkclient（C# 移植版）恢复 + menu2 复现（2027-01-02 15:1x）
+
+### 9.1 menu2 结果：**仍然失败**（未增强的同一形态）
+
+- 刷 `out/mt6797/lk-menu2.img`（sha `e3c2123f…`）→ `reboot-bootloader`。
+- 之后主机侧连续轮询 **102 s**：`adb=0`、`fastboot=0`（全程无枚举）。
+  ⇒ menu2 虽然 Start 已改成 `cmd_continue`，但**设备仍然没起来**；根因未定（可能是菜单轮询/GPIO 读、也可能是 `cmd_continue` 在该上下文仍不可用）。
+
+### 9.2 用 mtkclient 写回 banner（成功，有原始输出）
+
+命令（工具目录 `C:\Users\Administrator\Desktop\MtkClientC#移植版命令行_by_J4ck50n`）：
+
+```
+mtkclient> w lk G:\work\lk-forge-public\out\mt6797\lk-banner.img
+[15:14:25] 正在写入分区: lk
+[15:14:25] 镜像格式为RAW ...
+进度: 100.0% 写入 (1.0 MB => 1.0 MB) 11.83 MB/s
+[15:14:25] 成功写入 ...lk-banner.img 至扇区地址 362496 扇区长度 2048
+```
+
+- 同一次会话还自动导出 preloader：`preloader_x970_t10_fhd_v2_5.bin`（**189,780 B，sha256 `e15ab22e118eff963e21c8cbfacd0637c603e597eebd7054cb665003ab0b55e1`**），已复制到 `out/mt6797/`。
+- 随后 `mtkclient reset` **抛异常**（工具内部 stack trace）⇒ 设备停在 BROM/断电态，需要人工断电重启；主机侧 40 s / 25 s 两轮轮询仍无枚举。
+
+### 9.3 教训
+
+- 本机 **BROM 通道可用且很快**（写 1 MiB 用 11.83 MB/s，秒级）⇒ 救砖不再是"最坏情况"，而是"1 分钟内的常规操作"。
+- 但仍不许盲刷：menu2 已在真机上失败一次，**下一版必须先单独验证"Start 路径"**（例如先出一个"菜单里只有 Fastboot 一项、Start 直接返回"的探针版），把变量拆开。
