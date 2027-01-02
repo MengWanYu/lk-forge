@@ -45,10 +45,20 @@ _Static_assert((SLOT_STRIDE_ALIGN_PX & (SLOT_STRIDE_ALIGN_PX - 1u)) == 0u,
 #endif
 
 #define ABL_MODE_COUNT 5u
+#if defined(SLOT_NO_AMBIENT)
+/* Classic-only build for size-constrained ARMv7 targets (SLTX 64 KiB body cap): the
+ * Deep Space Aurora theme is a later bring-up stage (CAPABILITIES L3 staged order),
+ * so the Modern-UI escape hatch does not exist and the row table shrinks by one. */
+#define ABL_CFG_COUNT  9u
+#define ABL_CFG_TOGGLE_COUNT 8u
+#define ABL_CFG_ROW_MODERN   0xFFFFFFFFu   /* unreachable sentinel: no ambient compiled in */
+#define ABL_CFG_ROW_BACK     8u
+#else
 #define ABL_CFG_COUNT  10u
 #define ABL_CFG_TOGGLE_COUNT 8u
 #define ABL_CFG_ROW_MODERN   8u
 #define ABL_CFG_ROW_BACK     9u
+#endif
 
 /* Non-reset direct boot handoff screen kinds */
 #define LK_HANDOFF_RAM_BOOT 0u
@@ -220,8 +230,12 @@ static const char ABL_CFG_LABELS[ABL_CFG_COUNT][24] = {
     "BRAND_LOCKUP",
     "MODE_BANNER",
     "BURN_IN_SAVER",
+#if defined(SLOT_NO_AMBIENT)
+    "< Back",
+#else
     "Switch to Modern UI",
     "< Back",
+#endif
 };
 
 static uint32_t abl_cfg_policy_bit(uint32_t row) {

@@ -463,6 +463,7 @@ def _emu_verify_arch(
     expdb_ring_off: int = 0x7E00000,
     fb_syms: dict[str, int] | None = None,
     ab_slots_ui: bool = False,
+    no_ambient: bool = False,
 ) -> None:
     is_a64 = arch == "arm64"
     BASE = 0x10000000
@@ -800,7 +801,11 @@ def _emu_verify_arch(
     assert call(4, 0) == 0
     struct.pack_into("<I", ui, 0x34, FLAG_SLOT_EXEC | FLAG_BOOT_BANNER)
     mu.mem_write(UI_STATE, bytes(ui))
-    assert call(4, 0) == 1 and state["infos"] == ["SLTX-C:BANNER_OK"]
+    if no_ambient:
+        # classic-only build: the boot banner is an ambient-theme overlay -> always 0, no tag
+        assert call(4, 0) == 0 and state["infos"] == []
+    else:
+        assert call(4, 0) == 1 and state["infos"] == ["SLTX-C:BANNER_OK"]
 
     # 6. EVT_FASTBOOT_BOOT (5): ANDROID!, PE/COFF MZ+PE, and negative controls
     if fb_mode:
@@ -1518,6 +1523,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--profile", default=None,
                     help="Device profile TOML: injects versioned branding + (arm64) the full "
                     "fb_boot staging/UEFI symbol table when the profile carries all 18 fbui_pro symbols")
+    ap.add_argument("--define", action="append", default=[],
+                    help="Extra -D define for the C slot build (repeatable). E.g. "
+                    "--define SLOT_NO_AMBIENT for the classic-only build on size-constrained "
+                    "ARMv7 targets (SLTX body capped at 64 KiB).")
     a = ap.parse_args(argv)
 
     src = Path(a.src)
@@ -1535,6 +1544,9 @@ def main(argv: list[str] | None = None) -> int:
             if arch == "arm64":
                 mode = "full fb_boot + UEFI" if fb_syms else "demo boot (profile lacks fbui_pro symbols)"
                 print(f"[PROFILE] {profile.name} [{arch}]: {mode}")
+        if a.define:
+            _norm = [d if d.startswith("-D") else f"-D{d}" for d in a.define]
+            extra_defines = list(extra_defines or []) + _norm
         branding = None
         if arch == "arm64":
             # v64 route: x4 is never a pointer; ext lives in the loader's RW
@@ -1561,6 +1573,7 @@ def main(argv: list[str] | None = None) -> int:
                 expdb_ring_off=expdb_ring_off,
                 fb_syms=fb_syms,
                 ab_slots_ui=("-DLK_FORGE_AB_SLOTS" in (extra_defines or [])),
+                no_ambient=("-DSLOT_NO_AMBIENT" in (extra_defines or [])),
             )
             if a.anim and (arch == "arm64" or os.environ.get("LK_FORGE_SLOT_C_ANIM_ALL") == "1"):
                 _emu_anim_verify(
