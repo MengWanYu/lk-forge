@@ -1653,6 +1653,12 @@ ff_rd_loop:
     cmp     r7, #0x2000                @ 4 KiB sub-chunks: the eMMC slow path costs
     movhi   r7, #0x2000                @ ~4.2 s per stalled call, so smaller units
                                        @ keep a single stall from burning the budget
+    @ DMA read: clean+invalidate the destination first, so dirty CPU lines cannot be
+    @ written back over the transferred data, then sync again before the CPU reads it.
+%(m_sync)s
+    add     r0, r5, r4
+    mov     r1, r7
+    blx     r12
     sub     sp, sp, #8
     str     r7, [sp, #0]
     mov     r0, r10
@@ -1661,6 +1667,12 @@ ff_rd_loop:
     mov     r3, #0
     bl      adapter_bio_read
     add     sp, sp, #8
+    mov     r6, r0
+%(m_sync)s
+    add     r0, r5, r4
+    mov     r1, r7
+    blx     r12
+    mov     r0, r6
     cmp     r0, #0
     ble     ff_rd_stall
     add     r4, r4, r0                 @ accept the partial, next round takes the rest
@@ -1679,8 +1691,7 @@ ff_rd_dead:
     @ string. A FAIL after the host started waiting for a DATA frame is consumed as
     @ payload and desyncs the session ("device reports 0 bytes available"), and the
     @ abandoned transfer leaves a queued IN request nobody drains -> no link.
-    mov     r9, #0
-    b       ff_hdr
+    b       ff_panic_reset
 ff_rd_done:
     @ --- DATA<total-len> header, staged in the MIRROR WINDOW --------------------
     @   NOT in the download buffer: the payload lives there, and writing the header
@@ -1760,10 +1771,9 @@ ff_tx_fail:
 %(m_trace)s
     mov     r3, #0x74                  @ 't' tx/transport failed (USB side)
     strb    r3, [r12, #7]
-    @ Do NOT try to send a FAIL frame here: the transmit path is what just failed, and
-    @ stock fastboot_tx latches status=3 after a queue error, so the frame would never
-    @ reach the host. Returning keeps the command loop alive.
-    b       ff_done
+    @ The transmit path is what just failed and stock fastboot_tx latches status=3, so a
+    @ FAIL frame would never reach the host. Reboot into fastboot instead of dying.
+    b       ff_panic_reset
 ff_fail_io:
 %(m_fail)s
     mov     r0, #0
@@ -1823,6 +1833,7 @@ lkr_len:
     bl      adapter_bio_open
     cmp     r0, #0
     beq     lkr_ioerr
+    mov     r11, r0                    @ keep the handle: the cache sync clobbers r0
 %(m_trace)s
     mov     r3, #0x31                  @ '1' bio_open ok
     strb    r3, [r12, #7]
@@ -1834,6 +1845,11 @@ lkr_len:
     str     r3, [sp, #0]
 %(m_lkrbuf)s
     mov     r5, r12                    @ read into our own mirror buffer
+%(m_sync)s
+    mov     r0, r5                     @ invalidate the destination before the DMA read
+    mov     r1, #0x200
+    blx     r12
+    mov     r0, r11                    @ handle (r0 was clobbered by the sync call)
     mov     r1, r5
     mov     r2, r6
     mov     r3, #0
@@ -1891,6 +1907,7 @@ lkr_bad:
     blx     r12
     b       lkr_done
 lkr_ioerr:
+    b       ff_panic_reset            @ storage error: reboot into fastboot, do not strand
 %(m_trace)s
     mov     r3, #0x45                  @ 'E' io error
     strb    r3, [r12, #7]
@@ -1906,6 +1923,22 @@ str_lkr_badmsg:
 str_lkr_ioerr:
     .asciz "lkr: read failed"
     .balign 4
+
+ff_panic_reset:                        @ any storage/transport error lands here
+    @ On this unit a failed storage access leaves the fastboot session unusable (stock
+    @ fastboot_tx latches status=3, the host then only sees "no link"). Rebooting into
+    @ fastboot ourselves turns "operator must power-cycle" into "10 s reboot".
+%(m_clrfb)s
+    mov     r0, #0
+    blx     r12
+%(m_rec)s
+    mov     r0, #0
+    blx     r12
+%(m_reset)s
+    mov     r0, #1                     @ mode 1 = normal reset (TOPRGU)
+    blx     r12
+ff_panic_spin:
+    b       ff_panic_spin              @ mtk_arch_reset should not return
 
 ff_parse_0x:                           @ r0=cursor -> r0=value, r1=cursor, r2=1/0
     push    {r3, r4, lr}
@@ -2510,6 +2543,10 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
         fetch_asm = _FETCH_ASM_TMPL % {
             "m_scratch": _ld32("r12", cfg.guard_scratch_va),
             "m_hdr": _ld32("r12", hdr_va),
+            "m_sync": _ld32("r12", cfg.funcs["arch_sync_cache_range"]),
+            "m_reset": _ld32("r12", cfg.funcs["mtk_arch_reset"]),
+            "m_clrfb": _ld32("r12", cfg.funcs["set_clr_fastboot_mode"]),
+            "m_rec": _ld32("r12", (cfg.alias_base + cfg.menu_set_recovery_bin) | 1),
             "ver_tag": (cfg.build_tag or "unset"),
             "m_lkrbuf": _ld32("r12", mva + FF_LKR_BUF),
             "m_lkrout": _ld32("r12", mva + FF_LKR_OUT),
