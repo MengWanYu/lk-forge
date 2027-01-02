@@ -3047,6 +3047,9 @@ halt_poweroff:
     blx     ip
     pop     {{r4, pc}}
 
+    .balign 4
+kmp_anchor:
+    .word 0x21504d4b              @ "KMP!" anchor for the offline keymap emu
 adapter_key_pressed:
     @ (code=r0: 1=Vol+, 2=Vol-, 3=Power) -> board key helper if present, else mtk_detect_key(code)
     push    {{r4, lr}}
@@ -5154,7 +5157,8 @@ str_dev_soc:
     # anchors are searched unconditionally: the guard / panic paths exist even when
     # `fetch` is disabled, and the offline emus need their addresses.
     for _name, _pat, _key in (("WGD!", b"WGD!", "write_guard_va"),
-                              ("DSP!", b"DSP!", "dispatch_va")):
+                              ("DSP!", b"DSP!", "dispatch_va"),
+                              ("KMP!", b"KMP!", "key_pressed_va")):
         _off = code.find(_pat)
         fetch_meta[_key] = mva + _off + 4 if _off >= 0 else 0
     if cfg.fetch:
