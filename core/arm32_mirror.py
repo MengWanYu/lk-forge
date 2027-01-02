@@ -1762,6 +1762,110 @@ ff_bad:
 ff_done:
     pop     {r4, r5, r6, r7, r8, r9, r10, r11, pc}
 
+@ =========================================================================
+@ oem lkr <0xoff> <0xlen>  -- bounded read-only probe (len 1..64) of the work slot.
+@   Returns the bytes as lowercase hex through fastboot_info so the host can compare
+@   them against the built image WITHOUT pulling a whole partition (this unit's eMMC
+@   can take ~33 s per 32 KiB read, so a 1 MiB fetch is minutes of nothing).
+@   Fail-closed: uppercase 0X, bare hex, missing args, len 0 or >64 -> FAIL, no read.
+@ =========================================================================
+    .balign 4
+lkr_anchor:
+    .word 0x214c4b52              @ "RKL!" anchor for the offline lkr emu
+fn_cmd_lkr:                        @ r0=arg cursor, r1=dl_base
+    push    {r4, r5, r6, r7, r8, r9, r10, r11, lr}
+    mov     r4, r0
+    mov     r5, r1
+lkr_sp1:
+    ldrb    r0, [r4]
+    cmp     r0, #0x20
+    bne     lkr_off
+    add     r4, r4, #1
+    b       lkr_sp1
+lkr_off:
+    mov     r0, r4
+    bl      ff_parse_0x
+    cmp     r2, #0
+    beq     lkr_bad
+    mov     r6, r0                     @ offset
+    mov     r4, r1
+lkr_sp2:
+    ldrb    r0, [r4]
+    cmp     r0, #0x20
+    bne     lkr_len
+    add     r4, r4, #1
+    b       lkr_sp2
+lkr_len:
+    mov     r0, r4
+    bl      ff_parse_0x
+    cmp     r2, #0
+    beq     lkr_bad
+    mov     r7, r0                     @ length
+    cmp     r7, #1
+    blt     lkr_bad
+    cmp     r7, #64
+    bgt     lkr_bad
+    adr     r0, str_lkr_part          @ adr: the pool is >4 KB away from here
+    bl      adapter_bio_open
+    cmp     r0, #0
+    beq     lkr_ioerr
+    sub     sp, sp, #8
+    str     r7, [sp, #0]
+    mov     r1, r5
+    mov     r2, r6
+    mov     r3, #0
+    bl      adapter_bio_read
+    add     sp, sp, #8
+    cmp     r0, r7
+    blt     lkr_ioerr
+    add     r9, r5, #0x100             @ hex out (max 128 chars + NUL)
+    mov     r10, #0
+lkr_hex:
+    cmp     r10, r7
+    bhs     lkr_hex_done
+    ldrb    r0, [r5, r10]
+    lsr     r3, r0, #4
+    and     r3, r3, #0xF
+    cmp     r3, #9
+    addhi   r3, r3, #0x57
+    addls   r3, r3, #0x30
+    strb    r3, [r9], #1
+    and     r3, r0, #0xF
+    cmp     r3, #9
+    addhi   r3, r3, #0x57
+    addls   r3, r3, #0x30
+    strb    r3, [r9], #1
+    add     r10, r10, #1
+    b       lkr_hex
+lkr_hex_done:
+    mov     r3, #0
+    strb    r3, [r9]
+%(m_info)s
+    add     r0, r5, #0x100
+    blx     r12
+%(m_okay)s
+    mov     r0, #0
+    blx     r12
+    b       lkr_done
+lkr_bad:
+%(m_fail)s
+    adr     r0, str_lkr_badmsg
+    blx     r12
+    b       lkr_done
+lkr_ioerr:
+%(m_fail)s
+    adr     r0, str_lkr_ioerr
+    blx     r12
+lkr_done:
+    pop     {r4, r5, r6, r7, r8, r9, r10, r11, pc}
+str_lkr_part:
+    .asciz "lk"
+str_lkr_badmsg:
+    .asciz "lkr: want <0xoff> <0xlen> (len 1..64, lowercase 0x)"
+str_lkr_ioerr:
+    .asciz "lkr: read failed"
+    .balign 4
+
 ff_parse_0x:                           @ r0=cursor -> r0=value, r1=cursor, r2=1/0
     push    {r3, r4, lr}
     mov     r4, r0
@@ -1914,6 +2018,8 @@ str_ff_mfs_name:
     .asciz "max-fetch-size"
 str_ff_mfs_value:
     .asciz "0x8000"
+str_lkr_cmd:
+    .asciz "oem lkr"
 """
 
 # ---------------------------------------------------------------------------------------------
@@ -2357,6 +2463,7 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
         fetch_asm = _FETCH_ASM_TMPL % {
             "m_scratch": _ld32("r12", cfg.guard_scratch_va),
             "m_hdr": _ld32("r12", hdr_va),
+            "m_info": _ld32("r12", cfg.funcs["fastboot_info"]),
             "m_magic": _ld32("r0", 0x41544144),          # "DATA" little-endian
             "m_trace": _ld32("r12", trace_va),
             "m_dl": _ld32("r12", 0x4609E048),
@@ -2413,6 +2520,13 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
     mov     r3, #0
     ldr     ip, lit_fb_register
     blx     ip
+    @ fastboot_register("oem lkr", fn_cmd_lkr, 1, 0) -- bounded read-only probe
+    ldr     r0, lit_lkr_cmd_name
+    ldr     r1, lit_lkr_handler
+    mov     r2, #1
+    mov     r3, #0
+    ldr     ip, lit_fb_register
+    blx     ip
     @ fastboot_register("oem lkamb", fn_cmd_lkamb, 1, 0) -- ambient reason channel
     ldr     r0, lit_lkamb_cmd_name
     ldr     r1, lit_lkamb_handler
@@ -2442,6 +2556,8 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
             "lit_lkg_handler:     .word fn_probe_store\n"
             "lit_lkh_cmd_name:    .word str_lkh_cmd\n"
             "lit_lkh_handler:     .word fn_probe_store_ok\n"
+            "lit_lkr_cmd_name:    .word str_lkr_cmd\n"
+            "lit_lkr_handler:     .word fn_cmd_lkr\n"
             "lit_lkamb_cmd_name:  .word str_lkamb_cmd\n"
             "lit_lkamb_handler:   .word fn_cmd_lkamb\n"
             "lit_lkmem_cmd_name:  .word str_lkmem_cmd\n"
@@ -4739,6 +4855,9 @@ str_dev_soc:
         anchor_off = code.find(b"FTCH")
         fetch_meta["anchor_offset"] = anchor_off
         fetch_meta["handler_va"] = mva + anchor_off + 4 if anchor_off >= 0 else 0
+        lkr_off = code.find(b"RKL!")           # oem lkr probe anchor ("RKL!")
+        fetch_meta["lkr_anchor_offset"] = lkr_off
+        fetch_meta["lkr_handler_va"] = mva + lkr_off + 4 if lkr_off >= 0 else 0
     meta = {
         "code_size": len(code),
         "mirror_va": mva,

@@ -99,3 +99,22 @@
 - **回退件 sha**：v16 `76634fca1397034cc66f67049e0e03747c55fe498fdf16891a4c679d4ad19d6d`（真机验证可枚举）；
   稳定锚 banner-v3 `f5b5c863…`；stock `a4366a801c6ee2829d7196a833274397d56bd99ad3e8c6d7fa40b397a8d2f3af`。
 - **纪律**：`flash write failure` 之后**禁止连刷**（P-3 就是这么把设备刷死的）。
+
+## P-8（2027-01-03）`oem lkr` 定点只读探针已就绪（v18，离线全绿），待断电后上机
+
+- **为什么做**：这台机器的 eMMC 读一次 32 KiB 从 0.135 s 退化到 33+ s，整片 `fetch` 要几分钟且会失败，
+  验证分区身份根本不需要 1 MiB。`oem lkr <0xoff> <0xlen>`（len 1..64）读 1..64 B 并以小写 hex 回给主机。
+- **实测（离线）**：
+  - `emu_lkr(v18)` PASS：`0x2a6e4 0x10` → `e4e5e6e7e8e9eaebecedeeeff0f1f2f3`（与真实字节一致）+ OKAY；
+    64 B → 128 hex；**7 条负控制全 FAIL 且零读**（大写 `0X` offset/长度、裸十六进制、len 0、len 65、缺参数、空参数）。
+  - `emu_fetch(v18)` PASS（T-SHORT / T-DEAD = 单帧 DATA00000000 仍全过）。
+  - `diff_gate(v18)` PASS：outside=0 stale=0；SELFCHECK TRUE-RED。
+  - v18 sha256 `68022cb2f8383bc3493d52cfefffcdb0a51ce3ad143753467e1cdf44c702bba7`，mirror_code 11408 B。
+- **离线抓到的两个真 bug（都没上机）**：
+  1. `adr r0, str_lkr_badmsg` 在 ARM 模式下距离 0x87c **编不出来**，汇编器静默塞了 `rscs pc, pc, #0x3fc`
+     → 真机必飞。修法：三个字符串挪到函数紧邻处（距离 <64 B）。
+  2. 仿真里 `read_cstr` 默认 `maxlen=16`，把 32 字符 hex 截成 16 → 假失败。修法：探针路径 `maxlen=200`。
+- **设备现状**：我上一轮起的那条 `fetch lk` 把设备卡住了（`getvar` 超时；fetch 日志里混进了 `SLTX-C:THEME_MODERN`
+  这类槽模块 info）。**需要再断电一次**。已 kill 主机进程，不再起 fetch。
+- **上电后顺序**：`oem lkr 0x2a6e4 0x10`（真机应回 `e4e5e6e7…f0f1f2f3`，即 v14/v16/v17/v18 共有的 `cmp r3,#0x63` 处）
+  → `oem lkr 0x7d000 0x10`（镜区头，可区分 v18）。两条例都秒级，不碰整片读。
