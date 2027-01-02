@@ -50,3 +50,11 @@
 - 每个能力都要有“真机 / 离线 / 不适用（附理由）”三选一的结论，不许留空。
 - 离线三关不绿不上机；上机前先判会话干净（`getvar lkf-ver` 能答）。
 - 任何“本机不适用”必须在 PR 描述里给出 CAPABILITIES 裁剪依据。
+
+## 4. 零回归对证记录（criterion ②/④）
+
+| 项 | 结论 | 证据 |
+|---|---|---|
+| Y7s `emu_arm32_y7s` | 基线(56144e0)红 → 现修（`sltx_max_body=0x12000`，窗口本为 0x20000） | worktree@56144e0 与 HEAD 的日志均在 `out/mt6797/_y7s_emu*.log` |
+| 跨机型绝对地址 | 已清除：`fastboot_status_addr` 由 profile 提供，未配则不生成；`set_recovery_mode` 仅在 profile 声明时调用 | `core/arm32_mirror.py` + P-15 |
+| MT6797 三关 | emu_guard / emu_lkr / emu_fetch / diff_gate 全 PASS（含 TRUE-RED） | 见各 emu 输出与 `diff_gate` |

@@ -261,6 +261,9 @@ def _build_clang_arm32_sltx(cfg: Arm32MirrorConfig) -> bytes:
             work_part=cfg.slot_part,
             policy_off=cfg.policy_off,
             expdb_ring_off=cfg.expdb_ring_off,
+            # the SLTX body is 65,584 B today, i.e. above the 64 KiB default; the window
+            # itself is 0x20000 ([layout].sltx_off..sltx_max_end), so forward the real cap
+            max_body=cfg.sltx_max_body,
         )
         return pkg
 
