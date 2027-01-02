@@ -267,6 +267,11 @@ class Arm32MirrorConfig:
     menu_reset_arg: int = -1    # Start -> mtk_arch_reset(arg); -1 = not declared (refuses to build)
     menu_cmd_continue_bin: int = -1   # Start's primary entry (bin offset), menu-only
     menu_set_recovery_bin: int = -1   # fallback: clear the recovery flag (bin offset), menu-only
+    # Raw board key codes for the normalized slot key ABI (1=Vol+/2=Vol-/3=Power).
+    # Defaults are the identity (1/2/3) -> zero bytes added, Y7s builds stay byte-identical.
+    key_code_vol_up: int = 1
+    key_code_vol_dn: int = 2
+    key_code_power: int = 3
 
     @property
     def console_ctx_va(self) -> int:
@@ -497,6 +502,19 @@ class Arm32MirrorConfig:
                 menu_reset_arg = int(mir["menu_reset_arg"])
             except (TypeError, ValueError) as exc:
                 raise Arm32MirrorConfigError(f"invalid [mirror].menu_reset_arg: {exc}") from exc
+        # ---- board key codes for the normalized slot key ABI (1=Vol+/2=Vol-/3=Power) ----
+        key_codes: dict[str, int] = {"key_code_vol_up": 1, "key_code_vol_dn": 2, "key_code_power": 3}
+        for key in key_codes:
+            if key in mir:
+                try:
+                    val = int(mir[key])
+                except (TypeError, ValueError) as exc:
+                    raise Arm32MirrorConfigError(f"invalid [mirror].{key}: {exc}") from exc
+                if not (0 <= val <= 0x47):
+                    raise Arm32MirrorConfigError(
+                        f"[mirror].{key} = 0x{val:x} is outside mtk_detect_key's range [0, 0x47]"
+                    )
+                key_codes[key] = val
         if menu:
             if not banner:
                 raise Arm32MirrorConfigError(
@@ -767,6 +785,9 @@ class Arm32MirrorConfig:
             probe_gpio=probe_gpio,
             menu_record=menu_record,
             menu_reset_arg=menu_reset_arg,
+            key_code_vol_up=key_codes["key_code_vol_up"],
+            key_code_vol_dn=key_codes["key_code_vol_dn"],
+            key_code_power=key_codes["key_code_power"],
             menu_cmd_continue_bin=menu_cmd_continue_bin,
             menu_set_recovery_bin=menu_set_recovery_bin,
         )
@@ -1879,6 +1900,42 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
     menu_hook_call = _SELFDRAW_MENU_HOOK_CALL if menu_enabled else ""
     # The hook sits far from the menu block's own literal pool, so the two targets it needs live in
     # the main pool (emitted only when the menu is on -> banner-only builds stay byte-identical).
+    # ---- normalized-slot-key mapping (1/2/3 -> board raw mtk_detect_key codes) -----------
+    # Identity defaults add ZERO bytes, so every existing build (incl. the banner anchor
+    # 50cca481) stays byte-identical; a board like mt6797 declares key_code_* = 0/9/8.
+    key_identity = (
+        cfg.key_code_vol_up == 1 and cfg.key_code_vol_dn == 2 and cfg.key_code_power == 3
+    )
+    if key_identity:
+        key_map_fallback = (
+            "    ldr     ip, lit_key_pressed\n"
+            "    blx     ip\n"
+            "    pop     {r4, pc}\n"
+        )
+        key_code_lits = ""
+    else:
+        key_map_fallback = (
+            "    @ fallback: map the normalized slot key (1=Vol+/2=Vol-/3=Power) to\n"
+            "    @ this board's raw mtk_detect_key codes (mt6797: 0 / 9 / 8)\n"
+            "    cmp     r0, #1\n"
+            "    ldreq   r0, lit_kc_up\n"
+            "    beq     kp_mapped\n"
+            "    cmp     r0, #2\n"
+            "    ldreq   r0, lit_kc_dn\n"
+            "    beq     kp_mapped\n"
+            "    cmp     r0, #3\n"
+            "    ldreq   r0, lit_kc_pw\n"
+            "kp_mapped:\n"
+            "    ldr     ip, lit_key_pressed\n"
+            "    blx     ip\n"
+            "    pop     {r4, pc}\n"
+        )
+        key_code_lits = (
+            "lit_kc_up:           .word %d\n" % cfg.key_code_vol_up
+            + "lit_kc_dn:           .word %d\n" % cfg.key_code_vol_dn
+            + "lit_kc_pw:           .word %d\n" % cfg.key_code_power
+        )
+
     menu_pool_extra = (
         "lit_menu_cmd_continue:   .word 0x%08x\n"
         "lit_menu_set_clr_fb:     .word 0x%08x\n"
@@ -2115,9 +2172,7 @@ kp_chk3:
     blx     ip
     pop     {{r4, pc}}
 kp_fallback:
-    ldr     ip, lit_key_pressed
-    blx     ip
-    pop     {{r4, pc}}
+{key_map_fallback}
 
 adapter_set_nonrst2:
     @ (mode=r0: 0=normal boot, 1=fastboot, 2=recovery)
@@ -2890,6 +2945,7 @@ lit_wdt_base:        .word 0x{cfg.data['wdt_base']:08x}
 lit_key_vol_up:      .word 0x{cfg.funcs.get('key_vol_up', 0):08x}
 lit_key_vol_dn:      .word 0x{cfg.funcs.get('key_vol_dn', 0):08x}
 lit_key_power:       .word 0x{cfg.funcs.get('key_power', 0):08x}
+{key_code_lits}
 lit_set_recovery:    .word 0x{cfg.funcs.get('set_recovery_mode', 0):08x}
 lit_thread_create:   .word 0x{cfg.funcs.get('thread_create', 0):08x}
 lit_thread_resume:   .word 0x{cfg.funcs.get('thread_resume', 0):08x}
