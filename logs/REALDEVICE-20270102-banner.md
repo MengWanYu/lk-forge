@@ -45,3 +45,18 @@
   （极光/AMBA v2 资产包实测 550.7 KiB，可原样放置）；③读资产失败必须回落"无资产"界面，不许崩。
 - 该条是**用户契约**，不是真机验证；救砖路径仍为 BROM/VCOM（GeekFlashTool）。
 - 由此，之前"极光主题装不下"的硬约束**解除**：资产走 `lk2`，`lk` 分区只留代码（mirror 24 KiB 窗 + SLTX 80 KiB 窗 + POLICY）。
+
+## 6 救砖链演练（2027-01-02，真机，已 PASS）
+
+目的：证明"回退"真的是一条命令就能回来，而不是纸面方案。
+
+| 步骤 | 命令 | 实测 |
+|---|---|---|
+| 回退件复核 | `sha256sum lk.img` | `a4366a801c6ee2829d7196a833274397d56bd99ad3e8c6d7fa40b397a8d2f3af`（1,048,576 B） |
+| 写回原厂 | `fastboot flash lk <原厂 lk.img>` | `Sending 1024 KB OKAY` / `Writing 'lk' OKAY` |
+| 重启 | `fastboot reboot-bootloader` | `OKAY` |
+| 枚举 | `fastboot devices` | **8 s 内回来**，`product: X970_T10_FHD_V2_5` |
+| 恢复效果版 | `fastboot flash lk lk-banner.img` + `reboot-bootloader` | `OKAY`，**8 s 内回来**，product 正常 |
+
+结论：**回退 = 一条 fastboot 命令，8 秒回到原厂 LK 且通道正常**（真机验证）。
+注意：这只覆盖"LK 还能起、fastboot 还能枚举"的情形；若 LK 完全不枚举，仍只能走 BROM/VCOM（GeekFlashTool）。
