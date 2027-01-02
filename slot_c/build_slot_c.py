@@ -1578,7 +1578,7 @@ def main(argv: list[str] | None = None) -> int:
                 work_part=a.work_part,
                 policy_off=policy_off,
                 expdb_ring_off=expdb_ring_off,
-                max_body=int(a.max_body, 0),
+                max_body=(a.max_body if isinstance(a.max_body, int) else int(str(a.max_body), 0)),
                 extra_defines=extra_defines,
                 branding=branding,
             )
