@@ -176,3 +176,15 @@
 - **v24 交付**：`out/mt6797/lk-baked-v24.img`，sha256
   `134443d25e343c2a448082d4aef8d296a260e04b81cfeca3421cfa392b8e027e`，tag `lkf-v24`。
 - **刷后判据**：`getvar lkf-ver` = `lkf-v24`；`oem lkr 0x2a6e4 0x10` 连打 5 次全部同一串。
+
+## P-13（2027-01-03）稳定件两条线：v3 保底 / v28 = 菜单 + 零运行时存储 I/O
+
+- **设备现役**：`lk-banner-v3.img`（sha `f5b5c863…`），已由用户恢复。这是保底件，不含任何存储 I/O 代码。
+- **v28（新）**：`out/mt6797/lk-stable-v28.img`，sha256
+  `ab8bdcf393c28980c8be24ecdf7cfd1d373d5534b13353a62f4f34c552803522`
+  - 组成：banner + 槽模块 `slot-amb3`(65,596 B) + POLICY flags 0x01；
+  - **镜像内不含 fetch / oem lkr / boot-probe（`FTCH`/`RKL!`/`!BPB` 全无）** ⇒ 与 v3 同级的“不碰 eMMC”安全性；
+  - 新增 `fn_panic_reset`（常在）：**stock flash 写失败时自动复位回 fastboot**，不再把会话锁死。
+  - 闸门：`diff_gate` PASS（outside=0 stale=0，SELFCHECK TRUE-RED）。
+- **v26（实验线，勿日常用）**：`lk-baked-v26.img` sha `a413d8c2…`，含 fetch/lkr/boot-probe，闸门三条全绿，但带运行时存储 I/O。
+- 纪律：日常/保底用 v3；要看菜单用 v28；实验线 v26 只在明确需要 fetch 时用。

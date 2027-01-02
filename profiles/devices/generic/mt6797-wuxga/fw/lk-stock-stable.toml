@@ -1,0 +1,562 @@
+# profiles/devices/generic/mt6797-wuxga/fw/lk-stock-a4366a80.toml
+# 杂牌 MT6797 / 1920x1200 (WUXGA) 的 stock LK 固件档案（基座 = 读回件 lk.img，sha256 a4366a80…）。
+#
+# 继承链：本文件 -> ../device.toml -> ../../../soc/mt6797.toml
+# 原厂镜像永不入库：用 `--stock <path>` 传本地路径（`AGENTS.md` §6）。
+#
+# 坐标惯例：`bin` = payload 内偏移（payload 起于 file@0x200），`file = bin + 0x200`，
+#           `VA = 0x46000000 + bin`。装载地址 0x46000000、装载长度 0x7C240 均已由 expdb 日志证实。
+#
+# 本文件由 BUILD-20270102 按实测填写；每个值后面标注取证方式。
+# ⚠ 仍然 **缺 8 个 `core/arm32_mirror.py:80-132` 要求的符号**，构建器会 fail-closed 拒绝构建。
+#   缺项与所需证据见文件末尾「未取证符号」段，以及 docs/BUILD-20270102-mt6797-first-image.md §4。
+
+extends = "../device.toml"
+schema_version = 2
+
+[firmware]
+version    = "lk-stock-a4366a80"
+codename   = "mt6797-wuxga-stock"
+# 镜像内 `version` 串 = "0.5"（VA 0x46058100 处明文，bin 0x58100）               【离线验证】
+lk_ver_tag = "0.5"
+
+[image]
+# 现算：sha256sum lk.img = a4366a801c6ee2829d7196a833274397d56bd99ad3e8c6d7fa40b397a8d2f3af 【离线验证】
+sha256     = "a4366a801c6ee2829d7196a833274397d56bd99ad3e8c6d7fa40b397a8d2f3af"
+# 装载地址（expdb 日志 `[PART] load "lk" … to 0x46000000`）+ 地址表自证 0x4607C234 = base+0x7C234 【离线验证】
+alias_base = 0x46000000
+# part idx 0：hdr@0x0 / data@0x200 / dsize 0x7C234 / padded 0x7C240 / next 0x7C440        【离线验证】
+payload    = { bin = 0x200, size = 0x7C234 }
+allow_bin  = [0x200, 0x7C434]
+
+# =============================================================================================
+# [mirror] —— 控制台模式（core/arm32_mirror.py 消费；默认 cfb，本机显式声明 selfdraw）
+#
+#   console = "cfb"       假定镜像里有 stock `cfb_console`（video_putc/video_cls/gd_ptr/video_ctx）
+#   console = "selfdraw"  镜像里没有 cfb_console ⇒ mirror 自带 8x16 自绘控制台；**必需项换组**：
+#                         fb_va_ptr + cache_clean + 下面四个几何/格式标量（缺一即拒，不会静默放行）
+#
+# 为什么本机必须走 selfdraw（`docs/RE-20270102-mt6797-display-path.md` §0/§5.1，全部【离线验证】）：
+#   全镜像 `cfb` / `video_putc` / `video_cls` / `video_printf` / `fontdata` 串 0 命中；
+#   8x16 特征字形扫描只 1 处巧合命中且邻位字形不符 ⇒ 本机**没有** cfb_console 层，
+#   那 4 个槽在这台机上是空集。等效替代路径是本机唯一存在的 fb 直写（disp-re §4）。
+# =============================================================================================
+[mirror]
+build_tag = "lkf-stable"     # published as getvar lkf-ver (RAM only, no storage I/O)
+console = "selfdraw"
+
+# 日志缓冲取用方式（显式声明，不许静默跳过）：
+#   "symbol"        调 get_pllk_log_buf()（需要有这个函数符号）
+#   "from_log_hdr"  本机没有该 getter（RE 单 §9.7.4 = UNKNOWN：全镜像"取值-返回"型 getter 扫 0 条），
+#                   直接用 `log_hdr_ptr` 顶替 —— L1ApiTable[12] 取 `*log_hdr_ptr`。
+#                   顶替依据：stock `log_store_init`(bin 0x894) 自己执行 `STR.W LR,[0x4607F018]`，
+#                   即 `[log_hdr_ptr]` 就是 log 头/buffer 的 VA，与 getter 的返回值同义。【离线验证】
+log_buf = "from_log_hdr"
+
+# --- selfdraw 几何（本机值，全部来自 disp-re §1.1 的帧缓冲几何表）-------------------------------
+# 行跨距 1216 px = 4*ALIGN32(1200)：`disp_sw_init` bin@0xD0C `BL lcm宽 -> ADDS #0x1F -> BIC ~0x1F
+#   -> LSLS #2 -> 存 layer0 pitch`，日志同一 layer `pitch=4864`（=4*1216）。            【离线验证】
+stride_px = 1216
+# 可见区 1200 宽 × 1920 高（竖装原生方向）。自证：单帧字节 0x8E8000 = 4864 B/行 × 1920 行，
+#   且 DDP 日志 `dst(0,0,1200x1920)`。注意与 [screen] 的 1920x1200 不是同一个口径：
+#   [screen] 记的是 logo 源位图/循环计数方向（日志 `i= 1919, j= 1199`），这里记的是 fb 行几何。
+#   两者同时成立，互相不冲突（disp-re §1.4 已纠正过这个口径）。                        【离线验证】
+width  = 1200
+height = 1920
+# 像素格式 eBGRA8888（DDP_FORMAT 0x01002002）：32 bpp，内存字节序 B,G,R,A，
+#   按 32 位小端写就是 0xAARRGGBB —— 自绘 blitter 只实现这一种，写别的格式必须 fail-closed。
+#   ⚠ 口径：\"内存字节序 B,G,R,A\"的本轮证据是 disp-re §1 的 layer 格式串 + `bits = 32` 日志；
+#   我**没有**再跑一遍真机取色（零设备动作）。若将来目视发现颜色通道错位，
+#   优先怀疑这条，而不是布局。                                                          【离线验证】
+format = "eBGRA8888"
+
+# --- 开机/进 fastboot 时在屏上画识别横幅（BUILD-20270102-V3）--------------------------------
+# false（默认）= **完全不生成任何 banner 字节** ⇒ 产物与 V2 逐字节相同（sha 4fc41af5…ae38ae89）。
+# true         = 在 fastboot 入口、把寄存器原样交给原厂 fastboot_init 之前，先 console_cls + puts 几行。
+#   前提：console 必须是 "selfdraw"（cfb 没有我们自己的控制台可画）。
+banner = true
+
+# 横幅第 2 行 `product <本值>` 的来源：主对话在真机 `fastboot getvar product` 回报
+#   `X970_T10_FHD_V2_5`（**真机 getvar，主对话提供；不是本轮命令输出**）。
+# ⚠ 故意**不**写进 `[device] model`：那个字段会进 SlotUiExt(+0x1C) 与字符串池，改了会让
+#   `banner = true` 的产物不再与 V2 同 sha（回归判据会红）。所以 banner 用专用键，`[device] model` 仍留 UNKNOWN。
+banner_product = "X970_T10_FHD_V2_5"
+
+# --- 诊断探针（PROBE-20270102-GPIO）-----------------------------------------------------------
+# probe_gpio = true ⇒ 在 banner 五行下面空一行画 `gpio 10010004 = 0xXXXX`：
+#   **只读一次**（一条 ldrh）、不循环、不做按键判定、不新增任何 stock 调用。
+# 菜单（menu）与本探针抢同一行，构建时会拒绝同时打开。
+probe_gpio = false
+
+# --- 三键文字菜单（BUILD-20270102-MENU）--------------------------------------------------------
+# menu = false（默认）= 不生成任何菜单字节 ⇒ 产物与 banner 版逐字节相同（sha 50cca481…41d4ec）。
+# ⚠ 2027-01-02 用户口径：**镜区内置菜单（menu=true）停用**。设计文档（HOW-IT-WORKS §3、PORTING
+#   清单 B 钩子#3）规定的菜单形态是**槽区模块**——挂在 fastboot 按键轮询循环的 EVT_FASTBOOT_TICK
+#   上、与 fastboot USB 枚举并存，而不是镜区里挡在 fastboot_init 前面的阻塞式制品。
+#   正确路线 = slot_c/ 的 Classic ABL 菜单编 ARMv7 槽模块，经 oem stg1 装进 0x84000 槽窗。
+# 此键保留仅为回归判据（menu=false 必须复现 banner sha）；menu=true 分支不再上机。
+menu = false
+# 超时 = **硬轮数上限**（不调任何时钟/睡眠函数）：轮数 = 秒数 × MENU_ROUNDS_PER_SEC(=1000)，
+#   本机 20 s ⇒ 20000 轮。每轮忙等 MENU_ROUND_DELAY_LOOPS = 500 000 次 `subs/bne`
+#   （依据：≈1.5 GHz × 3 周期/迭代 ÷ 500 000 ≈ 1 ms/轮；时钟估错只会伸缩墙钟时长，
+#   轮数上限保证必然退出——这正是 menu2 挂死教训的对症设计）。
+#   真机体验：10 s 来不及按键 ⇒ 本单提到 20 s。
+menu_timeout_s = 20
+# Start 分支的复位参数（mtk_arch_reset(r0)）。**必须显式声明，缺了构建直接拒绝**。
+#   证据（本轮反汇编，3 处一致）：stock 的所有重启路径都传 1 ——
+#     `fastboot reboot`     0x4602BC96 `movs r0,#1` → `b.w mtk_arch_reset`
+#     `reboot-bootloader`   0x4602BCB4 `movs r0,#1` → `b.w mtk_arch_reset`（前一条先调 set_clr_fastboot_mode(1)）
+#     `oem reboot-recovery` 0x4602B9AC `movs r0,#1` → `b.w mtk_arch_reset`
+#   只有关机路径 mt_power_off 传 0（0x460001C0 `movs r0,#0`）。r0==0 ⇒ WDT_MODE |= 4；
+#   r0!=0 ⇒ WDT_MODE |= 0x14（mtk_arch_reset 内 0x460116BE 的 `cbnz r0`）。
+#   ⚠ 若 RE-20270102-RESET 单给出不同结论，只改这一个值并重跑闸门。
+menu_reset_arg = 1
+# 兜底分支要调的两个入口（**bin 偏移**，只在 menu=true 时被消费；不进共享字面量池，
+#   所以 banner-only 构建仍然与 50cca481… 逐字节相同）。
+#   cmd_continue   = bin 0x2B8A8（Start 首选入口，RE-20270102-RESET §11）
+#   set_recovery_mode = bin 0x11CAC（`oem reboot-recovery` 0x4602B9A0 `bl 0x46011CAC` 同址）
+menu_cmd_continue_bin    = 0x2B8A8
+menu_set_recovery_bin    = 0x11CAC
+# MENU3：把"本拍 GPIO 原始字 + 最终选择"写进我们 POLICY 页 **+0x14 起的 8 B 保留区**
+#   （reserved[0] = GPIO 原始字 u32、reserved[1] = 最终选择 u32），并重算页 CRC32 ——
+#   这样将来用 mtkclient 回读就能知道真机上的实际键值，不靠人眼看屏。写失败被忽略。
+menu_record = true
+
+# MENU-FETCH：fastboot 内分区回读（fetch:<part>:0x<off>:0x<len>）。
+#   协议：DATA%08x 头 + 0x8000 裸块（udc 单请求上限 0xFC00，已按 IDA 取证）；
+#   缺省 false = 零字节变化（Y7s/z8 构建逐字节不变）。
+fetch = false
+
+# --- 槽区按键 ABI 码位映射（槽模块的归一化键 1=Vol+/2=Vol-/3=Power → 本板 mtk_detect_key 原始码）---
+# 依据：RE §10.2 实读——音量上=GPIO 0x10010004 bit0（码 0）、音量下=bit9（码 9）、
+#   电源=PMIC 0x220 bit1（码 8）。缺省（不写）= 恒等 1/2/3，Y7s 等老机型构建逐字节不变。
+# ⚠ 只影响槽区 key_pressed 适配层；menu 分支（已停用）不消费此键。
+key_code_vol_up = 0
+key_code_vol_dn = 9
+key_code_power  = 8
+
+[hooks]
+# ---------------------------------------------------------------------------------------------
+# 三件套：站点 bin@ / 该处原字节 / 原指令目标。四处硬取键全部逐字节核过。
+# ---------------------------------------------------------------------------------------------
+
+# ① 强制 fastboot 门的挂载点：`mt_boot_init`(VA 0x4602A668) 内对 fastboot_init 的**唯一**调用点。
+#    原字节 `00 f0 82 fd` 解为 Thumb-2 BL(0x4602A710 -> 0x4602B218)；xrefs_to(fastboot_init)=1。【离线验证】
+fastboot_init_call_bin    = 0x2A710
+fastboot_init_call_expect = "00f082fd"
+
+# ② Stage-0 Bootstrap Stub 的落点：I2C 调试串 `…I2C register:\n[I2C-LK] SLAVE_ADDR=…` 的死串段
+#    （VA 0x460497EC 起，可用 0xE3 B，`xrefs_to(0x460497EC)=0`）。                             【离线验证】
+stub_slot_bin           = 0x497EC
+stub_slot_max           = 0xE0
+stub_slot_expect_prefix = "4932432d4c4b5d20534c4156455f4144"   # "I2C-LK] SLAVE_AD"
+
+# ③ 把上面那条串在换行处收尾（`0a 5b` -> `0a 00`），让尾部 0xE3 B 变"不可达"。               【离线验证】
+stub_term_bin    = 0x497EA
+stub_term_expect = "0a5b"
+
+# ④ 收窄 dlmalloc `_heap_end`：常量在 .rodata bin@0x454B0（原字节 `00 00 40 46` = 0x46400000）。
+#    取用链：`heap_init`(VA 0x46031964) `LDR r1,=(off_4607BED0-PC); LDR r1,[r1]; LDR r1,[r1]`
+#    ⇒ [0x4607BED0]=0x460454B0（已核字节） → [0x460454B0]=0x46400000。                        【离线验证】
+#    收窄到 0x46300000：堆 = [0x460A2FDC, 0x46300000) = 2.36 MiB（原 3.36 MiB），
+#    腾出 [0x46300000, 0x46400000) 1 MiB 给 mirror_va / sltx_va。
+heap_end_bin    = 0x454B0
+heap_end_expect = "00004046"
+heap_end_value  = 0x46300000
+
+# ⑤ 早引导钩：`mt_boot_init` 内对"内核引导分发"的唯一调用点（Thumb-2 BL 负偏移，
+#    0x4602A6F0 -> 0x4602A32C）。另一处 0x4602B8DC 属 `fastboot continue` 旁路，不选。       【离线验证】
+boot_linux_call_bin     = 0x2A6F0
+boot_linux_call_expect  = "fff71cfe"
+boot_linux_target_bin   = 0x2A32C
+
+# ⑥ 故意不给 `fastboot_logo_call_bin`：本机 `fastboot_init`(0x4602B218) 的每条 BL 都已辨认，
+#    **没有任何显示/画图调用** ⇒ 该钩点不存在。给了它反而会要求 `g_menu_thread_created`。  【离线验证】
+# ⑦ 故意不给 `download_usb_read_call_bin`：cmd_download(0x4602DA58) 内 `bl usb_read` 站点未取证。
+
+# ---- 已核 function 符号（kind = "func"：addr 是 bin 偏移；isa 为该函数所在指令态）--------------
+# 下面 28 条全部用 IDA `lookup_funcs` 复核为**函数起点**（addr == fn.addr），取证见报告 §3.2。
+
+# fastboot 核心
+[[sym]]
+name = "fastboot_info"
+addr = 0x2AF18
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: snprintf(\"INFO%s\")；仅当 [0x46088F04]==1 才发"
+auto = false
+
+[[sym]]
+name = "fastboot_fail"
+addr = 0x2AF60
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: fastboot_fail(reason) = 发布 \"FAIL\" + reason（10 B thunk）"
+auto = false
+
+[[sym]]
+name = "fastboot_okay"
+addr = 0x2B12C
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: fastboot_okay(info) = 发布 \"OKAY\" + info（10 B thunk）"
+auto = false
+
+[[sym]]
+name = "fastboot_register"
+addr = 0x2AD10
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: malloc(24) 节点头插到 [0x4609E04C]（已反编译复看）"
+auto = false
+
+[[sym]]
+name = "fastboot_publish"
+addr = 0x2AD4C
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: malloc(12) 节点 {next,name,value} 头插到 [0x4609E040]（已反编译复看）"
+auto = false
+
+[[sym]]
+name = "fastboot_init"
+addr = 0x2B218
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: fastboot_init(download_base)；唯一调用点 bin@0x2A710；写 [0x4609E048]=r0"
+auto = false
+
+[[sym]]
+name = "usb_read"
+addr = 0x2AD98
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: usb_read(buf, len)；按块循环（0xA4 B）"
+auto = false
+
+[[sym]]
+name = "cmd_flash"
+addr = 0x2E2C8
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: \"flash:\" handler；内含 sparse magic 0xED26FF3A 分支"
+auto = false
+
+[[sym]]
+name = "cmd_erase"
+addr = 0x2E534
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: \"erase:\" handler"
+auto = false
+
+[[sym]]
+name = "cmd_continue"
+addr = 0x2B8A8
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: \"continue\" handler -> boot dispatch（调用点 bin@0x2B8DC）"
+auto = false
+
+[[sym]]
+name = "cmd_download"
+addr = 0x2DA58
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: \"download:\" handler"
+auto = false
+
+# 分区层
+[[sym]]
+name = "partition_get_index"
+addr = 0x07F10
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: partition_get_index(name) -> int（-1 = 不存在）"
+auto = false
+
+[[sym]]
+name = "partition_read"
+addr = 0x25C3C
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: partition_read(name, off, buf, len)；标签 \"[PART_COMMON_LK]\""
+auto = false
+
+[[sym]]
+name = "partition_write"
+addr = 0x25D24
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: partition_write(name, off, buf, len)"
+auto = false
+
+# 显示 / 按键
+[[sym]]
+name = "mt_disp_update"
+addr = 0x00E24
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: mt_disp_update(x, y, w, h)；platform_init 内 bl 于 0x46005BDE"
+auto = false
+
+[[sym]]
+name = "mtk_detect_key"
+addr = 0x0835C
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: 读 *(u16*)(0x10010004 + 4*(key>>4)) 的 bit(key&0xF)，0 = 按下（低有效）"
+auto = false
+
+[[sym]]
+name = "pmic_detect_homekey"
+addr = 0x10F48
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: mtk_detect_key(17) 分支"
+auto = false
+
+[[sym]]
+name = "pmic_detect_powerkey"
+addr = 0x10F20
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: mtk_detect_key(8) 分支"
+auto = false
+
+# 线程 / 时间 / 内存
+[[sym]]
+name = "thread_create"
+addr = 0x279F0
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: thread_create(name, entry, arg, prio, stack_size)"
+auto = false
+
+[[sym]]
+name = "thread_resume"
+addr = 0x27B84
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: thread_resume(thread)（fastboot_init 尾部 0x4602B4F2）"
+auto = false
+
+[[sym]]
+name = "thread_sleep"
+addr = 0x08350
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: 4 B thunk -> sub_46008280"
+auto = false
+
+[[sym]]
+name = "current_time"
+addr = 0x0833C
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: 单调 ms"
+auto = false
+
+[[sym]]
+name = "malloc"
+addr = 0x32194
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: malloc(size) thunk -> sub_460317F0(size, 0)（本机镜像不用此槽，仅存档）"
+auto = false
+
+[[sym]]
+name = "memalign"
+addr = 0x317F0
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: 参数序 **为 (size, align)**，与 Y7s 的 (align, size) 相反"
+auto = false
+
+[[sym]]
+name = "heap_init"
+addr = 0x31964
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: size = end - start 后调 dlmalloc_init；end 经 [0x4607BED0]->[0x460454B0]"
+auto = false
+
+# 电源 / 复位 / 缓存（BUILD-20270102 新定位，RE-20270102 列为 UNKNOWN）
+[[sym]]
+name = "mt_power_off"
+addr = 0x00188
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: mt_power_off(void)；串 \"mt_power_off : check charger\" 唯一 xref；调用 mtk_arch_reset"
+auto = false
+
+[[sym]]
+name = "mtk_arch_reset"
+addr = 0x1169C
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: 写 TOPRGU 0x10007000/0x10007008/0x10007014（0x1971 锁 + 0x1209 复位键）后 `b .`；8 个调用点含 reboot / reboot-bootloader / oem reboot-recovery / oem usb2jtag / mt_power_off"
+auto = false
+
+[[sym]]
+name = "arch_sync_cache_range"
+addr = 0x26A00
+kind = "func"
+isa  = "arm"
+sig  = "static-re: ARM 态；bl arch_clean_cache_range(0x460269A8: mcr p15,c7,c10,1 by MVA) 后 mcr p15,0,r0,c7,c5,0 全清 I-cache"
+auto = false
+
+# [mirror] console = "selfdraw" 的缓存维护项：本机 arch_clean_cache_range（ARM 态）。
+#   本轮自己 disasm 复核（capstone，ARM 态，file@0x26BA8 起 0x2C B）：
+#     460269a8 add r2,r0,r1 / 460269ac bic r0,r0,#0x3f / 460269b0 mcr p15,0,r0,c7,c10,1
+#     460269b4 add r0,r0,#0x40 / 460269b8 cmp r0,r2 / 460269bc blo .-0x10
+#     460269c0 mov r0,#0 / 460269c4 mcr p15,0,r0,c7,c10,4 (DSB) / 460269d0 bx lr
+#   ⇒ 逐 64 B 行 clean D-cache 到 PoU + DSB，与 disp-re §3.1 的结论一致。                【离线验证】
+[[sym]]
+name = "cache_clean"
+addr = 0x269A8
+kind = "func"
+isa  = "arm"
+sig  = "static-re: arch_clean_cache_range(addr, len)；D-cache clean by MVA 到 PoU + DSB"
+auto = false
+
+# 本机 fastboot 标志位写入口（RE 单 §9.7.1 已定位，本轮自己 disasm 复核）。
+#   46011be8 push {r4,lr} / mov r4,r0 / bl 0x46011818 / movw r0,#0x402c / bl 0x460096d4 (读 16 位)
+#   cmp r4,#1 / it eq / orreq r1,r1,#0x2000 / cbnz r4,+8 / bic r1,r1,#0x2000
+#   movw r0,#0x402c / bl 0x460096e4 (写回) / bl 0x46011770
+#   ⇒ \"PMIC 寄存器 0x402C 的 bit13\"；成对读者 sub_46011C2C 用 `ubfx r0,r0,#0xd,#1` 取同位。
+#   ⚠ 与 Y7s 的差异：Y7s 是 RTC 0x5B4 bit13，本机是 PMIC 0x402C bit13（位号同、寄存器号不同）。【离线验证】
+[[sym]]
+name = "set_clr_fastboot_mode"
+addr = 0x11BE8
+kind = "func"
+isa  = "thumb"
+sig  = "static-re: set_clr_fastboot_mode(bool)；PMIC 0x402C bit13 置/清"
+auto = false
+
+# ---- 已核 data 符号（kind = "global"：addr 是完整 VA）-----------------------------------------
+
+# selfdraw 模式下 L1ApiTable[6]（fbbase_ptr 槽）**由本项派生**（core/arm32_mirror.py:lit_fbbase_expr）：
+#   自绘图路径与 slot 模块必须读同一个 fb 基址字，所以不再单独声明 fbbase_ptr。
+#   （上一轮给过 0x4607F028 = videolfb 的 fb_base，但**未证**它就是 OVL layer0 的 fb，
+#     拿它喂 L1[6] 有让 slot 模块画到错误缓冲区的风险 ⇒ 本模式不用它。）
+#
+# fb 基址全局：读它拿到帧缓冲起点（运行时值 0x7E020000，**不是镜像常量**）。
+#   取证：`disp_sw_init` bin@0xC16 `STR.W R10,[R7]` 把入参存这里；取 fb 指针的函数 0x46000DAC 读它；
+#   expdb `[247] FB base = 0x7e020000, FB size = 0x1f20000`；二进制里没有 0x7e020000 立即数
+#   （find immediate 0 命中）⇒ 运行时由 mblock_reserve 决定。                          【离线验证】
+[[sym]]
+name = "fb_va_ptr"
+addr = 0x4607F0D8
+kind = "global"
+isa  = "data"
+sig  = "static-re: .bss fb_va（fb_base 字，运行时 = 0x7E020000）；disp_sw_init 写入、0x46000DAC 读出"
+auto = false
+
+# LK 日志头指针（RE 单 §9.7.2 已定位）。`log_buf = "from_log_hdr"` 时 L1ApiTable[12] 取 `*本项`。
+#   取证：`log_store_init`(bin 0x894) 内 `LDR.W R8,=0x7E6E4 / ADD R8,PC -> 0x4607F014`、
+#   `LDR.W R12,=0x7E6EE / ADD R12,PC -> 0x4607F018`，随后 `STR.W LR,[R12]`（LR = SRAM 头里的 buff 地址）
+#   ⇒ [0x4607F018] = log 头 VA，同一函数用 *[本项]+0/+4/+8/+12/+20/+24 读头字段。      【离线验证】
+[[sym]]
+name = "log_hdr_ptr"
+addr = 0x4607F018
+kind = "global"
+isa  = "data"
+sig  = "static-re: .bss sram_dram_buff 头指针；log_store_init 写，log 打印路径读"
+auto = false
+
+# boot args 描述符基址（RE 单 §9.7.3：地址【离线验证】、\"它就叫 g_boot_arg\"是【推测】）。
+#   取证链：mt_boot_init(sub_4602A668) `LDR R6,=(dword_4607BD50-PC) / ADD R6,PC` ⇒ 0x4607BD50；
+#   `[0x4607BD50+0x32C] = 0x4607C07C`、`[0x4607C07C] = 0x4607F120`（boot_mode）。
+#   ⚠ 语义差别要说清：MTK 上游 `g_boot_arg` 是 `boot_tag_t *`，这里 0x4607BD50 被当**结构体基址**用。
+#   安全影响：mirror 只做 `ldr r1,[g_boot_arg]`（= 本项的头 4 B），本件那 4 B 实测为 0
+#   ⇒ L1ApiTable[13] boot_reason_ptr = 0、early-boot 的 WDT 判定直接跳过（fail-closed 方向）。
+#   ⇒ 用这个地址**不会**让 mirror 读到一个错的 boot_reason。                          【离线验证】
+#   取证要求（要升级成\"它就叫 g_boot_arg\"）：反编译 sub_460247EC 与 0x46006244 一带，
+#   把 boot_reason 的偏移钉死 —— 本单没有做，故 sig 里写明这是结构体基址。
+[[sym]]
+name = "g_boot_arg"
+addr = 0x4607BD50
+kind = "global"
+isa  = "data"
+sig  = "static-re: boot args 描述符基址（+0x32C -> 0x4607C07C -> boot_mode 0x4607F120）；头 12 B = 0"
+auto = false
+
+[[sym]]
+name = "varlist_ptr"
+addr = 0x4609E040
+kind = "global"
+isa  = "data"
+sig  = "static-re: .bss getvar 变量链表头。证据：fastboot_publish(0x4602AD4C) 反编译 `MEMORY[0x4609E040] = result`"
+auto = false
+
+[[sym]]
+name = "fastboot_cmd_list"
+addr = 0x4609E04C
+kind = "global"
+isa  = "data"
+sig  = "static-re: .bss fastboot 命令链表头。证据：fastboot_register(0x4602AD10) 反编译 `MEMORY[0x4609E04C] = v9`"
+auto = false
+
+[[sym]]
+name = "fastboot_download_base"
+addr = 0x4609E048
+kind = "global"
+isa  = "data"
+sig  = "static-re: .bss download_base。证据：fastboot_init(0x4602B218) 反编译 `MEMORY[0x4609E048] = a1`"
+auto = false
+
+[[sym]]
+name = "g_boot_mode"
+addr = 0x4607F120
+kind = "global"
+isa  = "data"
+sig  = "static-re: .bss boot_mode 字（0x63=FASTBOOT / 2=recovery / 4=factory / 8,9=KPOC / 0=normal）"
+auto = false
+
+[[sym]]
+name = "g_boot_mode_ptr_slot"
+addr = 0x4607C07C
+kind = "global"
+isa  = "data"
+sig  = "static-re: .data 指针槽，字 = 0x4607F120（现算：bin@0x7C07C 起 4 B）"
+auto = false
+
+[[sym]]
+name = "heap_end_const"
+addr = 0x460454B0
+kind = "global"
+isa  = "data"
+sig  = "static-re: .rodata `_heap_end` 常量 = 0x46400000（= hooks.heap_end_bin 指向的字）"
+auto = false
+
+[[sym]]
+name = "heap_start_word"
+addr = 0x4607C154
+kind = "global"
+isa  = "data"
+sig  = "static-re: .data 堆起点常量 = 0x460A2FDC（= __bss_end）"
+auto = false
+
+# =============================================================================================
+# 未取证符号（8 条）—— **本文件故意不写 addr**，构建器会因此 fail-closed 拒绝构建。
+# 这是有意的 fail-closed，不是遗漏；每条都写明缺什么证据。
+#
+#  func 组（`core/arm32_mirror.py:80-99` 的 REQUIRED_FUNC_SYMS）
+#   get_pllk_log_buf       LK_LOG_STORE 的日志缓冲取用函数。镜像里只有
+#                          "LK_LOG_STORE] the mirror buf addr is 0x%x, log len is 0x%x" 串
+#                          (VA 0x46053E15)，本轮对全镜像做 PIC 字面量解析（LDR/LDR.W + ADD Rd,PC）
+#                          未找到该串的静态引用者 ⇒ 需定位 log_store_init 并沿调用链取返回值。
+#   set_clr_fastboot_mode  MT6768 上走 PMIC RTC 0x5B4 bit13。本镜像：0x5B4 作为 movw 立即数
+#                          与 32 位字面量均 0 命中 ⇒ 本机机制不同，需先反编译 RTC/ekey 写路径。
+#   video_putc / video_cls 本镜像**没有 cfb_console 字形表**（fontdata_8x16 特征字形扫描只命中
+#                          1 处且 0x410 偏移处字形不对 ⇒ 非该表），控制台是 UART3(921600) 的
+#                          dprintf 链；这两个符号可能在本机**根本不存在**。
+#
+#  data 组（REQUIRED_DATA_SYMS）
+#   gd_ptr                 cfb_console 的 GraphicDevice *pGD —— 同上，可能不存在。
+#   video_ctx              cfb_console 状态簇 —— 同上，可能不存在。
+#   log_hdr_ptr            LK_LOG_STORE 头指针的全局（RE-20270102 U12 未定位）。
+#   g_boot_arg             boot_tag/boot_arg 结构基址（RE-20270102 U13 未证；只知 .data 0x4607BD50
+#                          +0x32C -> 0x4607C07C -> 0x4607F120）。
+# =============================================================================================

@@ -64,12 +64,16 @@ MIRROR_OFF_API_TBL = 0x4100        # 104 B L1ApiTable (26 x 4 B)
 MIRROR_OFF_SCRATCH = 0x4200        # 64 B scratch for fn_mirror_load_slot
 MIRROR_OFF_GUARD_SCRATCH = 0x4280  # 64 B scratch for write-guard & oem stg1 policy
 FF_TRACE_OFF = 0x5000  # fetch trace ring inside the mirror window (fixed VA, no labels)
-FF_LKR_BUF = 0x4A00    # 512 B `oem lkr` sector window. Sub-sector reads (16 B) returned the
-                       # right bytes ONCE and then wedged the UDC on this unit, so the probe
-                       # always reads one full 0x200 sector at a 0x200-aligned offset and
-                       # slices the requested bytes out of it.
-FF_LKR_OUT = 0x4C80    # 160 B `oem lkr` hex output (2 chars/byte + NUL)
-FF_HDR_OFF = 0x4900    # 16 B DATA<len> header staging for fetch: (NOT the download buffer:
+# Boot-time probe cache. A storage read issued from a fastboot *command handler* wedges
+# this unit's UDC every single time (five separate experiments), while LK reads partitions
+# fine during boot. So the sectors are read ONCE in the fastboot-init hook (UDC not up yet)
+# and everything the host asks for afterwards is answered from RAM only.
+FF_PRB_A = 0x4800      # 512 B sector holding 0x2A6E4 (force-fastboot gate / hook site)
+FF_PRB_B = 0x4A00      # 512 B sector holding 0x7D000 (mirror window start)
+FF_PRB_C = 0x4C00      # 512 B sector holding 0xFC000 (POLICY page)
+FF_PRB_HEX = 0x4E00    # 3 x 64 B hex strings for the first 16 B of each probed sector
+FF_LKR_OUT = 0x4E00    # (legacy alias: `oem lkr` formats into the same area)
+FF_HDR_OFF = 0x4F00    # 16 B DATA<len> header staging for fetch: (NOT the download buffer:
                        # the payload lives there and a header written on top of it corrupts
                        # bytes 0..11 of every response -- v15 bug, 2027-01-02)
 MIRROR_OFF_RAM_BOOT = 0x4300       # 32 B RamBootState (dynamic fastboot boot)
@@ -1827,8 +1831,9 @@ lkr_len:
     blt     lkr_bad
     cmp     r7, #64
     bgt     lkr_bad
-    adr     r0, str_lkr_part          @ adr: the pool is >4 KB away from here
-    bl      adapter_bio_open
+    @ DISABLED on purpose: a storage read from a fastboot command handler wedges this
+    @ unit's UDC every time (five experiments, including after the cache fixes).
+    b       lkr_disabled
     cmp     r0, #0
     beq     lkr_ioerr
     mov     r11, r0                    @ keep the handle: the cache sync clobbers r0
@@ -1895,6 +1900,11 @@ lkr_hex_done:
     mov     r3, #0x34                  @ '4' okay sent
     strb    r3, [r12, #7]
     b       lkr_done
+lkr_disabled:
+%(m_fail)s
+    adr     r0, str_lkr_off
+    blx     r12
+    b       lkr_done
 lkr_bad:
 %(m_trace)s
     mov     r3, #0x46                  @ 'F' bad args
@@ -1919,7 +1929,90 @@ str_lkr_badmsg:
     .asciz "lkr: want <0xoff> <0xlen> (len 1..64, lowercase 0x)"
 str_lkr_ioerr:
     .asciz "lkr: read failed"
+str_lkr_off:
+    .asciz "lkr disabled: use getvar lkf-p0"
+str_bp_err:
+    .asciz "READERR"
+str_bp_name:
+    .asciz "lkf-p0"
     .balign 4
+
+@ ---------------------------------------------------------------------------
+@ fn_boot_probe: read ONE 512 B sector (the force-fastboot gate area) in the fastboot
+@   init hook -- i.e. BEFORE the UDC exists -- and format its first 16 B as hex into the
+@   mirror window. Rationale (device evidence, five experiments): a storage read issued
+@   from a fastboot COMMAND HANDLER wedges this unit's UDC every single time, while LK
+@   reads partitions fine at boot. So the host gets `getvar lkf-p0` from RAM only.
+@ ---------------------------------------------------------------------------
+    .balign 4
+bpb_anchor:
+    .word 0x42504221              @ "!BPB" anchor for the boot-probe emu
+fn_boot_probe:
+    push    {r4, r5, r6, r7, r8, r9, r10, r11, lr}
+    adr     r1, str_bp_err
+%(m_prb_hex)s
+    mov     r9, r12
+    mov     r2, #0
+bp_pf:
+    cmp     r2, #8
+    bhs     bp_pf_done
+    ldrb    r3, [r1, r2]
+    strb    r3, [r9, r2]
+    add     r2, r2, #1
+    b       bp_pf
+bp_pf_done:
+    adr     r0, str_lkr_part
+    bl      adapter_bio_open
+    cmp     r0, #0
+    beq     bp_out
+    mov     r10, r0
+%(m_prb_buf)s
+    mov     r5, r12
+    mov     r0, r5
+    mov     r1, #0x200
+    bl      ff_dcache_inval
+    sub     sp, sp, #8
+    mov     r3, #0x200
+    str     r3, [sp, #0]
+%(m_prb_al)s
+    mov     r2, r12
+    mov     r0, r10
+    mov     r1, r5
+    mov     r3, #0
+    bl      adapter_bio_read
+    add     sp, sp, #8
+    cmp     r0, #0x200
+    blt     bp_out                     @ keep "READERR"
+    mov     r0, r5
+    mov     r1, #0x200
+    bl      ff_dcache_inval
+%(m_prb_sl)s
+    add     r8, r5, r12
+%(m_prb_hex)s
+    mov     r9, r12
+    mov     r11, #0
+bp_hex:
+    cmp     r11, #16
+    bhs     bp_hex_done
+    ldrb    r0, [r8, r11]
+    lsr     r3, r0, #4
+    and     r3, r3, #0xF
+    cmp     r3, #9
+    addhi   r3, r3, #0x57
+    addls   r3, r3, #0x30
+    strb    r3, [r9], #1
+    and     r3, r0, #0xF
+    cmp     r3, #9
+    addhi   r3, r3, #0x57
+    addls   r3, r3, #0x30
+    strb    r3, [r9], #1
+    add     r11, r11, #1
+    b       bp_hex
+bp_hex_done:
+    mov     r3, #0
+    strb    r3, [r9]
+bp_out:
+    pop     {r4, r5, r6, r7, r8, r9, r10, r11, pc}
 
 @ ---------------------------------------------------------------------------
 @ ff_dcache_inval(r0=addr, r1=len): invalidate the D-cache lines covering the range
@@ -2558,19 +2651,25 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
         hdr_va = mva + FF_HDR_OFF
         if FF_HDR_OFF + 16 > FF_TRACE_OFF:
             raise Arm32MirrorConfigError("FF_HDR_OFF overlaps the fetch trace ring")
-        if FF_LKR_OUT + 160 > FF_TRACE_OFF or FF_LKR_BUF + 0x200 > FF_LKR_OUT:
-            raise Arm32MirrorConfigError("FF_LKR_* overlaps the fetch trace ring")
+        if (FF_PRB_C + 0x200 > FF_PRB_HEX
+                or FF_PRB_HEX + 3 * 64 > FF_HDR_OFF
+                or FF_HDR_OFF + 16 > FF_TRACE_OFF):
+            raise Arm32MirrorConfigError("fetch/lkr buffers overlap the trace ring")
 
         fetch_asm = _FETCH_ASM_TMPL % {
             "m_scratch": _ld32("r12", cfg.guard_scratch_va),
             "m_hdr": _ld32("r12", hdr_va),
+            "m_prb_buf": _ld32("r12", mva + 0x4800),
+            "m_prb_al": _ld32("r12", 0x2A6E4 & ~0x1FF),
+            "m_prb_sl": _ld32("r12", 0x2A6E4 & 0x1FF),
+            "m_prb_hex": _ld32("r12", mva + 0x4E00),
             "m_sync": _ld32("r12", cfg.funcs["arch_sync_cache_range"]),
             "m_reset": _ld32("r12", cfg.funcs["mtk_arch_reset"]),
             "m_clrfb": _ld32("r12", cfg.funcs["set_clr_fastboot_mode"]),
             "m_rec": _ld32("r12", (cfg.alias_base + cfg.menu_set_recovery_bin) | 1),
             "ver_tag": (cfg.build_tag or "unset"),
-            "m_lkrbuf": _ld32("r12", mva + FF_LKR_BUF),
-            "m_lkrout": _ld32("r12", mva + FF_LKR_OUT),
+            "m_lkrbuf": _ld32("r12", mva + FF_PRB_B),
+            "m_lkrout": _ld32("r12", mva + FF_PRB_HEX),
             "m_info": _ld32("r12", cfg.funcs["fastboot_info"]),
             "m_magic": _ld32("r0", 0x41544144),          # "DATA" little-endian
             "m_trace": _ld32("r12", trace_va),
@@ -2636,7 +2735,13 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
     ldr     r1, lit_ver_value
     ldr     ip, lit_ff_pub
     blx     ip
-    @ fastboot_register("oem lkr", fn_cmd_lkr, 1, 0) -- bounded read-only probe
+    @ boot-time probe (READ happens before the UDC exists) + publish as lkf-p0
+    bl      fn_boot_probe
+    ldr     r0, lit_bp_name
+    ldr     r1, lit_bp_value
+    ldr     ip, lit_ff_pub
+    blx     ip
+    @ fastboot_register("oem lkr", fn_cmd_lkr, 1, 0) -- disabled, see lkr_disabled
     ldr     r0, lit_lkr_cmd_name
     ldr     r1, lit_lkr_handler
     mov     r2, #1
@@ -2672,6 +2777,8 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
             "lit_lkg_handler:     .word fn_probe_store\n"
             "lit_lkh_cmd_name:    .word str_lkh_cmd\n"
             "lit_lkh_handler:     .word fn_probe_store_ok\n"
+            "lit_bp_name:         .word str_bp_name\n"
+            f"lit_bp_value:        .word 0x{mva + 0x4E00:08x}\n"
             "lit_ver_name:        .word str_ff_ver_name\n"
             "lit_ver_value:       .word str_ff_ver_value\n"
             "lit_lkr_cmd_name:    .word str_lkr_cmd\n"
@@ -3358,6 +3465,23 @@ eus_done:
     @   handler ABI (r0=part, r1=dl_base, r2=dl_size).
     @ Fail-closed write-guard ALWAYS runs first; telemetry fires only when SLTX loaded.
     @ =========================================================================
+fn_panic_reset:                        @ always present: set_clr_fb(0) + recovery(0) + reset(1)
+    movw    ip, #0x{cfg.funcs["set_clr_fastboot_mode"] & 0xFFFF:04x}
+    movt    ip, #0x{(cfg.funcs["set_clr_fastboot_mode"] >> 16) & 0xFFFF:04x}
+    mov     r0, #0
+    blx     ip
+    movw    ip, #0x{(cfg.alias_base + cfg.menu_set_recovery_bin) & 0xFFFF:04x}
+    movt    ip, #0x{((cfg.alias_base + cfg.menu_set_recovery_bin) >> 16) & 0xFFFF:04x}
+    mov     r0, #0
+    blx     ip
+    movw    ip, #0x{cfg.funcs["mtk_arch_reset"] & 0xFFFF:04x}
+    movt    ip, #0x{(cfg.funcs["mtk_arch_reset"] >> 16) & 0xFFFF:04x}
+    mov     r0, #1
+    blx     ip
+fn_panic_spin:
+    b       fn_panic_spin
+    .balign 4
+
 fn_guard_flash:
     push    {{r4, r5, r6, r7, lr}}
     mov     r4, r0
@@ -3386,6 +3510,16 @@ fn_guard_flash:
     mov     r2, r6
     ldr     ip, lit_cmd_flash
     blx     ip
+    @ A failed write makes stock latch [0x46088F04] = 3, after which every fastboot
+    @ command only answers "flash write failure" and the operator has to power-cycle or
+    @ go BROM. Reboot into fastboot ourselves instead: the next attempt then starts from
+    @ a clean UDC, i.e. one flash failure costs ~10 s, not a manual rescue.
+    ldr     ip, lit_tx_status
+    ldr     r1, [ip]
+    cmp     r1, #3
+    bne     guard_flash_ok
+    bl      fn_panic_reset
+guard_flash_ok:
     mov     r1, #0
     str     r1, [r7, #0x00]           @ active = 0
     mov     r0, #5                    @ USB_OP_FLASH_OK
@@ -3724,6 +3858,7 @@ lit_fn_guard_flash:      .word fn_guard_flash
 lit_fn_guard_erase:      .word fn_guard_erase
 lit_fn_guard_ultraflash: .word fn_guard_ultraflash
 lit_cmd_flash:       .word 0x{cfg.funcs.get('cmd_flash', 0):08x}
+lit_tx_status:       .word 0x46088f04     @ stock fastboot status latch (3 = dead)
 lit_cmd_erase:       .word 0x{cfg.funcs.get('cmd_erase', 0):08x}
 lit_cmd_ultraflash:  .word 0x{cfg.funcs.get('cmd_ultraflash', 0):08x}
 lit_cmd_continue:    .word 0x{cfg.funcs.get('cmd_continue', 0):08x}
@@ -4976,6 +5111,10 @@ str_dev_soc:
         lkr_off = code.find(b"RKL!")           # oem lkr probe anchor ("RKL!")
         fetch_meta["lkr_anchor_offset"] = lkr_off
         fetch_meta["lkr_handler_va"] = mva + lkr_off + 4 if lkr_off >= 0 else 0
+        bpb_off = code.find(b"!BPB")           # boot-probe anchor
+        fetch_meta["bootprobe_anchor_offset"] = bpb_off
+        fetch_meta["bootprobe_va"] = mva + bpb_off + 4 if bpb_off >= 0 else 0
+        fetch_meta["probe_hex_va"] = mva + FF_PRB_HEX
         pnc_off = code.find(b"PANC")           # self-reset path anchor
         fetch_meta["panic_anchor_offset"] = pnc_off
         fetch_meta["panic_reset_va"] = mva + pnc_off + 4 if pnc_off >= 0 else 0
