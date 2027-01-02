@@ -259,3 +259,13 @@
     `emu_lkr` PASS、`emu_fetch` PASS、`diff_gate`（v28 与 v26）都 PASS + SELFCHECK TRUE-RED。
   - `lk-stable-v28.img` sha `c37da8e6dce107a2378354d7406be76d8d3c43f328c98a178d7fb38e6320e2f8`
   - `lk-baked-v26.img`  sha `122ee16f31476e24ef6b6fd6cc83f6ac9152f14f1a8ca157fb53cf6fd7618161`
+
+## P-20（2027-01-04）PR #8 正文已更新（criterion ⑥ 进展）
+
+- `git push origin fix/mt6797-menu3` → `571e3e8..30aecdf` 成功（远端是 gh-proxy，`gh` 需带 `--repo MengWanYu/lk-forge`）。
+- `gh pr edit 8 --repo MengWanYu/lk-forge --body-file out/mt6797/PR8-BODY.md` 成功；
+  校验：正文 4,030 字符，首行 `## 这个 PR 做什么`，含 `emu_keymap` 等闸门段落。
+- 正文写入的内容：三条本机硬约束、按 CAPABILITIES 的 16 项结论表（真机/离线/裁剪）、
+  八项闸门实测、两张镜像 sha、零回归三处修复、以及“未闭合清单”（EMU_MT6991_SLOT_C 既有红、
+  Y7s real-byte gate SKIP、L2/L3 仿真待补、Aurora 资产待写 lk2）。
+- **仍未完成**（不进“完成”）：L2 RAM boot+AVB 仿真、L3 动画/AOD/USB 状态条验证、Aurora 资产落 lk2。
