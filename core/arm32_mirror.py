@@ -1924,6 +1924,9 @@ str_lkr_ioerr:
     .asciz "lkr: read failed"
     .balign 4
 
+    .balign 4
+pnc_anchor:
+    .word 0x434e4150              @ "PANC" anchor: the offline self-reset emu enters here
 ff_panic_reset:                        @ any storage/transport error lands here
     @ On this unit a failed storage access leaves the fastboot session unusable (stock
     @ fastboot_tx latches status=3, the host then only sees "no link"). Rebooting into
@@ -4955,6 +4958,9 @@ str_dev_soc:
         lkr_off = code.find(b"RKL!")           # oem lkr probe anchor ("RKL!")
         fetch_meta["lkr_anchor_offset"] = lkr_off
         fetch_meta["lkr_handler_va"] = mva + lkr_off + 4 if lkr_off >= 0 else 0
+        pnc_off = code.find(b"PANC")           # self-reset path anchor
+        fetch_meta["panic_anchor_offset"] = pnc_off
+        fetch_meta["panic_reset_va"] = mva + pnc_off + 4 if pnc_off >= 0 else 0
     meta = {
         "code_size": len(code),
         "mirror_va": mva,
