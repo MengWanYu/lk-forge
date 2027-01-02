@@ -39,3 +39,13 @@
   stride=ALIGN32(1200)=1216 与真机 pitch 一致）→ code=23,760 B / sltx=23,792 B；
   build 自带 Unicorn 8 事件 + 负控制 PASS（`[EMU-A32] PASS`）。
 - 装槽协议：`fastboot stage <payload>` → `oem stg1 slot|policy`（镜区侧校验 magic/版本/双 CRC 后才写）。
+
+## ④' 离线视觉与按键行为（【离线验证】：真实槽包字节 + 手工 L1 表驱动槽入口）
+
+- 环境注记：仿真里走完整 mirror 引导链会在 stock PWRAP/早期时钟路径缺页（`0x10008048`，仿真盲区，真机该路径正常）；
+  改为手工构造 A32 L1 表（magic `LKA1`、fbbase_ptr、key_pressed/disp_update 桩、ui_state）直接调槽入口
+  即可完整验证绘制与按键——过程脚本 `out/mt6797/_slotdraw_probe.py`。
+- **EVT_FASTBOOT_LOGO**：真实槽包在 1200×1920/stride 1216 帧上点亮 **98,637 px**（`preview-slot-classic.png`）。
+- **按键**：tick 查询码 [1,2,3]（armv7 classic 默认 scheme）；按 VolUp → `sel` 0→4（上移、按 5 项回卷）、
+  松开不重复触发（edge 语义）、再按 4→3，帧随选择重绘（102,221 px，`preview-slot-classic-nav.png`）。
+- 与真机的接合：镜区适配层把 1/2/3 映射到本板 0/9/8（⑧见 ① 的 emu_keymap 探针）——两段均有真字节行为证据。
