@@ -25,6 +25,10 @@ mirror_size    = 0x6000
 mirror_va      = 0x4CCC0000
 sltx_off       = 0x4C8000
 sltx_max_end   = 0x4E8000
+# Declared difference vs the pre-MT6797 baseline: the SLTX body cap is 0x12000 here
+# (window is 0x20000 and the body is 65,584 B), so lit_sltx_max_body changes 0x10000 -> 0x12000.
+# Everything else in the Y7s mirror stays byte-identical.
+sltx_max_body  = 0x12000
 sltx_va        = 0x4CCD0000
 policy_off     = 0x4FC000
 expdb_ring_off = 0x1200000

@@ -56,6 +56,18 @@ MIRROR_ENTRY_OEM_STG1 = 0x001C
 MIRROR_ENTRY_EARLY_BOOT = 0x0020
 MIRROR_ENTRY_USB_READ = 0x0024
 
+def sltx_body_cap(cfg) -> int:
+    """Validation-only SLTX body cap: the real window wins over the 64 KiB format default.
+
+    Deliberately NOT a config field: `sltx_max_body` is emitted into the mirror
+    (`lit_sltx_max_body`), so changing it would change other targets' bytes.
+    """
+    cap = int(getattr(cfg, "sltx_max_body", 0) or 0)
+    window = int(getattr(cfg, "sltx_max_end", 0) or 0) - int(getattr(cfg, "sltx_off", 0) or 0)
+    if cap <= 0x10000 and window > cap:
+        return window
+    return cap
+
 MIRROR_OFF_UI_STATE = 0x4000       # 64 B UiState
 MIRROR_OFF_PWR_SEQ = 0x4040        # 4 B power-key counter
 MIRROR_OFF_UI_THR_STARTED = 0x4044 # 4 B flag: abl_ui poll thread already spawned

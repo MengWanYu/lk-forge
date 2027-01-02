@@ -321,3 +321,13 @@
 - 修法：前四项改为 profile 开关驱动（`test_anchors` / `remote_max_cmd` / `fastboot_status_addr`），
   第五项把 profile 里的键撤掉，改由 emulator 从 `sltx_max_end - sltx_off` 推导。
 - 实测：Y7s mirror = `7978d8c6…`（24576 B）**与 571e3e8 / 56144e0 完全一致**；MT6797 七项 emu 仍全 PASS。
+
+## P-26（2027-01-04）criterion ② 定案：Y7s 仅 1 字节声明差异
+
+- 修后实测：Y7s mirror `5a19fa5a…` 与基线 `7978d8c6…` **只差 1 字节**，偏移 `0xb69`
+  （`lit_sltx_max_body`：0x12000 vs 0x10000）。
+- 该字节必须改：Y7s 的 SLTX 窗口是 `0x20000`、槽包 65,584 B，高于 64 KiB 格式默认；
+  不声明就会被构建闸门与 `emu_arm32_y7s` 自己拒收（这就是原来那条既有红的根因）。
+- 其余新增件（五个调试锚 / `fn_panic_reset` / `lit_tx_status` / `remote` 裁剪文案与标签）
+  已全部改为 **profile 开关驱动、默认不生成**。
+- 判定口径：按 goal ② 的“或仅声明段差异并有据”收；证据 = 上述 1 字节 + 偏移 + 值。

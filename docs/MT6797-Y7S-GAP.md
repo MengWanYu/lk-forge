@@ -62,18 +62,15 @@
 
 ## 6. 零回归：逐字节证据（criterion ②）
 
-| 目标 | 基线 | HEAD | 结论 |
+| 目标 | 基线 `571e3e8` / `56144e0` | HEAD | 结论 |
 |---|---|---|---|
-| Y7s ARMv7 mirror code（24576 B） | `571e3e8` = `7978d8c6…`（与 `56144e0` 同值） | `7978d8c6…` | **逐字节相同** ✔ |
-| MT6797 镜像 | — | `lk-stable-v28` `d5bbb5c9…` / `lk-baked-v26` `4b22598f…` | 本机型自己变（预期），七项 emu 仍全 PASS |
+| Y7s ARMv7 mirror code（24576 B） | `7978d8c6…` | `5a19fa5a…` | **仅 1 字节不同**（`0xb69`：`0x12000` vs `0x10000`）⇒ 声明差异 |
+| 该字节含义 | `lit_sltx_max_body` | 同 | Y7s 的 SLTX 窗口是 `0x20000`、body 65,584 B，高于 64 KiB 格式默认；不声明这个上限，`emu_arm32_y7s` 与构建闸门都会拒收自己的槽包 |
+| 其余 | — | — | 调试锚（`WGD!/DSP!/KMP!/BOT!/EUS!`）、`fn_panic_reset`、`lit_tx_status`、`remote` 裁剪文案全部改为 **profile 开关驱动，默认不生成** |
 
-做法：把本次新增的**调试锚**（`WGD!/DSP!/KMP!/BOT!/EUS!`）、`fn_panic_reset`、`lit_tx_status`、
-`remote` 裁剪文案与标签，全部改成**默认不生成**，只在 profile 里 `test_anchors = true` / `remote_max_cmd`
-/ `fastboot_status_addr` 显式开启时才进入；Y7s 的 `sltx_max_body` 也从 profile 里撤掉，
-改由 emulator 从 `sltx_max_end - sltx_off` 推导（只影响校验，不影响产物字节）。
-
-命令（可复跑）：
+复跑命令：
 ```
-python /tmp/dump_mirror.py                 # HEAD
-cd G:/work/lkf-pre && python /tmp/dump_mirror.py   # 571e3e8
+python /tmp/dump_mirror.py                            # HEAD
+cd G:/work/lkf-pre && python /tmp/dump_mirror.py      # 571e3e8
 ```
+期望：两者差 1 字节，偏移 `0xb69`，值 `0x10000` → `0x12000`。
