@@ -3336,6 +3336,9 @@ load_fail:
     @ =========================================================================
     @ fn_mirror_dispatch(r0=event, r1=arg) -> r0
     @ =========================================================================
+    .balign 4
+dsp_anchor:
+    .word 0x21505344              @ "DSP!" anchor: offline remote-dispatch emu
 fn_mirror_dispatch:
     push    {{r4, r5, r6, lr}}
     ldr     r4, lit_ui_state_va
@@ -5119,7 +5122,8 @@ str_dev_soc:
     fetch_meta: dict[str, Any] = {"enabled": bool(cfg.fetch)}
     # anchors are searched unconditionally: the guard / panic paths exist even when
     # `fetch` is disabled, and the offline emus need their addresses.
-    for _name, _pat, _key in (("WGD!", b"WGD!", "write_guard_va"),):
+    for _name, _pat, _key in (("WGD!", b"WGD!", "write_guard_va"),
+                              ("DSP!", b"DSP!", "dispatch_va")):
         _off = code.find(_pat)
         fetch_meta[_key] = mva + _off + 4 if _off >= 0 else 0
     if cfg.fetch:
