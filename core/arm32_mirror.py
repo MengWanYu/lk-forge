@@ -1618,6 +1618,20 @@ ff_part_end:
 %(m_trace)s
     mov     r3, #0x4f                  @ 'O' bio_open ok
     strb    r3, [r12, #2]
+    @ --- read the WHOLE requested range first ------------------------------------
+    @   A short bio_read must fail BEFORE the DATA header goes out: once the host
+    @   has the DATA + 8 hex digits status it reads that many payload bytes, so a FAIL
+    @   afterwards is consumed as payload ("Failed to read all 32768 bytes").
+    sub     sp, sp, #8
+    str     r9, [sp, #0]
+    mov     r0, r10
+    mov     r1, r5
+    mov     r2, r8
+    mov     r3, #0
+    bl      adapter_bio_read
+    add     sp, sp, #8
+    cmp     r0, r9
+    blt     ff_fail_io
     @ --- DATA<total-len> header, staged in the stock download buffer -------------
     ldr     r0, lit_ff_data_magic
     str     r0, [r5, #0]
@@ -1662,18 +1676,7 @@ ff_loop:
     cmp     r0, #0x8000
     movhi   r0, #0x8000
     mov     r7, r0                     @ chunk
-    sub     sp, sp, #8
-    str     r7, [sp, #0]
-    mov     r0, r10
-    mov     r1, r5
-    add     r2, r8, r11
-    mov     r3, #0
-    bl      adapter_bio_read
-
-    add     sp, sp, #8
-    cmp     r0, r7
-    blt     ff_fail_io
-    mov     r0, r5
+    add     r0, r5, r11                @ already read: chunk i lives at dl_base + i
     mov     r1, r7
 %(m_tx)s
     blx     r12

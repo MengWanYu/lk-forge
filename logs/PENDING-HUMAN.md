@@ -28,6 +28,17 @@
   - 若还能进 fastboot ⇒ 先 `fastboot fetch lk` 回读判真伪，再刷 `lk-baked-v13.img`（已知稳）并回读 sha 对证；
   - 若进不去 fastboot ⇒ BROM 走 mtkclient 写回 `lk-baked-v13.img`（或稳定锚 `lk-banner-v3.img`）。
 
+## P-3（2027-01-02 21:3x）设备再次掉线：`flash lk` 写失败后无枚举
+
+- 时间线（全部【真机验证】）：
+  1. 我刷 `lk2` 负控制件期间，执行被工具 60 s 预算**打断**（`flash lk2` 进行中）→ 可能留下半写的 lk2 + 传输残态。
+  2. 随后 `fastboot flash lk lk-baked-v15.img` → **`FAILED (remote: 'flash write failure')`**。
+  3. 之后 `fastboot devices` 与 `adb devices` 均**空**（设备不再枚举）。
+- 判定：**未证**是否分区被写坏；两次 `flash write failure` 都出现在“上一次传输被中断”之后，**推测**是 UDC/eMMC 状态残留而非介质坏。
+- 需要一个动作：**彻底断电**（拔 USB 供电 + 长按电源 ≥10 s），再上电。
+  - 若回 fastboot ⇒ 先 `fastboot fetch lk` 判真伪；再刷 `lk-baked-v14.img`（已回读 sha 对证、AMBIENT_OK 的那颗）；
+  - 若不回 ⇒ BROM：`cd "C:\Users\Administrator\Desktop\MtkClientC#移植版命令行_by_J4ck50n"` → `MtkClient.exe w lk "G:\work\lk-forge-public\out\mt6797\lk-baked-v14.img"`。
+
 ## P-2 屏上确认（可选，不阻塞）
 
 - 恢复后如需人工确认：屏上应出 Classic 菜单（音量键移动 / 电源键确认）。
