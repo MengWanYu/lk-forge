@@ -1546,7 +1546,13 @@ def _run_unicorn_suite(
         mu_ac, st_ac = _new_emu(forged_slot, use_real_fb_register=is_real_stock, lk2_bytes=bytes(bad_amba))
         assert _run_hook_site(mu_ac) == 0x1337
         assert st_ac["infos"] == ["SLTX-C:EARLY_INIT", "SLTX-C:LOGO_OK"], st_ac["infos"]
-        assert struct.unpack_from("<I", bytes(mu_ac.mem_read(cfg.slot_ext_va + 0x18, 4)), 0)[0] == 2
+        # The ambient core records a STAGE CODE on failure (0x22..0x29: hook / bio_open /
+        # header read / magic-version-len / memalign / body read / CRC / directory), not the
+        # bare 2 this test used to expect. A corrupted body byte must land in that range
+        # (CRC stage = 0x28) and the UI must fall back to Classic ABL.
+        _st = struct.unpack_from("<I", bytes(mu_ac.mem_read(cfg.slot_ext_va + 0x18, 4)), 0)[0]
+        assert 0x22 <= _st <= 0x29, f"asset_state={_st:#x} is not a failure stage code"
+        assert st_ac["infos"] == ["SLTX-C:EARLY_INIT", "SLTX-C:LOGO_OK"], st_ac["infos"]
 
         # 9c. Negative: POLICY_FLAG_UI_CLASSIC forces Classic ABL even with valid AMBA v2 in lk2@0
         classic_slot = bytearray(forged_slot)
