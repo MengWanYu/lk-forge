@@ -121,6 +121,11 @@ menu_set_recovery_bin    = 0x11CAC
 #   这样将来用 mtkclient 回读就能知道真机上的实际键值，不靠人眼看屏。写失败被忽略。
 menu_record = true
 
+# MENU-FETCH：fastboot 内分区回读（fetch:<part>:0x<off>:0x<len>）。
+#   协议：DATA%08x 头 + 0x8000 裸块（udc 单请求上限 0xFC00，已按 IDA 取证）；
+#   缺省 false = 零字节变化（Y7s/z8 构建逐字节不变）。
+fetch = true
+
 # --- 槽区按键 ABI 码位映射（槽模块的归一化键 1=Vol+/2=Vol-/3=Power → 本板 mtk_detect_key 原始码）---
 # 依据：RE §10.2 实读——音量上=GPIO 0x10010004 bit0（码 0）、音量下=bit9（码 9）、
 #   电源=PMIC 0x220 bit1（码 8）。缺省（不写）= 恒等 1/2/3，Y7s 等老机型构建逐字节不变。

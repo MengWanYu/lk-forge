@@ -188,6 +188,7 @@ OPTIONAL_FUNC_SYMS = (
     "partition_get_size_by_name",
     "orange_state_warning",
     "video_printf",
+    "fastboot_publish",
     "cmd_download",
     "usb_read",
 )
@@ -265,6 +266,7 @@ class Arm32MirrorConfig:
     probe_gpio: bool = False
     # MENU3: record (gpio<<16 | choice) into our POLICY page so a mtkclient readback shows it.
     menu_record: bool = False
+    fetch: bool = False          # [mirror].fetch: fastboot `fetch:` partition readback
     menu_reset_arg: int = -1    # Start -> mtk_arch_reset(arg); -1 = not declared (refuses to build)
     menu_cmd_continue_bin: int = -1   # Start's primary entry (bin offset), menu-only
     menu_set_recovery_bin: int = -1   # fallback: clear the recovery flag (bin offset), menu-only
@@ -476,6 +478,15 @@ class Arm32MirrorConfig:
                 menu_timeout_s = int(mir["menu_timeout_s"])
             except (TypeError, ValueError) as exc:
                 raise Arm32MirrorConfigError(f"invalid [mirror].menu_timeout_s: {exc}") from exc
+        fe_raw = mir.get("fetch", False)
+        if isinstance(fe_raw, bool):
+            fetch_enabled_cfg = fe_raw
+        elif isinstance(fe_raw, str) and fe_raw.strip().lower() in (
+            "true", "false", "1", "0", "yes", "no", "on", "off",
+        ):
+            fetch_enabled_cfg = fe_raw.strip().lower() in ("true", "1", "yes", "on")
+        else:
+            raise Arm32MirrorConfigError(f"invalid [mirror].fetch {fe_raw!r} (want a boolean)")
         rec_raw = mir.get("menu_record", False)
         if isinstance(rec_raw, bool):
             menu_record = rec_raw
@@ -796,6 +807,7 @@ class Arm32MirrorConfig:
             menu_timeout_s=menu_timeout_s,
             probe_gpio=probe_gpio,
             menu_record=menu_record,
+            fetch=fetch_enabled_cfg,
             menu_reset_arg=menu_reset_arg,
             key_code_vol_up=key_codes["key_code_vol_up"],
             key_code_vol_dn=key_codes["key_code_vol_dn"],
@@ -1526,6 +1538,219 @@ _SELFDRAW_BANNER_HOOK_CALL = (
 )
 
 
+
+
+_FETCH_ASM_TMPL = r"""    @ =========================================================================
+    @ fetch: partition readback ([[mirror] fetch = true])
+    @   protocol: fetch:<part>:0x<off>:0x<len>   (lowercase 0x, fail-closed)
+    @   reply   : DATA<8 hex digits> + raw 0x8000 chunks (udc single-request cap
+    @             0xFC00), then OKAY; any bad arg/part/read -> FAIL.
+    @   primitives (IDA-verified on this stock image):
+    @     udc send : sub_46013A7C(ctx, {buf,len,done_cb}); ctx = [0x46087EF0]
+    @     done_cb  : sub_4602ACD0 (same completion stub fastboot_info uses)
+    @ =========================================================================
+    .balign 4
+ff_anchor:
+    .word 0x48435446              @ "FTCH" anchor for the offline fetch emu
+fn_cmd_fetch:                          @ r0=arg cursor, r1=dl_base (read buffer)
+    push    {r4, r5, r6, r7, r8, r9, r10, r11, lr}
+    mov     r4, r0                     @ cursor
+    mov     r5, r1                     @ read buffer (download area, idle during fetch)
+    ldr     r6, lit_ff_part_scratch    @ part name scratch (64 B guard window)
+    mov     r7, #0
+ff_part:
+    ldrb    r0, [r4], #1
+    cmp     r0, #0x3a                  @ ':'
+    beq     ff_part_end
+    cmp     r0, #0
+    beq     ff_bad
+    cmp     r7, #15
+    bhi     ff_bad
+    strb    r0, [r6, r7]
+    add     r7, r7, #1
+    b       ff_part
+ff_part_end:
+    mov     r0, #0
+    strb    r0, [r6, r7]
+    mov     r0, r4
+    bl      ff_parse_0x
+    cmp     r2, #0
+    beq     ff_bad
+    mov     r8, r0                     @ off
+    mov     r4, r1
+    ldrb    r0, [r4], #1
+    cmp     r0, #0x3a
+    bne     ff_bad
+    mov     r0, r4
+    bl      ff_parse_0x
+    cmp     r2, #0
+    beq     ff_bad
+    mov     r9, r0                     @ len
+    cmp     r9, #0
+    beq     ff_bad
+    mov     r0, r6
+    bl      adapter_bio_open
+    cmp     r0, #0
+    beq     ff_fail_io
+    mov     r10, r0                    @ handle
+    @ --- one DATA<total-len> header before the body chunks (z8 contract) ---
+    sub     sp, sp, #24
+    ldr     r0, lit_ff_data_magic
+    str     r0, [sp, #0]
+    mov     r4, #4
+    mov     r2, #28
+    mov     r7, r9                     @ total length
+ff_hexloop:
+    mov     r3, r7, lsr r2
+    and     r3, r3, #0xF
+    cmp     r3, #9
+    addhi   r3, r3, #0x57
+    addls   r3, r3, #0x30
+    strb    r3, [sp, r4]
+    add     r4, r4, #1
+    subs    r2, r2, #4
+    bpl     ff_hexloop
+    str     sp, [sp, #12]
+    mov     r0, #12
+    str     r0, [sp, #16]
+    ldr     r0, lit_ff_done_cb
+    str     r0, [sp, #20]
+    ldr     r0, lit_ff_ctx_slot
+    ldr     r0, [r0]
+    add     r1, sp, #12
+    ldr     ip, lit_ff_udc_send
+    blx     ip
+    ldr     r0, lit_ff_tx_event
+    ldr     ip, lit_ff_wait
+    blx     ip
+    add     sp, sp, #24
+    mov     r11, #0                    @ sent
+ff_loop:
+    cmp     r11, r9
+    bhs     ff_ok
+    sub     r0, r9, r11
+    cmp     r0, #0x8000
+    movhi   r0, #0x8000
+    mov     r7, r0                     @ chunk
+    sub     sp, sp, #8
+    str     r7, [sp, #0]
+    mov     r0, r10
+    mov     r1, r5
+    add     r2, r8, r11
+    mov     r3, #0
+    ldr     ip, lit_ff_bio_read
+    blx     ip
+    add     sp, sp, #8
+    cmp     r0, r7
+    blt     ff_fail_io
+    sub     sp, sp, #24
+    str     r5, [sp, #12]              @ body only: xfer{buf,len,cb}
+    str     r7, [sp, #16]
+    ldr     r0, lit_ff_done_cb
+    str     r0, [sp, #20]
+    ldr     r0, lit_ff_ctx_slot
+    ldr     r0, [r0]
+    add     r1, sp, #12
+    ldr     ip, lit_ff_udc_send
+    blx     ip
+    ldr     r0, lit_ff_tx_event
+    ldr     ip, lit_ff_wait
+    blx     ip
+    add     sp, sp, #24
+    add     r11, r11, r7
+    b       ff_loop
+ff_ok:
+    ldr     r0, lit_ff_empty
+    ldr     ip, lit_ff_okay
+    blx     ip
+    b       ff_done
+ff_fail_io:
+    ldr     r0, lit_ff_fail_io
+    ldr     ip, lit_ff_fail
+    blx     ip
+    b       ff_done
+ff_bad:
+    ldr     r0, lit_ff_fail_args
+    ldr     ip, lit_ff_fail
+    blx     ip
+ff_done:
+    pop     {r4, r5, r6, r7, r8, r9, r10, r11, pc}
+
+ff_parse_0x:                           @ r0=cursor -> r0=value, r1=cursor, r2=1/0
+    push    {r3, r4, lr}
+    mov     r4, r0
+    ldrb    r0, [r4]
+    cmp     r0, #0x30                  @ '0'
+    bne     ffp_bad
+    ldrb    r0, [r4, #1]
+    cmp     r0, #0x78                  @ lowercase 'x' only
+    bne     ffp_bad
+    add     r4, r4, #2
+    mov     r3, #0
+    mov     r1, #0
+ffp_loop:
+    ldrb    r0, [r4]
+    cmp     r0, #0                  @ NUL terminates (len field)
+    beq     ffp_end
+    cmp     r0, #0x3a               @ ':' terminates (off field)
+    beq     ffp_end
+    cmp     r0, #0x30
+    blo     ffp_end
+    cmp     r0, #0x39
+    bls     ffp_digit
+    cmp     r0, #0x61
+    blo     ffp_bad
+    cmp     r0, #0x66
+    bhi     ffp_bad
+    sub     r0, r0, #0x57
+    b       ffp_add
+ffp_digit:
+    sub     r0, r0, #0x30
+ffp_add:
+    cmp     r1, #8
+    bhi     ffp_bad
+    mov     r3, r3, lsl #4
+    orr     r3, r3, r0
+    add     r4, r4, #1
+    add     r1, r1, #1
+    b       ffp_loop
+ffp_end:
+    cmp     r1, #0
+    beq     ffp_bad
+    mov     r0, r3
+    mov     r1, r4
+    mov     r2, #1
+    pop     {r3, r4, pc}
+ffp_bad:
+    mov     r2, #0
+    pop     {r3, r4, pc}
+
+    .balign 4
+lit_ff_part_scratch: .word 0x%(scratch_va)08x
+lit_ff_bio_read:     .word adapter_bio_read
+lit_ff_udc_send:     .word 0x%(udc_send)08x
+lit_ff_ctx_slot:     .word 0x%(udc_ctx_slot)08x
+lit_ff_done_cb:      .word 0x%(udc_done_cb)08x
+lit_ff_wait:         .word 0x460276C0
+lit_ff_tx_event:     .word 0x46088F28
+lit_ff_okay:         .word 0x%(fb_okay_va)08x
+lit_ff_fail:         .word 0x%(fb_fail_va)08x
+lit_ff_data_magic:   .word 0x41544144
+lit_ff_empty:        .word str_empty
+lit_ff_fail_args:    .word str_ff_bad_args
+lit_ff_fail_io:      .word str_ff_io
+str_ff_bad_args:
+    .asciz "LKF: fetch bad args"
+str_ff_io:
+    .asciz "LKF: fetch io fail"
+str_ff_cmd:
+    .asciz "fetch:"
+str_ff_mfs_name:
+    .asciz "max-fetch-size"
+str_ff_mfs_value:
+    .asciz "0x8000000"
+"""
+
 # ---------------------------------------------------------------------------------------------
 # Three-item text menu (`[mirror] menu = true`), v3
 #
@@ -1947,6 +2172,43 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
             + "lit_kc_dn:           .word %d\n" % cfg.key_code_vol_dn
             + "lit_kc_pw:           .word %d\n" % cfg.key_code_power
         )
+
+    # ---- fetch: partition readback ([[mirror] fetch]) ------------------------------------
+    fetch_enabled = bool(cfg.fetch)
+    if fetch_enabled:
+        fetch_asm = _FETCH_ASM_TMPL % {
+            "scratch_va": cfg.guard_scratch_va,
+            "udc_send": 0x46013A7C,
+            "udc_ctx_slot": 0x46087EF0,
+            "udc_done_cb": 0x4602ACD0,
+            "fb_okay_va": cfg.funcs["fastboot_okay"],
+            "fb_fail_va": cfg.funcs["fastboot_fail"],
+        }
+        fetch_reg = """    @ fastboot_register("fetch:", fn_cmd_fetch, 1, 0) -- MENU-FETCH
+    ldr     r0, lit_ff_cmd_name
+    ldr     r1, lit_ff_handler
+    mov     r2, #1
+    mov     r3, #0
+    ldr     ip, lit_fb_register
+    blx     ip
+    @ fastboot_publish("max-fetch-size", "0x8000000") -- enables the stock `fastboot fetch` CLI
+    ldr     r0, lit_ff_var_name
+    ldr     r1, lit_ff_var_value
+    ldr     ip, lit_ff_pub
+    blx     ip
+
+"""
+        fetch_pool_extra = (
+            "lit_ff_cmd_name:     .word str_ff_cmd\n"
+            "lit_ff_handler:      .word fn_cmd_fetch\n"
+            "lit_ff_var_name:     .word str_ff_mfs_name\n"
+            "lit_ff_var_value:    .word str_ff_mfs_value\n"
+            f"lit_ff_pub:          .word 0x{cfg.funcs['fastboot_publish']:08x}\n"
+        )
+    else:
+        fetch_asm = ""
+        fetch_reg = ""
+        fetch_pool_extra = ""
 
     menu_pool_extra = (
         "lit_menu_cmd_continue:   .word 0x%08x\n"
@@ -2909,7 +3171,7 @@ lit_ptr_bio_write:     .word adapter_bio_write
 lit_ptr_key_pressed:   .word adapter_key_pressed
 lit_ptr_mtk_halt:      .word adapter_mtk_halt
 lit_ptr_set_nonrst2:   .word adapter_set_nonrst2
-{menu_pool_extra}lit_crc_poly:        .word 0xEDB88320
+{menu_pool_extra}{fetch_pool_extra}lit_crc_poly:        .word 0xEDB88320
 lit_api_magic:       .word 0x{API_MAGIC_A32:08x}
 lit_policy_magic:    .word 0x{POLICY_MAGIC_U32:08x}
 lit_sltx_magic:      .word 0x{SLTX_MAGIC_U32:08x}
@@ -3780,7 +4042,7 @@ call_stock_fb_init:
     ldr     ip, lit_fb_register
     blx     ip
 
-    @ Register fail-closed write-guard wrappers over stock destructive commands.
+{fetch_reg}    @ Register fail-closed write-guard wrappers over stock destructive commands.
     @ Unconditional (even when SLTX is disabled) so lk2/preloader* stay protected;
     @ each wrapper is only registered when the profile carries the stock handler symbol.
     ldr     r1, lit_cmd_flash
@@ -4164,7 +4426,7 @@ str_dev_model:
 {dev_model_words}
 str_dev_soc:
 {dev_soc_words}
-{console_asm}{banner_asm}{probe_asm}{menu_asm}{console_font}{console_vtable}"""
+{console_asm}{banner_asm}{probe_asm}{menu_asm}{fetch_asm}{console_font}{console_vtable}"""
     code = _asm_bytes(asm, mva, thumb=False)
     branch_targets = scan_arm_branch_targets(code, mva)
     indirect_calls = scan_arm_indirect_calls(code, mva)
@@ -4230,6 +4492,11 @@ str_dev_soc:
         selfdraw_entries["vtable"] = mva + vt_off
         selfdraw_entries["console_ctx"] = cfg.console_ctx_va
     padded = code + b"\x00" * (cfg.mirror_size - len(code))
+    fetch_meta: dict[str, Any] = {"enabled": bool(cfg.fetch)}
+    if cfg.fetch:
+        anchor_off = code.find(b"FTCH")
+        fetch_meta["anchor_offset"] = anchor_off
+        fetch_meta["handler_va"] = mva + anchor_off + 4 if anchor_off >= 0 else 0
     meta = {
         "code_size": len(code),
         "mirror_va": mva,
@@ -4252,6 +4519,7 @@ str_dev_soc:
         },
         "branch_targets": {f"0x{k:08x}": f"0x{v:08x}" for k, v in sorted(branch_targets.items())},
         "indirect_calls": [f"0x{s:08x}->0x{t:08x}" for s, t in indirect_calls],
+        "fetch": fetch_meta,
         "menu": {
             "enabled": menu_enabled,
             "labels": menu_item_labels(),
