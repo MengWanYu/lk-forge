@@ -1618,12 +1618,16 @@ ff_hexloop:
     str     r0, [r12, #4]
     ldr     r0, lit_ff_done_cb
     str     r0, [r12, #8]
+    ldr     r0, lit_ff_state
+    mov     r1, #2
+    str     r1, [r0]                   @ fastboot state=2 (same as sub_4602AE58)
     ldr     r0, lit_ff_ctx_slot
     ldr     r0, [r0]
     mov     r1, r12
     ldr     ip, lit_ff_udc_send
     blx     ip
     cmp     r0, #0
+    beq     ff_tx0_fail
     blt     ff_tx_fail
     ldr     r0, lit_ff_tx_event
     ldr     ip, lit_ff_wait
@@ -1653,12 +1657,16 @@ ff_loop:
     str     r7, [r12, #4]
     ldr     r0, lit_ff_done_cb
     str     r0, [r12, #8]
+    ldr     r0, lit_ff_state
+    mov     r1, #2
+    str     r1, [r0]                   @ fastboot state=2 (same as sub_4602AE58)
     ldr     r0, lit_ff_ctx_slot
     ldr     r0, [r0]
     mov     r1, r12
     ldr     ip, lit_ff_udc_send
     blx     ip
     cmp     r0, #0
+    beq     ff_tx0_fail
     blt     ff_tx_fail
     ldr     r0, lit_ff_tx_event
     ldr     ip, lit_ff_wait
@@ -1668,6 +1676,11 @@ ff_loop:
 ff_ok:
     ldr     r0, lit_ff_empty
     ldr     ip, lit_ff_okay
+    blx     ip
+    b       ff_done
+ff_tx0_fail:
+    ldr     r0, lit_ff_fail_tx0
+    ldr     ip, lit_ff_fail
     blx     ip
     b       ff_done
 ff_tx_fail:
@@ -1753,12 +1766,16 @@ lit_ff_empty:        .word str_empty
 lit_ff_fail_args:    .word str_ff_bad_args
 lit_ff_fail_io:      .word str_ff_io
 lit_ff_fail_tx:      .word str_ff_tx
+lit_ff_fail_tx0:     .word str_ff_tx0
+lit_ff_state:        .word 0x46088F04
 str_ff_bad_args:
     .asciz "LKF: fetch bad args"
 str_ff_io:
     .asciz "LKF: fetch io fail"
 str_ff_tx:
     .asciz "LKF: fetch tx fail"
+str_ff_tx0:
+    .asciz "LKF: fetch tx0"
     .balign 64
 ff_hdr_buf:
     .space 16
@@ -1767,7 +1784,7 @@ str_ff_cmd:
 str_ff_mfs_name:
     .asciz "max-fetch-size"
 str_ff_mfs_value:
-    .asciz "0x8000000"
+    .asciz "0x8000"
 """
 
 # ---------------------------------------------------------------------------------------------
