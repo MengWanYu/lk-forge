@@ -38,6 +38,12 @@
 #endif
 #ifndef SLOT_STRIDE_ALIGN_PX
 #define SLOT_STRIDE_ALIGN_PX 32u
+#ifndef SLOT_FB_W
+#define SLOT_FB_W 0u   /* 0 = fall back to the 1080x2340 reference geometry */
+#endif
+#ifndef SLOT_FB_H
+#define SLOT_FB_H 0u
+#endif
 #endif
 #if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
 _Static_assert((SLOT_STRIDE_ALIGN_PX & (SLOT_STRIDE_ALIGN_PX - 1u)) == 0u,
@@ -370,8 +376,16 @@ static int abl_resolve_fb(const L1ApiTable *api, AblFb *out) {
         return 0;
     }
     if (w == 0u || h == 0u) {
+#if (SLOT_FB_W > 0) && (SLOT_FB_H > 0)
+        /* Size-constrained ARMv7 boards run the classic UI without a GraphDevice
+         * (L1 gd_ptr = 0): inject the real panel geometry at build time. The stride
+         * below (ALIGN32(w)) must equal the real fb pitch - 1200 -> 1216 on mt6797. */
+        w = SLOT_FB_W;
+        h = SLOT_FB_H;
+#else
         w = 1080u;
         h = 2340u;
+#endif
     }
 
     out->fb = (volatile uint32_t *)fb_va;

@@ -1,0 +1,41 @@
+# REALDEVICE-20270102-SLOTMENU · Classic 菜单槽模块真机安装（判据 ①→④）
+
+> 覆盖到 2027-01-02 18:52。取代：无（槽区菜单线首录）。前置：REALDEVICE-20270102-ddflash.md（dd 通道 + banner 基线）。
+> 标注：**【真机】**=本轮命令输出；**【离线验证】**=构建/闸门/探针输出。
+
+## ① 镜区按键码位（【离线验证】，commit 4fa7e2d）
+
+- `[mirror] key_code_vol_up=0 / vol_dn=9 / power=8`（RE §10.2 实读）；缺省 1/2/3 恒等。
+- 恒等构建 == 旧锚 `50cca481…41d4ec`（逐字节，0 字节变化）；banner-v2 = `4bd378b2…146cc`（mirror 9416→9460 B）。
+- diff_gate PASS(7549/outside=0/stale=0) + 负控制真红（STALE→FAIL）；PUBLIC-GUARD PASS。
+- 行为探针 `emu_keymap.py`（真实镜像字节，L1[+0x24] key_pressed）：v2 码 1/2/3/4 → `mtk_detect_key` 实参 **0/9/8/4**；恒等 → 1/2/3/4。两条 PASS。
+
+## ② banner-v2 dd 落机（【真机】）
+
+- `adb push` 后设备端 sha = `4bd378b2…146cc`；`dd of=/dev/block/mmcblk0p21` 1,048,576 B →
+  **整分区回读 sha = `4bd378b2…146cc` 逐字节一致**。
+- 重启 → **12 s fastboot 枚举**；`oem stg1` → `LKM0:ARM32_SAFE`；getvar product = X970_T10_FHD_V2_5。
+
+## ③ oem stg1 装槽 + POLICY 启用（【真机】）
+
+- `fastboot stage slot_universal_armv7.sltx`（23,792 B，classic-only + `SLOT_FB_W=1200/SLOT_FB_H=1920`，
+  sha256 前 16 位 `584463b1e872f248`）→ `oem stg1 slot` 首次返回
+  `FAILED (remote: 'LKF: reload fail')` —— **顺序判读**：槽体已写入，但 reload 时 POLICY 里还没有
+  `FLAG_SLOT_EXEC`，load_slot 按设计 fail-closed（不是槽包坏）。
+- 先写 POLICY（`PLCY` v1 flags=0x01(仅 SLOT_EXEC，**不开 AUTO_BOOT**) CRC32=`379c454f`）：
+  `stage` + `oem stg1 policy` → `LKF: policy updated+reloaded` ✓。
+- `oem stg1`（bare）→ **`(bootloader) SLTX-C:A32_ALIVE`** —— 槽模块已在设备内存运行（EVT_LEGACY_STG1 回报）。
+
+## ④ 重启引导（【真机】）
+
+- `reboot-bootloader` → **8 s fastboot 枚举**；`oem stg1` → `SLTX-C:A32_ALIVE`；`adb devices` 空。
+- ⇒ **菜单与枚举并存**的机器侧成立；**零自动动作**（无超时、不自动进系统；无人值守停在可救援 fastboot）。
+- 待人工确认：屏上 Classic 菜单是否出图；音量键移动/电源键确认是否生效（操作口径按设计文档：
+  音量键移动、**电源键确认**）。
+
+## 本轮槽包构建（【离线验证】）
+
+- `SLOT_NO_AMBIENT` classic-only + `SLOT_FB_W=1200 SLOT_FB_H=1920`（`gd_ptr=0` 时几何注入；
+  stride=ALIGN32(1200)=1216 与真机 pitch 一致）→ code=23,760 B / sltx=23,792 B；
+  build 自带 Unicorn 8 事件 + 负控制 PASS（`[EMU-A32] PASS`）。
+- 装槽协议：`fastboot stage <payload>` → `oem stg1 slot|policy`（镜区侧校验 magic/版本/双 CRC 后才写）。
