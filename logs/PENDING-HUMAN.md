@@ -373,3 +373,22 @@
   **SLOT_C_BUILD 已修**（SLTX 上限改由 profile 推导），`EMU_ARM32_Y7S` 也已是 ALL PASS。
 - SKIP 三项（需真机或 z8 原片）：`EMU_MT6991_LOADER` / `EMU_MT6991_FETCH` / `EMU_V24`。
 - 基线复跑（worktree `571e3e8`）已在后台启动，日志 `_run_all_baseline.log`，用于 criterion ④ 的对证。
+
+## P-31（2027-01-04）Aurora 真机接管 + 远程诊断真机 PASS（判据①收官）
+
+**路径**（全程 adb root dd，不经 LK 的 flash 路径；每步回读 sha）
+1. `adb push ambient_assets.amba /data/local/tmp/amba.bin` → 563,876 B
+2. `su -c 'dd of=/dev/block/mmcblk0p22 bs=4096'`（lk2，2048 扇区 = 1 MiB），55 MB/s
+   - 回读整分区 1 MiB：前 563,876 B 与源文件 **逐字节相同**，sha `9a2e5ef0…`；头 `414d4241 02000000 949a0800 ad05fb84` = "AMBA" v2 / raw 0x89A94 / crc 0x84fb05ad
+3. `dd of=/dev/block/mmcblk0p21 bs=4096`（lk）写 `lk-stable-v28.img` → 回读 **sha 全等** `d5bbb5c9…`
+4. `adb reboot bootloader` → 真机查询：
+   - `oem stg1 remote 4` → **`UI:AMBIENT_OK`**（Aurora 接管，真机验证）
+   - `oem stg1 remote 1` → `REMOTE:PONG_A32`；`remote 3` → `REMOTE:STATUS_A32`
+   - `oem stg1 remote 100` → `FAILED (remote: 'LKF: remote trimmed (no runtime storage read on this target')`（**裁剪在真机生效**）
+
+**副产品（重要）**：拉取 lk2 时发现其原内容是 `82 81 80 7f 7e 7d …` 的**递减斜坡**——
+此前多次在 `oem lkr`/`getvar` 里看到的“垃圾斜坡”，其实是**设备闪存的真实内容**（某个工具写进去的测试图样），
+不是 cache 问题也不是 USB 乱码。这一条纠正了先前的推测。
+
+**遗留小缺口**：`lk-stable-v28`（fetch=false）没有发布 `lkf-ver`（该发布语句在原 fetch 分支里）⇒ 该件无法用 `getvar lkf-ver` 认身份；
+身份验证这条件时要靠 `oem stg1 remote 1/4`。已列入待办。
