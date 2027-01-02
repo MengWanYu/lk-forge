@@ -87,13 +87,14 @@ banner_product = "X970_T10_FHD_V2_5"
 # 菜单（menu）与本探针抢同一行，构建时会拒绝同时打开。
 probe_gpio = false
 
-# --- 三键文字菜单（BUILD-20270102-MENU；menu3 = FIX-20270102-MENU-HANG 修复版）------------------
+# --- 三键文字菜单（BUILD-20270102-MENU）--------------------------------------------------------
 # menu = false（默认）= 不生成任何菜单字节 ⇒ 产物与 banner 版逐字节相同（sha 50cca481…41d4ec）。
-# menu = true         = banner 之后画三项（Start / Fastboot / Poweroff）；Vol Up 上移、Vol Down 确认
-#   （stock 习惯，RE §10.4 两路互证；不依赖电源键）；超时 ⇒ 自动选 Start（绝不把机器挂在菜单里）。
-# 前提：banner = true（菜单画在 banner 标题下面）。轮询循环零 stock 调用：每轮只有
-#   1 次裸 ldrh 0x10010004 + 1 次喂狗（0x10007008←0x1971）+ 1 段固定忙等。
-menu = true
+# ⚠ 2027-01-02 用户口径：**镜区内置菜单（menu=true）停用**。设计文档（HOW-IT-WORKS §3、PORTING
+#   清单 B 钩子#3）规定的菜单形态是**槽区模块**——挂在 fastboot 按键轮询循环的 EVT_FASTBOOT_TICK
+#   上、与 fastboot USB 枚举并存，而不是镜区里挡在 fastboot_init 前面的阻塞式制品。
+#   正确路线 = slot_c/ 的 Classic ABL 菜单编 ARMv7 槽模块，经 oem stg1 装进 0x84000 槽窗。
+# 此键保留仅为回归判据（menu=false 必须复现 banner sha）；menu=true 分支不再上机。
+menu = false
 # 超时 = **硬轮数上限**（不调任何时钟/睡眠函数）：轮数 = 秒数 × MENU_ROUNDS_PER_SEC(=1000)，
 #   本机 20 s ⇒ 20000 轮。每轮忙等 MENU_ROUND_DELAY_LOOPS = 500 000 次 `subs/bne`
 #   （依据：≈1.5 GHz × 3 周期/迭代 ÷ 500 000 ≈ 1 ms/轮；时钟估错只会伸缩墙钟时长，
