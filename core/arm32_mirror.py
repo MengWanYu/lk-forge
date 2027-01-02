@@ -21,11 +21,13 @@ Assembles position-exact ARMv7 machine code purely in Python via `keystone-engin
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import struct
 from typing import Any
 
 from keystone import KS_ARCH_ARM, KS_MODE_ARM, KS_MODE_THUMB, Ks
 
+from core.font8x16 import FONT_8X16, FONT_COUNT, FONT_FIRST, FONT_H, FONT_W
 from core.policy import (
     FLAG_AUTO_BOOT,
     FLAG_FALLBACK_RO,
@@ -77,6 +79,40 @@ AMBA_MAGIC_U32 = 0x41424D41         # "AMBA"
 AMBA_VERSION = 2
 AMBA_MAX_LEN = 0xC0000
 
+# ---------------------------------------------------------------------------------------------
+# Console abstraction (`[mirror] console = "cfb" | "selfdraw"`, `[mirror] log_buf = ...`)
+#
+#   "cfb"       stock `cfb_console` symbols (video_putc / video_cls / gd_ptr / video_ctx) exist in
+#               the LK image. DEFAULT and the only mode upstream ARMv7 profiles (vivo Y7s) use, so
+#               the required-symbol set and the generated mirror bytes stay exactly as before.
+#   "selfdraw"  the LK image has NO cfb_console (e.g. MT6797): the mirror carries its own 8x16 fb
+#               console. The required set is REPLACED, never relaxed: video_putc / video_cls /
+#               gd_ptr / video_ctx / fbbase_ptr stop being required, and fb_va_ptr (fb base word)
+#               + cache_clean (ARCH clean-cache-range) become required instead. Missing any one of
+#               the mode's symbols is a hard config error (fail closed, no silent pass).
+#
+# `log_buf` selects how L1ApiTable[12] (log_buf_ptr) is resolved:
+#   "symbol"        call get_pllk_log_buf() when *log_hdr_ptr != 0 (requires the function symbol).
+#   "from_log_hdr"  get_pllk_log_buf() does not exist in the image: use *log_hdr_ptr verbatim.
+#                   Explicit profile declaration; `log_hdr_ptr` stays required in both modes.
+# ---------------------------------------------------------------------------------------------
+MIRROR_CONSOLE_MODES = ("cfb", "selfdraw")
+MIRROR_LOG_BUF_MODES = ("symbol", "from_log_hdr")
+
+# Pixel formats the self-drawn blitter can actually write. Only eBGRA8888 = one little-endian
+# 0xAARRGGBB word per pixel (MTK DDP_FORMAT 0x01002002) is implemented: anything else must fail
+# closed rather than paint a wrong byte order.
+SELFDRAW_FORMATS = ("eBGRA8888",)
+
+MIRROR_OFF_CONSOLE_CTX = 0x4700       # 36 B self-drawn console context ("LFC1") @ mirror_va + 0x4700
+CONSOLE_CTX_MAGIC_U32 = 0x3143464C    # "LFC1" little-endian
+CONSOLE_CTX_SIZE = 36
+CONSOLE_VTABLE_ENTRIES = 5            # self-describing entry table at the very end of the
+                                      # selfdraw mirror blob (see _selfdraw_vtable_asm)
+CONSOLE_COLOR_BG = 0xFF000000         # opaque black  (our UI default, not a device fact)
+CONSOLE_COLOR_FG = 0xFFFFFFFF         # opaque white  (our UI default, not a device fact)
+
+# Function symbols every ARMv7 mirror needs, regardless of the console mode.
 REQUIRED_FUNC_SYMS = (
     "fastboot_info",
     "fastboot_fail",
@@ -88,26 +124,54 @@ REQUIRED_FUNC_SYMS = (
     "partition_write",
     "mt_disp_update",
     "mtk_detect_key",
-    "get_pllk_log_buf",
     "mtk_arch_reset",
     "mt_power_off",
     "set_clr_fastboot_mode",
     "current_time",
-    "video_putc",
-    "video_cls",
     "memalign",
     "arch_sync_cache_range",
 )
 
+# Data (global/MMIO) symbols every ARMv7 mirror needs, regardless of the console mode.
 REQUIRED_DATA_SYMS = (
-    "gd_ptr",
-    "fbbase_ptr",
     "varlist_ptr",
     "log_hdr_ptr",
     "g_boot_arg",
-    "video_ctx",
     "wdt_base",
 )
+
+# Console-mode specific required symbols (ADDED to the base sets above).
+CONSOLE_FUNC_SYMS = {
+    "cfb": ("video_putc", "video_cls"),
+    "selfdraw": ("cache_clean",),
+}
+
+CONSOLE_DATA_SYMS = {
+    "cfb": ("gd_ptr", "fbbase_ptr", "video_ctx"),
+    "selfdraw": ("fb_va_ptr",),
+}
+
+# log_buf resolution mode -> extra required function symbols.
+LOG_BUF_FUNC_SYMS = {
+    "symbol": ("get_pllk_log_buf",),
+    "from_log_hdr": (),
+}
+
+
+def required_symbol_sets(console: str, log_buf: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return `(required_func_syms, required_data_syms)` for one console/log_buf mode pair.
+
+    Both sets are the base set plus the mode's own set, so a mode swap REPLACES the console
+    symbols instead of dropping requirements: callers must never treat an unknown mode as
+    "nothing required".
+    """
+    if console not in CONSOLE_FUNC_SYMS:
+        raise Arm32MirrorConfigError(f"unsupported [mirror].console {console!r}")
+    if log_buf not in LOG_BUF_FUNC_SYMS:
+        raise Arm32MirrorConfigError(f"unsupported [mirror].log_buf {log_buf!r}")
+    funcs = tuple(REQUIRED_FUNC_SYMS) + tuple(CONSOLE_FUNC_SYMS[console]) + tuple(LOG_BUF_FUNC_SYMS[log_buf])
+    data = tuple(REQUIRED_DATA_SYMS) + tuple(CONSOLE_DATA_SYMS[console])
+    return funcs, data
 
 OPTIONAL_FUNC_SYMS = (
     "key_vol_up",
@@ -175,6 +239,27 @@ class Arm32MirrorConfig:
     device_soc: str
     funcs: dict[str, int]   # call targets with Thumb bit-0 already encoded
     data: dict[str, int]    # data / MMIO VAs
+    # Console mode ("cfb" | "selfdraw") and, for "selfdraw" only, its declared geometry.
+    # All defaults describe the historical cfb build, so every existing profile keeps the exact
+    # same required-symbol set and the exact same generated bytes.
+    console_mode: str = "cfb"
+    log_buf_mode: str = "symbol"
+    fb_va_ptr: int = 0          # selfdraw: VA of the fb-base global (runtime value = fb address)
+    fb_stride_px: int = 0       # selfdraw: row stride in pixels
+    fb_width: int = 0           # selfdraw: visible width in pixels
+    fb_height: int = 0          # selfdraw: visible height in pixels
+    fb_format: str = ""         # selfdraw: pixel format name (must be in SELFDRAW_FORMATS)
+    cache_clean: int = 0        # selfdraw: ARCH cache-clean-range func (bit0 as declared by isa)
+    # Banner (`[mirror] banner = true`, selfdraw only): draw an identification banner at the
+    # fastboot entry, then hand the stock fastboot_init the exact same registers as without it.
+    # Default false, and when false nothing at all is emitted -> byte-identical image.
+    banner: bool = False
+    banner_product: str = ""    # on-screen product name (from `getvar product`, profile-declared)
+    image_sha256: str = ""      # stock base sha256 from [image].sha256 (first 12 hex shown)
+
+    @property
+    def console_ctx_va(self) -> int:
+        return self.mirror_va + MIRROR_OFF_CONSOLE_CTX
 
     @property
     def ui_state_va(self) -> int:
@@ -239,6 +324,105 @@ class Arm32MirrorConfig:
         alias_base = img.get("alias_base")
         if isinstance(alias_base, bool) or not isinstance(alias_base, int) or alias_base <= 0:
             raise Arm32MirrorConfigError(f"invalid [image].alias_base: {alias_base!r}")
+        image_sha256 = str(img.get("sha256", "")).strip().lower()
+
+        # ---- [mirror] console / log_buf declaration (fail closed: no silent defaults on typo) --
+        mir_raw = prof.get("mirror")
+        if mir_raw is None:
+            mir: dict[str, Any] = {}
+        elif isinstance(mir_raw, dict):
+            mir = mir_raw
+        else:
+            raise Arm32MirrorConfigError(f"[mirror] must be a table, got {type(mir_raw).__name__}")
+        console_mode = str(mir.get("console", "cfb")).strip().lower()
+        log_buf_mode = str(mir.get("log_buf", "symbol")).strip().lower()
+        if console_mode not in MIRROR_CONSOLE_MODES:
+            raise Arm32MirrorConfigError(
+                f"invalid [mirror].console {console_mode!r} (want one of {', '.join(MIRROR_CONSOLE_MODES)})"
+            )
+        if log_buf_mode not in MIRROR_LOG_BUF_MODES:
+            raise Arm32MirrorConfigError(
+                f"invalid [mirror].log_buf {log_buf_mode!r} (want one of {', '.join(MIRROR_LOG_BUF_MODES)})"
+            )
+        for bad_key in ("fb_va_ptr", "cache_clean"):
+            if bad_key in mir:
+                raise Arm32MirrorConfigError(
+                    f"[mirror].{bad_key} must be declared as a [[sym]] address, not inside [mirror]"
+                )
+        selfdraw_scalar_keys = ("stride_px", "format", "width", "height")
+        fb_va_ptr = 0
+        fb_stride_px = 0
+        fb_width = 0
+        fb_height = 0
+        fb_format = ""
+        cache_clean_va = 0
+        if console_mode == "selfdraw":
+            missing_mirror = [k for k in selfdraw_scalar_keys if k not in mir]
+            if missing_mirror:
+                raise Arm32MirrorConfigError(
+                    f"[mirror] console='selfdraw' missing required key(s): {', '.join(missing_mirror)}"
+                )
+            fmt = str(mir["format"]).strip()
+            if fmt not in SELFDRAW_FORMATS:
+                raise Arm32MirrorConfigError(
+                    f"[mirror].format {fmt!r} is not implemented (supported: {', '.join(SELFDRAW_FORMATS)})"
+                )
+            fb_format = fmt
+            try:
+                fb_stride_px = int(mir["stride_px"])
+                fb_width = int(mir["width"])
+                fb_height = int(mir["height"])
+            except (TypeError, ValueError) as exc:
+                raise Arm32MirrorConfigError(f"invalid [mirror] geometry value: {exc}") from exc
+            if fb_width < 8 or fb_height < 16:
+                raise Arm32MirrorConfigError(
+                    f"[mirror] geometry {fb_width}x{fb_height} is smaller than one 8x16 glyph cell"
+                )
+            if fb_stride_px < fb_width:
+                raise Arm32MirrorConfigError(
+                    f"[mirror].stride_px {fb_stride_px} < width {fb_width} (rows would overlap)"
+                )
+            fb_bytes = fb_stride_px * fb_height * 4
+            if fb_bytes <= 0 or fb_bytes > 0x20000000:
+                raise Arm32MirrorConfigError(
+                    f"[mirror] stride_px*height*4 = 0x{fb_bytes:x} is out of the sane frame range"
+                )
+        elif any(k in mir for k in selfdraw_scalar_keys):
+            raise Arm32MirrorConfigError(
+                "[mirror] stride_px/format/width/height only apply to console='selfdraw'; "
+                f"console={console_mode!r} would silently ignore them"
+            )
+
+        # ---- [mirror] banner (default off; off emits nothing at all) -------------------------
+        banner_raw = mir.get("banner", False)
+        if isinstance(banner_raw, bool):
+            banner = banner_raw
+        elif isinstance(banner_raw, str) and banner_raw.strip().lower() in (
+            "true", "false", "1", "0", "yes", "no", "on", "off",
+        ):
+            banner = banner_raw.strip().lower() in ("true", "1", "yes", "on")
+        else:
+            raise Arm32MirrorConfigError(f"invalid [mirror].banner {banner_raw!r} (want a boolean)")
+        banner_product = str(mir.get("banner_product", "")).strip()
+        if banner:
+            if console_mode != "selfdraw":
+                raise Arm32MirrorConfigError(
+                    "[mirror].banner = true requires console = 'selfdraw' "
+                    f"(console={console_mode!r} has no self-drawn console to print with)"
+                )
+            if not banner_product:
+                raise Arm32MirrorConfigError(
+                    "[mirror].banner = true requires a non-empty [mirror].banner_product"
+                )
+            if len(image_sha256) != 64 or any(c not in "0123456789abcdef" for c in image_sha256):
+                raise Arm32MirrorConfigError(
+                    "[mirror].banner = true requires [image].sha256 to be a full 64-hex stock digest"
+                )
+        # NOTE: banner_product is deliberately allowed while banner = false so that flipping the
+        # single `banner` key is enough to reproduce the previous (banner-less) image byte for byte.
+        # It is inert data (a display string), never a coordinate or a size.
+
+        req_func_syms, req_data_syms = required_symbol_sets(console_mode, log_buf_mode)
 
         sp = prof.get("slot_policy") or {}
         mode = str(sp.get("mode", "non_ab_lk2")).strip().lower()
@@ -338,7 +522,7 @@ class Arm32MirrorConfig:
 
         missing: list[str] = []
         funcs: dict[str, int] = {}
-        for name in REQUIRED_FUNC_SYMS:
+        for name in req_func_syms:
             ent = sym_map.get(name)
             if not ent or "addr" not in ent:
                 missing.append(name)
@@ -356,7 +540,7 @@ class Arm32MirrorConfig:
                 raise Arm32MirrorConfigError(f"symbol {name!r} has unsupported isa {isa!r}")
 
         data_syms: dict[str, int] = {}
-        for name in REQUIRED_DATA_SYMS:
+        for name in req_data_syms:
             ent = sym_map.get(name)
             if not ent or "addr" not in ent:
                 missing.append(name)
@@ -393,8 +577,17 @@ class Arm32MirrorConfig:
 
         if missing:
             raise Arm32MirrorConfigError(
-                f"ARMv7 profile missing {len(missing)} required symbol(s): {', '.join(missing)}"
+                f"ARMv7 profile missing {len(missing)} required symbol(s) "
+                f"for console={console_mode!r}/log_buf={log_buf_mode!r}: {', '.join(missing)}"
             )
+
+        if console_mode == "selfdraw":
+            fb_va_ptr = data_syms["fb_va_ptr"]
+            if fb_va_ptr <= 0:
+                raise Arm32MirrorConfigError(f"symbol 'fb_va_ptr' has invalid VA {fb_va_ptr!r}")
+            cache_clean_va = funcs["cache_clean"]
+            if cache_clean_va == 0:
+                raise Arm32MirrorConfigError("symbol 'cache_clean' resolved to 0 (fail closed)")
 
         if fb_logo_call_bin is not None and "g_menu_thread_created" not in data_syms:
             raise Arm32MirrorConfigError(
@@ -437,6 +630,17 @@ class Arm32MirrorConfig:
             device_soc=str((prof.get("device") or {}).get("soc") or (prof.get("soc") or {}).get("name") or "ARMv7 SoC").strip(),
             funcs=funcs,
             data=data_syms,
+            console_mode=console_mode,
+            log_buf_mode=log_buf_mode,
+            fb_va_ptr=fb_va_ptr,
+            fb_stride_px=fb_stride_px,
+            fb_width=fb_width,
+            fb_height=fb_height,
+            fb_format=fb_format,
+            cache_clean=cache_clean_va,
+            banner=banner,
+            banner_product=banner_product,
+            image_sha256=image_sha256,
         )
 
 
@@ -668,6 +872,347 @@ lit_stock_logo:
     return _asm_bytes(asm, stub_va, thumb=True)
 
 
+# ---------------------------------------------------------------------------------------------
+# Self-drawn framebuffer console (console = "selfdraw")
+#
+# ARM/A32 assembly template assembled by keystone into the SAME Mirror Stage-0 blob as the rest of
+# the mirror. `%`-formatted (not an f-string) so the register lists keep their literal braces.
+# Emitted only when console = "selfdraw": the cfb build stays byte-for-byte identical.
+#
+# Context block @ mirror_va + MIRROR_OFF_CONSOLE_CTX (36 B, magic "LFC1"):
+#   +0x00 fb_va    +0x04 stride_px  +0x08 width   +0x0C height
+#   +0x10 cur_x    +0x14 cur_y      +0x18 fg      +0x1C bg       +0x20 magic
+#
+# Entry points (ARM, so the L1ApiTable entries carry bit0 = 0):
+#   fn_console_cls()         -> L1ApiTable[22] video_cls
+#   fn_console_putc(int ch)  -> L1ApiTable[21] video_putc
+#   fn_console_puts(const char *s)
+#   fn_console_ctx_init()    -> called once from fn_init_l1_api (never from a fastboot/early path)
+# Every entry re-reads *fb_va_ptr at run time (the framebuffer address is a run-time value, never
+# hardcoded), writes only inside [fb_va, fb_va + stride_px*height*4), and flushes the touched range
+# through the profile-declared cache_clean(addr, len) = stock arch_clean_cache_range
+# (`mcr p15,0,rX,c7,c10,1` per 64 B + `c7,c10,4` DSB). No stock drawing helper is called.
+# ---------------------------------------------------------------------------------------------
+_SELFDRAW_CONSOLE_ASM = r"""
+    @ =========================================================================
+    @ Self-drawn 8x16 framebuffer console (console = "selfdraw")
+    @ =========================================================================
+fn_console_probe:                      @ -> r0 = fb base (0 = not ready), r4 = ctx VA
+    ldr     r4, lit_console_ctx_va
+    ldr     r0, lit_console_fb_va_ptr
+    cmp     r0, #0
+    beq     cprobe_none
+    ldr     r0, [r0]                   @ *fb_va_ptr = framebuffer base (run time, never hardcoded)
+    cmp     r0, #0
+    beq     cprobe_none
+    str     r0, [r4, #0x00]
+    bx      lr
+cprobe_none:
+    mov     r0, #0
+    bx      lr
+
+fn_console_ctx_init:                   @ fill the "LFC1" context, called from fn_init_l1_api
+    push    {r4, lr}
+    ldr     r4, lit_console_ctx_va
+    ldr     r0, lit_console_ctx_magic
+    str     r0, [r4, #0x20]
+    mov     r0, #0
+    str     r0, [r4, #0x00]            @ fb_va: resolved at run time
+    str     r0, [r4, #0x10]            @ cur_x
+    str     r0, [r4, #0x14]            @ cur_y
+    ldr     r0, lit_console_stride
+    str     r0, [r4, #0x04]
+    ldr     r0, lit_console_w
+    str     r0, [r4, #0x08]
+    ldr     r0, lit_console_h
+    str     r0, [r4, #0x0c]
+    ldr     r0, lit_console_fg
+    str     r0, [r4, #0x18]
+    ldr     r0, lit_console_bg
+    str     r0, [r4, #0x1c]
+    pop     {r4, pc}
+
+fn_console_cls:                        @ void fn_console_cls(void)  -> L1ApiTable[22]
+    push    {r4, r5, lr}
+    bl      fn_console_probe
+    cmp     r0, #0
+    beq     ccls_done
+    mov     r5, r0
+    mov     r1, #0
+    str     r1, [r4, #0x10]
+    str     r1, [r4, #0x14]
+    ldr     r1, [r4, #0x04]            @ stride_px
+    ldr     r2, [r4, #0x0c]            @ height
+    mul     r2, r1, r2                 @ words per frame
+    ldr     r3, [r4, #0x1c]            @ bg
+    mov     r0, r5
+ccls_fill:
+    str     r3, [r0], #4
+    subs    r2, r2, #1
+    bne     ccls_fill
+    mov     r0, r5
+    ldr     r1, lit_console_fb_bytes
+    ldr     ip, lit_console_cache_clean
+    blx     ip
+ccls_done:
+    pop     {r4, r5, pc}
+
+fn_console_putc:                       @ void fn_console_putc(int ch) -> L1ApiTable[21]
+    push    {r4, r5, r6, r7, r8, r9, r10, r11, lr}
+    mov     r7, r0
+    bl      fn_console_probe           @ r0 = fb base, r4 = ctx
+    cmp     r0, #0
+    beq     cpc_done
+    mov     r5, r0
+    cmp     r7, #0x0a                  @ newline
+    beq     cpc_newline
+    cmp     r7, #0x20                  @ printable 0x20..0x7e only; anything else is a no-op
+    blt     cpc_done
+    cmp     r7, #0x7e
+    bgt     cpc_done
+    ldr     r6, [r4, #0x04]            @ stride_px
+    sub     r0, r7, #0x20              @ glyph index (FONT_FIRST = 0x20)
+    mov     r0, r0, lsl #4             @ * 16 B per glyph
+    ldr     r1, lit_console_font
+    add     r7, r1, r0                 @ glyph pointer
+    ldr     r9, [r4, #0x18]            @ fg
+    ldr     r10, [r4, #0x1c]           @ bg
+    ldr     r11, lit_console_rowskip   @ (stride_px - 8) * 4 B
+    ldr     r0, [r4, #0x14]            @ cur_y
+    mul     r0, r0, r6
+    ldr     r1, [r4, #0x10]            @ cur_x
+    add     r0, r0, r1
+    mov     r0, r0, lsl #2
+    add     r8, r5, r0                 @ first pixel of the cell
+    mov     r3, #16                    @ 16 glyph rows, bit7 = leftmost pixel
+cpc_row:
+    ldrb    r12, [r7], #1
+    mov     r2, #0x80
+cpc_col:
+    tst     r12, r2
+    moveq   r0, r10
+    movne   r0, r9
+    str     r0, [r8], #4
+    mov     r2, r2, lsr #1
+    cmp     r2, #0
+    bne     cpc_col
+    add     r8, r8, r11
+    subs    r3, r3, #1
+    bne     cpc_row
+    @ flush the 8x16 cell (16 rows * stride_px * 4 B) before the cursor moves
+    ldr     r0, [r4, #0x14]
+    mul     r0, r0, r6
+    ldr     r1, [r4, #0x10]
+    add     r0, r0, r1
+    mov     r0, r0, lsl #2
+    add     r0, r5, r0
+    mov     r1, r6, lsl #6             @ stride_px * 64 = 16 * stride_px * 4 B
+    ldr     ip, lit_console_cache_clean
+    blx     ip
+    ldr     r0, [r4, #0x10]            @ cur_x += 8
+    add     r0, r0, #8
+    str     r0, [r4, #0x10]
+    add     r1, r0, #8
+    ldr     r2, [r4, #0x08]            @ width
+    cmp     r1, r2
+    ble     cpc_done
+    mov     r0, #0
+    str     r0, [r4, #0x10]            @ next glyph would not fit -> wrap to column 0
+cpc_newline:
+    mov     r0, #0
+    str     r0, [r4, #0x10]
+    ldr     r1, [r4, #0x14]
+    add     r1, r1, #16
+    ldr     r2, [r4, #0x0c]            @ height
+    cmp     r1, r2
+    movge   r1, #0                     @ bottom reached -> wrap to the top (no scrolling)
+    str     r1, [r4, #0x14]
+cpc_done:
+    pop     {r4, r5, r6, r7, r8, r9, r10, r11, pc}
+
+fn_console_puts:                       @ void fn_console_puts(const char *s)
+    push    {r4, lr}
+    cmp     r0, #0
+    beq     cputs_done
+    mov     r4, r0
+cputs_loop:
+    ldrb    r0, [r4], #1
+    cmp     r0, #0
+    beq     cputs_done
+    bl      fn_console_putc
+    b       cputs_loop
+cputs_done:
+    pop     {r4, pc}
+
+    .balign 4
+lit_console_ctx_va:      .word 0x%(ctx_va)08x
+lit_console_ctx_magic:   .word 0x%(ctx_magic)08x
+lit_console_fb_va_ptr:   .word 0x%(fb_va_ptr)08x
+lit_console_cache_clean: .word 0x%(cache_clean)08x
+lit_console_font:        .word font8x16_8x16
+lit_console_rowskip:     .word 0x%(rowskip)08x
+lit_console_fb_bytes:    .word 0x%(fb_bytes)08x
+lit_console_stride:      .word 0x%(stride)08x
+lit_console_w:           .word 0x%(width)08x
+lit_console_h:           .word 0x%(height)08x
+lit_console_fg:          .word 0x%(fg)08x
+lit_console_bg:          .word 0x%(bg)08x
+"""
+
+
+def _selfdraw_console_asm(cfg: Arm32MirrorConfig) -> str:
+    """Render the self-drawn console block for `console = "selfdraw"` profiles (fail closed)."""
+    if cfg.console_mode != "selfdraw":
+        return ""
+    if (FONT_W, FONT_H, FONT_COUNT, FONT_FIRST) != (8, 16, 95, 0x20):
+        raise RuntimeError(
+            f"FONT_8X16 is {FONT_W}x{FONT_H} count={FONT_COUNT} first=0x{FONT_FIRST:x}; "
+            "the self-drawn blitter only implements 8x16 ASCII 0x20..0x7E"
+        )
+    return _SELFDRAW_CONSOLE_ASM % {
+        "ctx_va": cfg.console_ctx_va,
+        "ctx_magic": CONSOLE_CTX_MAGIC_U32,
+        "fb_va_ptr": cfg.fb_va_ptr,
+        "cache_clean": cfg.cache_clean,
+        "rowskip": ((cfg.fb_stride_px - 8) * 4) & 0xFFFFFFFF,
+        "fb_bytes": (cfg.fb_stride_px * cfg.fb_height * 4) & 0xFFFFFFFF,
+        "stride": cfg.fb_stride_px,
+        "width": cfg.fb_width,
+        "height": cfg.fb_height,
+        "fg": CONSOLE_COLOR_FG,
+        "bg": CONSOLE_COLOR_BG,
+    }
+
+
+def _selfdraw_font_asm(cfg: Arm32MirrorConfig) -> str:
+    """Render the embedded 8x16 glyph table (95 x 16 B = 1520 B) for `console = "selfdraw"`."""
+    if cfg.console_mode != "selfdraw":
+        return ""
+    lines = ["", "    .balign 4", "font8x16_8x16:"]
+    for idx in range(FONT_COUNT):
+        row = FONT_8X16[idx * FONT_H : (idx + 1) * FONT_H]
+        lines.append(
+            "    .byte " + ", ".join(f"0x{b:02x}" for b in row) + f"   @ '{chr(FONT_FIRST + idx)}'"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def _selfdraw_vtable_asm(cfg: Arm32MirrorConfig) -> str:
+    """Render the self-describing entry table that closes the selfdraw mirror blob.
+
+    It is the LAST `CONSOLE_VTABLE_ENTRIES * 4` bytes of the assembled code, which makes the
+    selfdraw entry points mechanically discoverable offline (build_arm32_mirror re-reads and
+    sanity-checks them, and verify tooling can pick them up without a symbol table).
+    """
+    if cfg.console_mode != "selfdraw":
+        return ""
+    return (
+        "\n    .balign 4\n"
+        "mirror_selfdraw_vtable:\n"
+        "    .word fn_console_putc\n"
+        "    .word fn_console_cls\n"
+        "    .word fn_console_puts\n"
+        "    .word fn_console_ctx_init\n"
+        "    .word fn_init_l1_api\n"
+    )
+
+
+
+BANNER_TAG_PLACEHOLDER = "0" * 12   # replaced in place by the blob digest after assembly
+BANNER_ORIGIN_X = 64                  # text origin on the panel (panel 1200x1920, 8x16 glyphs)
+BANNER_ORIGIN_Y = 64
+
+
+def banner_text_lines(cfg: Arm32MirrorConfig) -> list[str]:
+    """On-screen banner lines. Every field is a profile value or a build-time digest.
+
+    No string here is a hand-typed device fact: `LK-FORGE` + [soc].name, `product` +
+    [mirror].banner_product, `base` + [image].sha256[:12], `build` + the blob digest tag that
+    build_arm32_mirror() patches in, and the last line straight from [mirror] width/height/format.
+    """
+    base = cfg.image_sha256[:12] if cfg.image_sha256 else "UNKNOWN"
+    return [
+        f"LK-FORGE {cfg.device_soc}",
+        f"product {cfg.banner_product}",
+        f"base {base}",
+        f"build {BANNER_TAG_PLACEHOLDER}",
+        f"{cfg.fb_width}x{cfg.fb_height} {cfg.fb_format}",
+    ]
+
+
+_SELFDRAW_BANNER_ASM = r"""
+    @ =========================================================================
+    @ Identification banner (`[mirror] banner = true`)
+    @ Drawn from fn_mirror_fastboot_hook, before stock fastboot_init is called.
+    @ Each line is its own NUL-terminated string: the loop re-seats cur_x/cur_y before every
+    @ puts(), so the shared fn_console_putc stays byte-identical to the banner-less build.
+    @ =========================================================================
+fn_console_banner:                     @ void fn_console_banner(void)
+    push    {r4, r5, r6, lr}
+    ldr     r4, lit_console_ctx_va
+    bl      fn_console_cls             @ clears the frame and the cursor
+    ldr     r5, lit_banner_tbl         @ -> table of line pointers, NULL terminated
+    ldr     r6, lit_banner_org_y
+bn_line:
+    ldr     r0, [r5], #4
+    cmp     r0, #0
+    beq     bn_done
+    ldr     r1, lit_banner_org_x
+    str     r1, [r4, #0x10]            @ cur_x = origin
+    str     r6, [r4, #0x14]            @ cur_y = line row
+    bl      fn_console_puts
+    add     r6, r6, #%(line_h)d
+    b       bn_line
+bn_done:
+    pop     {r4, r5, r6, pc}
+
+    .balign 4
+lit_banner_tbl:      .word banner_tbl
+lit_banner_org_x:    .word %(origin_x)d
+lit_banner_org_y:    .word %(origin_y)d
+
+    .balign 4
+%(banner_strings)s
+    .balign 4
+banner_tbl:
+%(banner_table)s
+"""
+
+
+def _selfdraw_banner_asm(cfg: Arm32MirrorConfig) -> str:
+    """Render the banner function + its line strings for `[mirror] banner = true` (fail closed)."""
+    if not cfg.banner:
+        return ""
+    if cfg.console_mode != "selfdraw":
+        raise RuntimeError("banner requires console = 'selfdraw' (config validation must have caught this)")
+    strings: list[str] = []
+    table: list[str] = []
+    for idx, line in enumerate(banner_text_lines(cfg)):
+        raw = line.encode("ascii") + b"\x00"
+        raw += b"\x00" * ((-len(raw)) & 3)
+        rows = [
+            "    .byte " + ", ".join(f"0x{b:02x}" for b in raw[n : n + 16])
+            for n in range(0, len(raw), 16)
+        ]
+        strings.append(f"banner_line_{idx}:\n" + "\n".join(rows))
+        table.append(f"    .word banner_line_{idx}")
+    table.append("    .word 0")
+    return _SELFDRAW_BANNER_ASM % {
+        "origin_x": BANNER_ORIGIN_X,
+        "origin_y": BANNER_ORIGIN_Y,
+        "line_h": FONT_H,
+        "banner_strings": "\n".join(strings),
+        "banner_table": "\n".join(table),
+    }
+
+
+_SELFDRAW_BANNER_HOOK_CALL = (
+    "    push    {r0, r1, r2, r3}          @ keep the stock fastboot_init args intact\n"
+    "    bl      fn_console_banner\n"
+    "    pop     {r0, r1, r2, r3}\n"
+)
+
+
 def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
     """Build the 24 KiB ARM-mode Mirror Stage-0 image mapped at `cfg.mirror_va`.
 
@@ -722,6 +1267,68 @@ def build_arm32_mirror(cfg: Arm32MirrorConfig) -> tuple[bytes, dict[str, int]]:
     dev_model_words = _bytes_to_asm_words(_cstr_bytes_aligned(cfg.device_model))
     dev_soc_words = _bytes_to_asm_words(_cstr_bytes_aligned(cfg.device_soc))
     part_read_resume_va = ((cfg.funcs["partition_read"] & ~1) + 8) | 1
+
+    # ---- console mode fragments (`[mirror] console = "cfb" | "selfdraw"`) -----------------------
+    # Each fragment is "" for console = "cfb", so the cfb instruction stream and literal pool stay
+    # byte-for-byte identical to the pre-selfdraw builder (verified against the Y7s profile).
+    selfdraw = cfg.console_mode == "selfdraw"
+    if selfdraw and not (
+        MIRROR_OFF_USB_ARGS + 48 <= MIRROR_OFF_CONSOLE_CTX
+        and MIRROR_OFF_CONSOLE_CTX + CONSOLE_CTX_SIZE <= cfg.mirror_size
+    ):
+        raise RuntimeError(
+            f"console context [0x{MIRROR_OFF_CONSOLE_CTX:x}, "
+            f"0x{MIRROR_OFF_CONSOLE_CTX + CONSOLE_CTX_SIZE:x}) does not fit mirror_size "
+            f"0x{cfg.mirror_size:x} after the USB args block"
+        )
+    console_asm = _selfdraw_console_asm(cfg)
+    console_font = _selfdraw_font_asm(cfg)
+    console_vtable = _selfdraw_vtable_asm(cfg)
+    banner_enabled = bool(cfg.banner)
+    banner_asm = _selfdraw_banner_asm(cfg)
+    banner_hook_call = _SELFDRAW_BANNER_HOOK_CALL if banner_enabled else ""
+    console_ctx_init_call = "    bl      fn_console_ctx_init\n" if selfdraw else ""
+    if selfdraw:
+        lit_gd_expr = "0x00000000"                       # no cfb GraphDevice on a selfdraw image
+        lit_fbbase_expr = f"0x{cfg.fb_va_ptr:08x}"       # L1[6] reads the same fb-base word
+        lit_video_putc_expr = "fn_console_putc"          # ARM -> Thumb bit0 = 0
+        lit_video_cls_expr = "fn_console_cls"
+        lit_video_ctx_expr = f"0x{cfg.console_ctx_va:08x}"
+    else:
+        lit_gd_expr = f"0x{cfg.data['gd_ptr']:08x}"
+        lit_fbbase_expr = f"0x{cfg.data['fbbase_ptr']:08x}"
+        lit_video_putc_expr = f"0x{cfg.funcs['video_putc']:08x}"
+        lit_video_cls_expr = f"0x{cfg.funcs['video_cls']:08x}"
+        lit_video_ctx_expr = f"0x{cfg.data['video_ctx']:08x}"
+    lit_get_log_buf_expr = (
+        f"0x{cfg.funcs['get_pllk_log_buf']:08x}" if "get_pllk_log_buf" in cfg.funcs else "0x00000000"
+    )
+    if cfg.log_buf_mode == "from_log_hdr":
+        # get_pllk_log_buf() does not exist in this image (explicitly declared): the header pointer
+        # global already holds the buffer/header VA written by stock log_store_init().
+        log_buf_resolve_block = (
+            "    @ [12] log_buf_ptr: log_buf='from_log_hdr' -> *log_hdr_ptr is the log header VA\n"
+            "    mov     r5, #0\n"
+            "    ldr     r1, [r0]\n"
+            "    cmp     r1, #0\n"
+            "    beq     store_log_buf\n"
+            "    mov     r5, r1\n"
+            "store_log_buf:\n"
+            "    str     r5, [r4, #0x30]           @ [12] log_buf_ptr"
+        )
+    else:
+        log_buf_resolve_block = (
+            "    @ [12] log_buf_ptr: resolve via get_pllk_log_buf() only if *log_hdr_ptr != 0\n"
+            "    mov     r5, #0\n"
+            "    ldr     r1, [r0]\n"
+            "    cmp     r1, #0\n"
+            "    beq     store_log_buf\n"
+            "    ldr     ip, lit_get_log_buf\n"
+            "    blx     ip\n"
+            "    mov     r5, r0\n"
+            "store_log_buf:\n"
+            "    str     r5, [r4, #0x30]           @ [12] log_buf_ptr"
+        )
 
     # Note: Keystone ARM mode supports `.word` and label references cleanly.
     # Header is 16 bytes (+0x00..+0x0F), followed by 4 fixed branch vectors (+0x10..+0x1C).
@@ -961,6 +1568,7 @@ zero_ext_loop:
     ldr     r4, lit_ram_boot_va
     str     r0, [r4, #0x00]
 
+{console_ctx_init_call}
     ldr     r4, lit_api_tbl_va
     ldr     r0, lit_api_magic
     str     r0, [r4, #0x00]           @ [0]  magic = "LKA1"
@@ -987,16 +1595,7 @@ zero_ext_loop:
     ldr     r0, lit_log_hdr_ptr
     str     r0, [r4, #0x2C]           @ [11] log_hdr_ptr
 
-    @ [12] log_buf_ptr: resolve via get_pllk_log_buf() only if *log_hdr_ptr != 0
-    mov     r5, #0
-    ldr     r1, [r0]
-    cmp     r1, #0
-    beq     store_log_buf
-    ldr     ip, lit_get_log_buf
-    blx     ip
-    mov     r5, r0
-store_log_buf:
-    str     r5, [r4, #0x30]           @ [12] log_buf_ptr
+{log_buf_resolve_block}
 
     @ [13] boot_reason_ptr: (*(g_boot_arg) + 0x58C8) if *(g_boot_arg) != 0 else 0
     ldr     r0, lit_g_boot_arg
@@ -1660,22 +2259,22 @@ lit_part_read:       .word 0x{cfg.funcs['partition_read']:08x}
 lit_part_write:      .word 0x{cfg.funcs['partition_write']:08x}
 lit_disp_update:     .word 0x{cfg.funcs['mt_disp_update']:08x}
 lit_key_pressed:     .word 0x{cfg.funcs['mtk_detect_key']:08x}
-lit_get_log_buf:     .word 0x{cfg.funcs['get_pllk_log_buf']:08x}
+lit_get_log_buf:     .word {lit_get_log_buf_expr}
 lit_arch_reset:      .word 0x{cfg.funcs['mtk_arch_reset']:08x}
 lit_power_off:       .word 0x{cfg.funcs['mt_power_off']:08x}
 lit_set_clr_fb:      .word 0x{cfg.funcs['set_clr_fastboot_mode']:08x}
 lit_current_time:    .word 0x{cfg.funcs['current_time']:08x}
-lit_video_putc:      .word 0x{cfg.funcs['video_putc']:08x}
-lit_video_cls:       .word 0x{cfg.funcs['video_cls']:08x}
+lit_video_putc:      .word {lit_video_putc_expr}
+lit_video_cls:       .word {lit_video_cls_expr}
 lit_memalign:        .word 0x{cfg.funcs['memalign']:08x}
 lit_sync_cache:      .word 0x{cfg.funcs['arch_sync_cache_range']:08x}
 
-lit_gd_ptr:          .word 0x{cfg.data['gd_ptr']:08x}
-lit_fbbase_ptr:      .word 0x{cfg.data['fbbase_ptr']:08x}
+lit_gd_ptr:          .word {lit_gd_expr}
+lit_fbbase_ptr:      .word {lit_fbbase_expr}
 lit_varlist_ptr:     .word 0x{cfg.data['varlist_ptr']:08x}
 lit_log_hdr_ptr:     .word 0x{cfg.data['log_hdr_ptr']:08x}
 lit_g_boot_arg:      .word 0x{cfg.data['g_boot_arg']:08x}
-lit_video_ctx:       .word 0x{cfg.data['video_ctx']:08x}
+lit_video_ctx:       .word {lit_video_ctx_expr}
 lit_wdt_base:        .word 0x{cfg.data['wdt_base']:08x}
 
 lit_key_vol_up:      .word 0x{cfg.funcs.get('key_vol_up', 0):08x}
@@ -2490,7 +3089,7 @@ fn_mirror_fastboot_hook:
 call_stock_fb_init:
     mov     r0, r5
     mov     r1, r6
-    ldr     ip, lit_fastboot_init
+{banner_hook_call}    ldr     ip, lit_fastboot_init
     blx     ip
     mov     r4, r0                    @ preserve stock fastboot_init return value
 
@@ -2887,12 +3486,54 @@ str_dev_model:
 {dev_model_words}
 str_dev_soc:
 {dev_soc_words}
-"""
+{console_asm}{banner_asm}{console_font}{console_vtable}"""
     code = _asm_bytes(asm, mva, thumb=False)
+    banner_meta: dict[str, Any] = {"enabled": banner_enabled}
+    if banner_enabled:
+        # `build <tag>`: tag = sha256(blob with the 12 tag chars left as '0')[:12].
+        # Assembled once with the placeholder, then the 12 ASCII digits are patched in place, so
+        # the displayed value is a verifiable digest of this very blob (zero the 12 chars, hash it).
+        marker = ("build " + BANNER_TAG_PLACEHOLDER).encode("ascii")
+        off = code.find(marker)
+        if off < 0 or code.find(marker, off + 1) >= 0:
+            raise RuntimeError("banner tag placeholder is missing or not unique in the mirror blob")
+        tag = hashlib.sha256(code).hexdigest()[:12]
+        code = code[: off + len("build ")] + tag.encode("ascii") + code[off + len(marker) :]
+        banner_meta.update(
+            {
+                "tag": tag,
+                "tag_blob_off": off + len("build "),
+                "tag_file_off": cfg.mirror_off + off + len("build "),
+                "text": "\n".join(banner_text_lines(cfg)).replace(
+                    BANNER_TAG_PLACEHOLDER, tag
+                ),
+                "origin": (BANNER_ORIGIN_X, BANNER_ORIGIN_Y),
+                "string_off": code.find(b"LK-FORGE "),
+            }
+        )
     if len(code) > MIRROR_OFF_UI_STATE:
         raise RuntimeError(
             f"ARM32 Mirror code size {len(code)} B overflows MIRROR_OFF_UI_STATE (0x{MIRROR_OFF_UI_STATE:x})"
         )
+    selfdraw_entries: dict[str, int] = {}
+    if cfg.console_mode == "selfdraw":
+        # The blob closes with the self-describing entry table; re-read it and fail closed if the
+        # assembler moved anything (guards the "the selfdraw entry points are where we say" claim).
+        vt_off = len(code) - CONSOLE_VTABLE_ENTRIES * 4
+        if vt_off < 0:
+            raise RuntimeError("selfdraw mirror too small to hold its entry table")
+        vt = struct.unpack("<" + "I" * CONSOLE_VTABLE_ENTRIES, code[vt_off:])
+        for name, va in zip(
+            ("console_putc", "console_cls", "console_puts", "console_ctx_init", "init_l1_api"), vt
+        ):
+            if not (mva <= va < mva + len(code)) or (va & 1):
+                raise RuntimeError(
+                    f"selfdraw entry table entry {name} = 0x{va:x} is outside [0x{mva:x}, "
+                    f"0x{mva + len(code):x}) or not ARM-aligned"
+                )
+            selfdraw_entries[name] = va
+        selfdraw_entries["vtable"] = mva + vt_off
+        selfdraw_entries["console_ctx"] = cfg.console_ctx_va
     padded = code + b"\x00" * (cfg.mirror_size - len(code))
     meta = {
         "code_size": len(code),
@@ -2905,5 +3546,8 @@ str_dev_soc:
         "ui_state_va": ui_va,
         "api_tbl_va": api_va,
         "scratch_va": scr_va,
+        "console_mode": cfg.console_mode,
+        "selfdraw": selfdraw_entries,
+        "banner": banner_meta,
     }
     return padded, meta

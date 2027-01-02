@@ -1,0 +1,109 @@
+# profiles/devices/generic/mt6797-wuxga/device.toml -- 杂牌 MT6797 / 1920x1200 (WUXGA) 机型共享配置。
+#
+# 第 2 层（device）。固件专有值在同目录 fw/*.toml，经 `extends = "../device.toml"` 继承本文件。
+# 目录取 generic/ 而不是厂商名：本机没有任何厂商标识可用（零设备动作，读回件只有 lk/expdb）。
+#
+# **本机路线**：32 位 ARM (ARMv7) + 无 A/B（lk + lk2） ⇒ 上游现成路线是
+#   `build/build_arm32_lk.py` + `core/arm32_mirror.py`，样板 = `profiles/devices/vivo/y7s/device.toml`。
+#   v24/ARM64 链（`build/orchestrate.py`）对本机不适用（见 `build/orchestrate.py:1289-1301` 的 refuse）。
+#   本文件由 BUILD-20270102 按实测填值，取代 PROF-20270102 的骨架。
+#
+# 标注口径（全文统一）：【离线验证】= 本轮命令/镜像字节直接支撑；【源码】= 上游源码可查；【推测】= 无执行输出。
+# 字段级取证与仍未填的项见 docs/BUILD-20270102-mt6797-first-image.md。
+
+extends = "../../../soc/mt6797.toml"
+schema_version = 2
+
+[slot_policy]
+# 每个键的取值 = 先例同名字段 + 本机日志，两条一起才算数。
+mode = "non_ab_lk2"
+#   证据：① 分区表只有 `lk`/`lk2` 两个引导器分区（各 2048 blocks = 1 MiB），无 `_a`/`_b` ⇒ 不是 A/B
+#            （logs/INTAKE-20270102-mt6797.md §4 分区表）                                    【离线验证】
+#         ② 词表取值来自先例 `profiles/devices/vivo/y7s/device.toml`（`core/slot_policy.py:175-188`）【源码】
+work = "lk"
+#   证据：① 实测 preloader 装载 `lk`：
+#            `[PART] load "lk" from 0x000000000B100200 (dev) to 0x46000000 (mem) [SUCCESS]`  【离线验证】
+#         ② 先例 y7s `work = "lk"`                                                          【源码】
+fallback = "lk2"
+#   证据：① `lk2` 分区存在且与 `lk` 逐字节相同（同 sha256 a4366a80…）                        【离线验证】
+#         ② 先例 y7s `fallback = "lk2"`                                                     【源码】
+#   ⚠ `lk2` 能不能真的当兜底仍是 UNKNOWN：日志只有 `[BLDR] lk active = 0, lk2 active = 0`。
+auto_fallback = false
+#   证据：① 本机没有任何自动回退的证据 ⇒ 只能写 false（fail-closed）
+#         ② 先例 y7s 同为 false；③ 缺省也是 false（`core/slot_policy.py:197-198`）           【源码】
+recovery_method = "brom_vcom"
+#   证据：① 先例 y7s；② 缺省值同（`core/slot_policy.py:199-200`）                          【源码】
+#   ⚠ 这是"目前唯一已知可行的救援通道"，不是本机实测过的通路（本单零设备动作）。
+# slot_part：省略 = work 槽（`core/slot_policy.py:210`）。
+
+[layout]
+# ---------------------------------------------------------------------------------------------
+# 落点总述（理由与证据见 docs/BUILD-20270102-mt6797-first-image.md §2）
+#
+#   flash（file 偏移，payload 之后）              RAM（VA，收窄后的堆窗口内）
+#   ┌──────────────────────────────────┐          ┌──────────────────────────────┐
+#   │ 0x000000..0x07C440  stock 容器   │          │ 0x460A2FDC..0x46300000  dlmalloc 堆（收窄后）│
+#   │ 0x07D000..0x083000  Mirror St-0  │  ────►   │ 0x46300000..0x46306000  mirror_va          │
+#   │ 0x084000..0x098000  SLTX 窗口    │  ────►   │ 0x46310000..0x46320000  sltx_va            │
+#   │ 0x0FC000..0x0FC020  POLICY       │          └──────────────────────────────┘
+#   └──────────────────────────────────┘
+# ---------------------------------------------------------------------------------------------
+
+# 实测：`lk` 分区 0x0B100000-0x0B1FFFFF、2048 blocks x 512 B = 0x100000。                 【离线验证】
+partition_size = 0x100000
+
+# --- flash 侧 --------------------------------------------------------------------------------
+# 容器尾 = 0x200(头) + 0x7C234(payload) = 0x7C440；`file@0x7C440..0x100000`（539,584 B）实测全零，
+# 且 LK 最后一个非零字节在 file@0x7C433 ⇒ 这段不会被 preloader 装载，可安全当"存储区"用。
+#   证据：`size: 0x7C240`（expdb 日志）+ 现算 tail all_zero=True                      【离线验证】
+# Stage-0 落点：4 KiB 对齐，留 0xBC0 B 余量给容器对齐。
+mirror_off     = 0x7D000
+# 24 KiB（`core/arm32_mirror.py:43-70` 的镜像固定数据段到 +0x46C0，24 KiB 是上游 y7s 同款口径）。
+mirror_size    = 0x6000
+# SLTX 窗口起点（镜像段之后，4 KiB 对齐）。SLTX 头 32 B + body 最大 0x10000（`core/slotfmt.py`）。
+sltx_off       = 0x84000
+# SLTX 窗口上界：0x84000..0x98000 = 0x14000（80 KiB）> 最大包 0x10020，且严格低于 policy_off。
+sltx_max_end   = 0x98000
+# POLICY 32 B 页（fail-closed 页）：放分区最后一个 4 KiB 页首，`policy_off + 0x1000 == partition_size`。
+policy_off     = 0xFC000
+
+# expdb 环：分区 `expdb` = 0x5000 blocks x 512 = 10 MiB（读回件 expdb.img 亦为 10 MiB），
+#   LK 日志区实测起于 `expdb@0x800000`，环长 = 0xA00000 - 0x800000 = 2 MiB。            【离线验证】
+expdb_ring_off  = 0x800000
+expdb_ring_size = 0x200000
+
+# --- RAM 侧（必须落在 LK 已映射、且不属于堆/下载缓冲的窗口内）--------------------------------
+# 依据（全部【离线验证】，指令级证据见报告 §2.3）：
+#   ① dlmalloc 堆 = [0x460A2FDC, 0x46400000)：
+#      `heap_init`(VA 0x46031964) 两级取值 `[0x4607BED0] -> 0x460454B0 -> 0x46400000`（终值）
+#      与 `[0x4607C154] = 0x460A2FDC`（起点 = __bss_end），尺寸 = 0x35D024 也以立即数出现在同一函数。
+#   ② `_heap_end` 常量在 .rodata bin@0x454B0（file@0x456B0，原字节 `00 00 40 46`）⇒ 可由
+#      hooks.heap_end_bin 收到 0x46300000，把 [0x46300000, 0x46400000) 这 1 MiB 从堆里摘出来。
+#   ③ fastboot 下载缓冲不在这个窗口：`sub_4600759C()` 恒返回 0x46800000（fastboot_init 的 r0）。
+#   ④ 帧缓冲/logo 也不在这个窗口：expdb 日志 `out=0x7f1f0000`、`logo db 0x4e900000`。
+# ⇒ 收窄后堆 = [0x460A2FDC, 0x46300000) = 2.36 MiB；我们占 24 KiB + 64 KiB，余量充裕。
+mirror_va      = 0x46300000
+sltx_va        = 0x46310000
+
+# --- 故意留空的两个键 ------------------------------------------------------------------------
+# slot_off / asset_off 属 ARM64 16 MiB 口径（`core/layout.py`：slot_off>=0x10000、
+#   asset_off 4 KiB 对齐、asset_off >= slot_off+0x10000、asset_off+0xC0000 <= policy_off）。
+#   在 1 MiB 分区上这组约束**无解**（policy_off 最多 0x100000，而 asset_off 至少要 0x154000）。
+#   ⇒ 不填。代价：`scripts/slot_ctl.py` / `scripts/lk32_ctl.py` 里走 `core.layout` 的分支会 fail-closed
+#   报 `invalid literal for int()`。这是有意的（比静默套用 0x700000 默认值更安全）。
+#   上游修法建议见报告 §7「遗留紧张点」。
+
+[device]
+vendor = "generic"
+device = "mt6797-wuxga"
+model  = "UNKNOWN"      # 需一次只读 `fastboot getvar product` 或 boot 分区 DT model 串（本单零设备动作）
+maintainer = "lk-forge"
+soc    = "MT6797"
+
+[screen]
+# 证据：expdb 日志 `1: LCM samsung_boe_wuxga_dsi_vdo_34pin_101`、`bits = 32`、
+#       `fill_rect_with_content_by_32bit_argb8888`、`i= 1919, j= 1199`（含首尾 ⇒ 1920x1200）【离线验证】
+width       = 1920
+height      = 1200
+bpp         = 32
+orientation = "landscape"

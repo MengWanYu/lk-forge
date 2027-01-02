@@ -1,0 +1,38 @@
+# 真机证据 · 2027-01-02 · MT6797 白牌平板（KX20 / X970_T10_FHD_V2_5）
+
+> 覆盖到 2027-01-02 13:5x。取代：无（首份真机证据）。
+> 标注：`【真机】`＝本机实测；`【离线验证】`＝构建/闸门；`【推测】`＝无证据。
+
+## 1 设备身份（【真机】adb / fastboot 现读）
+
+| 项 | 值 |
+|---|---|
+| fastboot product | `X970_T10_FHD_V2_5` |
+| 系统 ro.product.device / board | `KX20` / `mt6797` |
+| ro.build.characteristics | `tablet` |
+| 屏 | 1200×1920、密度 240 dpi、对角线 9.43"（10 寸级平板） |
+| 序列号 | `0123456789ABCDEF`（工程通用串） |
+| 分区 | `lk` = `0x100000`，`raw data`；`slot-count` 空 ⇒ **无 A/B** |
+| 内核 | Linux 3.18.60（2019-11-22, user1@server8） |
+
+## 2 首刷（骨架版，sha `4fc41af5…38ae89`）
+
+- 途径：GeekFlashTool（用户执行），只写 `lk`。
+- 结果：开机后自动停在 fastboot（原厂 `[PLFM] USB/charger boot!` 行为）；`getvar` 全通。
+- `fastboot continue` → `Resuming boot OKAY` → **进入系统**（用户确认）⇒ 引导链与 `boot_linux` 钩子未破坏。
+- 结论：**PASS**（引导不坏、fastboot 通道正常）。
+
+## 3 效果版（sha `50cca481…41d4ec`）
+
+- 途径：`fastboot flash lk`（0.11 s，Sending 1024 KB / Writing OKAY）→ `fastboot reboot-bootloader`。
+- 重启后 **3 s 内 fastboot 在线**，`getvar product` 仍为 `X970_T10_FHD_V2_5` ⇒ 在 USB 初始化之前运行的 banner 代码没有崩。
+- **【真机】屏幕出现 5 行自绘文字且停留在屏上**（用户确认「字在，而且留住了」）：
+  `LK-FORGE MT6797` / `product X970_T10_FHD_V2_5` / `base a4366a801c6e` / `build 9542822a1383` / `1200x1920 eBGRA8888`
+- 结论：自绘控制台**在真机上成立**（fb 基址/跨距/像素序/清缓存全对），且**不被原厂后续绘制覆盖**。
+
+## 4 仍未验证（UNKNOWN）
+
+- 文字朝向是否在物理横屏下正确（用户未报异常 ⇒ 暂按正常，未取照片为证）。
+- banner 段耗时（未测）。
+- 菜单/按键交互（尚未实现）。
+- 平板剖面的排版（当前用的是自绘 8×16，无布局剖面）。
