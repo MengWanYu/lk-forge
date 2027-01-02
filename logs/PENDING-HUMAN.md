@@ -13,6 +13,21 @@
 - 恢复后**不要**再跑 `oem lkmem`；把上机镜像换成 `out/mt6797/lk-baked-v14.img`
   （`--sltx out/mt6797/slot-amb3/...sltx --policy-flags 0x01`，am_ensure_assets 已按 2 的幂申请 1 MiB）。
 
+## P-1（更新 2027-01-02 21:0x）：断电已由用户手动做过；eMMC 写/读通道随后异常
+
+- 真机复验顺序（全部【真机验证】）：
+  1. 用户手动复位后设备回线，跑的是 `lk-baked-v13`（`oem lkamb` 可答，`getvar lkf-tr` = `2600`）。
+  2. 刷 `lk-baked-v14`：`Sending 'lk' (1024 KB) OKAY` → **`Writing 'lk' FAILED (remote: 'flash write failure')`**。
+  3. 按纪律停手取证：`fastboot fetch lk` 在 offset 0x8000 处失败（`Failed to read all 32768 bytes`），
+     已经落盘的 32,768 B 内容为 **下降字节序列 `82 81 80 7f 7e 7d…`**，**不是** v13 的镜像头（`8816 8858…`）。
+  4. 设备侧 trace 该次 fetch = `APOH/KD.`：进了 handler、bio_open 成功、头帧发出、**只发了 1 块就 OKAY**，
+     ⇒ 读通道返回的字节数与内容都不可信（要么 bio 句柄坏了，要么分区真被写坏）。
+- **风险**：分区可能是坏的 ⇒ 下次上电可能起不来（需要 BROM 救，工具：`MtkClient.exe w lk <镜像>`）。
+- **需要一个动作**：**彻底断电**（不是复位）：拔 USB 供电 + 长按电源 ≥10 s，再上电。
+- 之后分支处理：
+  - 若还能进 fastboot ⇒ 先 `fastboot fetch lk` 回读判真伪，再刷 `lk-baked-v13.img`（已知稳）并回读 sha 对证；
+  - 若进不去 fastboot ⇒ BROM 走 mtkclient 写回 `lk-baked-v13.img`（或稳定锚 `lk-banner-v3.img`）。
+
 ## P-2 屏上确认（可选，不阻塞）
 
 - 恢复后如需人工确认：屏上应出 Classic 菜单（音量键移动 / 电源键确认）。
