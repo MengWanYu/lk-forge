@@ -1,0 +1,54 @@
+# ISSUES-mt6797 — 开放问题清单（活文档，覆盖到 2027-01-02 21:3x）
+
+> 本文件是 MT6797 白牌平板线的**唯一开放问题清单**。修复一条删一条（或标 FIXED + 提交号）。
+> 三档：`真机验证` / `离线验证` / `推测`。
+
+## I-1 `fetch:` 传输层 EPIPE（P1，阻塞 A 项收尾）
+
+- 现状【真机验证】：CLI 已按我们的私有格式发 `fetch:lk:0x00000000:0x00008000`（`publish(max-fetch-size)=0x8000` 生效），
+  但首帧响应读取即 `Status read failed (Too many links)`（USB EPIPE），16–20 s 挂等 = handler 卡在 TX 完成事件等待。
+- 已试（全部失败，【真机验证】）：①发后等 `sub_460276C0(0x46088F28)` ②改用 stock 全局描述符槽 `[0x46088F00]`
+  ③头部缓冲 64 B 对齐静态槽 ④`r0<=0` 双分支回显（tx0/txneg，FAIL 未到达 CLI = 卡在更早）⑤发前置状态字 `[0x46088F04]=2`。
+- 离线【离线验证】全绿：`emu_fetch` 契约 PASS（1 头 `DATA00020000` + 4×0x8000、4 条负控制全拒）。
+- **下一轮唯一路径（不再盲改）**：IDA 反编译完整响应状态机后照抄实现——
+  `sub_460276C0`（等待语义/事件值）、`sub_4602ACD0`（完成回调做什么）、`sub_4602AF70` 命令循环里 `0x46088F04` 的状态迁移、
+  `sub_46013A7C` 的 `MEMORY[0x460807C4]` 门槛与 GPD/QMU 要求。IDB 会话：`C:/Users/Administrator/AppData/Local/Temp/re-20270102-mt6797/lk_payload_menu3re.elf`（imagebase 0x46000000）。
+
+## I-2 刷 `lk` 策略每次丢载荷（P1，设计缺陷）
+
+- 现象【真机验证 3 次复现】：`fastboot flash lk <整镜>` 或 root-dd 整分区写入，会把
+  **POLICY 页（file@0xFC000）与 SLTX 窗（file@0x84000..0x98000）一并覆盖成镜像里的空白**
+  ⇒ 槽不加载（`LKM0` 而非 `A32_ALIVE`）、首靴 `UI:NONE`，必须手动重装"槽+策略"两件套。
+- 本次事故链：v4 诊断轮刷机 → 忘记重装 → 菜单消失/`UI:NONE`。
+- **修复方向（未实施）**：构建期把**当前 SLTX + POLICY 直接烘进可刷镜像**（`build_arm32_lk.py` 增 `--embed-sltx/--policy-flags`），
+  做到"一次刷 = 镜区+槽+策略全一致"；另配 `scripts/restore_mt6797.sh` 一条命令复位三件套。未落地前：刷后必跑三件套清单（见 REALDEVICE 日志）。
+
+## I-3 Aurora 主题未接管（P1，B 项）
+
+- 现状【真机验证】：AMBA 包已在 `lk2@0`（`LKF: assets flashed`，563,876 B，AMBA v2 头+CRC 合法，AMBA_MAX_LEN 0xC0000 ✓），
+  POLICY 不含 `UI_CLASSIC` 位时 `remote 4` 仍报 `UI:CLASSIC_OK` ⇒ ambient 装载在真机 fail-closed。
+- 疑点：①槽侧 `AMB_ASSET_PART/OFF` 与镜区 SlotUiExt（`"lk2"@0`，arm32_mirror 2237-2238 行）一致性 ②`memalign` 分配
+  ③资产槽 `asset_state` 状态机。**依赖 I-1 或 root-dd 取证**（读回 lk2@0 头验证包在不在）。
+
+## I-4 槽构建参数靠手抄（P2，已致一次花屏）
+
+- 【真机验证】dual 槽构建漏 `SLOT_FB_W/H=1200/1920` → Classic 回退 1080×2340 → stride 1088≠1216 → **对角花屏**。
+- 修复方向：mt6797 的槽/镜区各固化一条**构建配方**（脚本或 profile 驱动），参数不许手抄。
+
+## I-5 诊断构建未验（P2）
+
+- `tx0/状态字/32K 块` 诊断构建（WIP 提交 c80d992 之后的工作区改动）**未上机验证**；设备已回滚稳定版。
+
+## I-6 既有基线红（P3，与本线无关，留档）
+
+- `run_all` 3 红在基线 commit `56144e0` 逐字复现：SLOT_C_BUILD 65596>65536 / EMU_ARM32_Y7S 65616>65536 / EMU_MT6991_SLOT_C assert (3,[2])。
+- `SLOT_NO_AMBIENT` 已让 mt6797 侧回避 64 KiB 上限；基线红修复属另一单。
+
+## 稳定性锚（回滚用，勿删）
+
+| 件 | sha256 |
+|---|---|
+| 稳定镜区 banner-v3 | `f5b5c863509942f1dff238569bd957c3f9a7d41be3ef63baab594b58c1fe357d` |
+| 几何槽 slot-both2 | `99aaea47b993bfb3…`（out/mt6797/slot-both2/） |
+| 策略 classic | `out/mt6797/slot/policy-classic.bin`（flags=0x401） |
+| 稳定态判据 | `SLTX-C:A32_ALIVE` + `UI:CLASSIC_OK` + 8 s 枚举 |
